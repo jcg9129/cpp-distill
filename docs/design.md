@@ -1653,15 +1653,56 @@ Eligibility is decided from the AST before retention and does not depend on it:
   valued instance is false (a non-template statement counts as one instance);
   an else-arm likewise for true. A location seen only as a pattern is never
   instantiated and keeps both arms: an empty instance set certifies nothing.
-- *System use.* A point of instantiation does not identify every use, so
-  certification is by use provenance. A templated entity keeps its arms if any
-  specialization of it, or of an enclosing template, is referenced from system
-  code anywhere in the TU AST (including instantiated system bodies and implicit
-  calls); if it, or an enclosing class template, appears as a template argument
-  of a system template; or if its instance lies inside a pattern already
-  uncertified this way (fixpoint over patterns). This holds even when the
-  specialization was first instantiated from user code. AST edges from system
-  code remain positive evidence only.
+- *System use.* A different conforming library can make the judge instantiate
+  user code the parse never instantiated, but only in two ways: by forming new
+  specializations of user templates, or by instantiating members that exist
+  but were not instantiated. A member body the parse has already instantiated
+  for a given specialization is fixed, so calls to it from library code
+  instantiate nothing new; library-dependent values inside it are covered by
+  the argument rule. Certification therefore works on a set R and seeds
+  S1–S4, all reviewed with Codex on 2026-12-02 (see the `-codex.md` review):
+  - *R*: every user class, closure type and class-template specialization
+    that system code references in any way: through a member, as a template
+    argument of a system template, as an element type, or through an implicit
+    call. R is closed under the types of bases, non-static and static data
+    members, variant members, member function signatures (return and
+    parameter types, pointees and referents, aliases), enclosing classes, and
+    the full ADL-associated classes of each member (including the classes of
+    type template arguments).
+  - *S1*: every user function template, member function template,
+    generic-lambda call operator, conversion-function template, constructor
+    template and deduction guide that is a member, friend or ADL-associated
+    function of a class in R, or is referenced from system code. All its
+    specializations count, at template level.
+  - *S2*: every non-template member of a class in R that the parse did not
+    instantiate, including implicitly declared or defaulted special members
+    and hidden friends, and the default arguments, default member
+    initializers and static data member initializers of classes in R that
+    were not instantiated.
+  - *S3*: every user class or variable template that system code names with
+    arguments it computes, and every user template passed as a template
+    template argument to a system template.
+  - *S4*: user specializations of system class or variable templates
+    (`std::hash<UserT>`, `tuple_size`, `enable_borrowed_range`, `formatter`).
+    Their members and initializers are treated as in R (S1/S2), and their
+    variable initializers are seeds.
+  - *Not seeds*: non-template members of classes in R that the parse already
+    instantiated, even when system code calls them.
+
+  From every seed, reference edges are followed at template (pattern) level
+  to a fixpoint. The edges include references in instantiated code,
+  references in discarded or uninstantiated code (unresolved and dependent
+  names resolved to every user declaration with that name, as in rule 5),
+  default arguments and default template arguments, constraints, `noexcept`
+  and `explicit(bool)` specifications, and member types. An arm location is
+  kept if its enclosing templated entity, or an enclosing template, is
+  reached. The report gives the first seed: `system instantiation via
+  <declaration> <file:line>`. Classification runs after Clang has drained its
+  end-of-TU pending instantiations.
+- *Virtual members.* Whether an otherwise unused virtual member function of a
+  class template specialization is instantiated is unspecified
+  ([temp.inst]), so a judge compiler may instantiate one the parse did not.
+  Arms inside virtual member functions of templated classes are kept.
 - *Portable conditions.* A positive whitelist over the pattern condition,
   recursive with taint propagation: integer/bool literals, user enumerators
   whose own initializer and every earlier enumerator's in the same enum are
