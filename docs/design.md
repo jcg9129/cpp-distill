@@ -1664,11 +1664,15 @@ Eligibility is decided from the AST before retention and does not depend on it:
   - *R*: every user class, closure type and class-template specialization
     that system code references in any way: through a member, as a template
     argument of a system template, as an element type, or through an implicit
-    call. R is closed under the types of bases, non-static and static data
-    members, variant members, member function signatures (return and
-    parameter types, pointees and referents, aliases), enclosing classes, and
-    the full ADL-associated classes of each member (including the classes of
-    type template arguments).
+    call. R is closed under the types of bases (inherited members are
+    reachable from a derived object), non-static and static data members,
+    variant members, and member function signatures (return and parameter
+    types, pointees and referents, aliases). Enclosing classes and other
+    ADL-associated classes (including the classes of type template arguments)
+    do *not* join R. Their friend functions (hidden friends and friend
+    templates) are seeds under S1 or S2, because ADL on an object of a class
+    in R can find them; their other members are reachable only through names
+    already covered by these rules.
   - *S1*: every user function template, member function template,
     generic-lambda call operator, conversion-function template, constructor
     template and deduction guide that is a member, friend or ADL-associated
@@ -1690,7 +1694,17 @@ Eligibility is decided from the AST before retention and does not depend on it:
     instantiated, even when system code calls them.
 
   From every seed, reference edges are followed at template (pattern) level
-  to a fixpoint. The edges include references in instantiated code,
+  to a fixpoint. *Completed-body cutoff*: an edge stops at the body of an
+  entity when the reference is non-dependent (it names that exact
+  non-template function, or that non-template member of a specific class
+  specialization) and the parse has completed instantiating that definition,
+  checked after end-of-TU pending instantiations; a declaration, an attached
+  pattern, or a started or queued instantiation does not count. The
+  completed body is already covered, so no new instantiation can arise
+  through it. Default arguments, default member initializers, static data
+  member initializers, and `noexcept` and constraint specifications are
+  separate nodes that are reached even when the body cutoff applies, because
+  a new call site can require an unused default argument (Codex review). The edges include references in instantiated code,
   references in discarded or uninstantiated code (unresolved and dependent
   names resolved to every user declaration with that name, as in rule 5),
   default arguments and default template arguments, constraints, `noexcept`
