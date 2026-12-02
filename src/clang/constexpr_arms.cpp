@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/constexpr_arms.h"
 #include "core/prune/extract.h"
+#include "core/names/adl.h"
 #include "core/names/portable_traits.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
@@ -103,6 +104,7 @@ struct Analysis {
   std::vector<const CXXRecordDecl*> associatedOrder;
   std::vector<const FunctionDecl*> functions;
   std::set<const DeclContext*> associatedNamespaces;
+  const std::set<std::string,std::less<>> adlNames;
   // Diagnostic state is deliberately separate from every discovery set/cache.
   struct TraceOrigin {
     const Decl* declaration = nullptr;
@@ -175,7 +177,8 @@ struct Analysis {
     }
   }
   Analysis(PruningModel& m, CompilerInstance& c, const std::vector<EditRange>& invocations)
-    : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations) {
+    : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations),
+      adlNames(embeddedAdlRegistry().names(m.dialect)) {
     const auto* value = std::getenv("DISTILL_D3G_TRACE");
     tracing = value && std::string_view(value) == "1";
   }
@@ -214,6 +217,10 @@ struct Analysis {
   bool functionTemplate(const FunctionDecl* f) const {
     return f->getPrimaryTemplate() || f->getDescribedFunctionTemplate() ||
       cast<FunctionDecl>(pattern(f))->getDescribedFunctionTemplate();
+  }
+  bool adlSeed(const FunctionDecl* f) const {
+    // A6 bounds library ADL hooks, independently of member-template seeds.
+    return f->isOverloadedOperator() || adlNames.contains(f->getNameAsString());
   }
   void systemReference(const Decl* d) {
     if (!d) return;
@@ -486,20 +493,19 @@ struct Analysis {
       for (const auto* fr : r->friends()) if (auto* d = fr->getFriendDecl()) {
         auto friendOrigin = traceOrigin; friendOrigin.seedRelation = "ADL-associated friend";
         TraceScope origin(*this,std::move(friendOrigin));
-        if (const auto* f = dyn_cast<FunctionDecl>(d)) memberSeed(f,unformed);
-        if (isa<FunctionTemplateDecl>(d)) seed(d);
+        if (const auto* f = dyn_cast<FunctionDecl>(d); f && adlSeed(f)) memberSeed(f,unformed);
+        if (const auto* t = dyn_cast<FunctionTemplateDecl>(d); t && adlSeed(t->getTemplatedDecl())) seed(t);
       }
     }
     // The ADL closure reads existing definitions and patterns only.
     // Do not call Sema::FindAssociatedClassesAndNamespaces: its completeness
     // checks can instantiate an unseen specialization while certifying it.
     for (const auto* f : functions) {
-      if (!functionTemplate(f) || isa<CXXMethodDecl>(f) ||
+      if (!functionTemplate(f) || isa<CXXMethodDecl>(f) || !adlSeed(f) ||
           !associatedNamespaces.contains(enclosingNamespace(f->getDeclContext()))) continue;
       // Keep namespace templates that can accept an associated object. No
       // overload viability or dependent-parameter deduction is assumed here.
-      const auto* guide = dyn_cast<CXXDeductionGuideDecl>(f);
-      bool candidate = guide && records.contains(cast<CXXRecordDecl>(guide->getDeducedTemplate()->getTemplatedDecl()->getCanonicalDecl()));
+      bool candidate = false;
       for (auto* p : f->parameters()) candidate |= associatedParameter(p->getType());
       if (candidate) {
         const auto found = traceNamespaces.find(enclosingNamespace(f->getDeclContext()));
@@ -521,13 +527,15 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   struct DependentReference {
     DeclarationName name;
     std::vector<const Decl*> contexts;
-    bool fromSystem;
     std::set<const FunctionDecl*> bodies;
     Analysis::TraceOrigin origin;
   };
   std::vector<DependentReference> dependentReferences;
   void dependent(DeclarationName name, clang::SourceLocation location) {
-    dependentReferences.push_back({name,contexts,systemContext(location),a.activeBodies,a.traceOrigin});
+    // System patterns cannot reach arbitrary user declarations by spelling.
+    // Their concrete instantiations are traversed, and R/S1-S4 bound new uses.
+    if (!systemContext(location))
+      dependentReferences.push_back({name,contexts,a.activeBodies,a.traceOrigin});
   }
   bool systemContext(clang::SourceLocation l) const {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
@@ -598,13 +606,13 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
 public:
   explicit ConstexprArms(Analysis& x) : a(x) {}
   void resolveDependentReferences() {
-    // Rule 5's name-wide fallback also applies to dormant dependent references.
+    // Rule 5's name-wide fallback applies to dormant user template references.
     // Resolve after the whole TU, so later declarations and ADL candidates count.
     for (const auto& r : dependentReferences) {
       const auto found = names.find(r.name);
       a.activeBodies = r.bodies;
       Analysis::TraceScope origin(a,r.origin);
-      if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,r.fromSystem);
+      if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,false);
     }
     a.activeBodies.clear();
   }
@@ -714,12 +722,18 @@ public:
   }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
     auto origin = trace("call",e->getExprLoc());
-    for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
+    if (!systemContext(e->getExprLoc())) {
+      for (const auto* d : e->decls()) a.reference(d,contexts,false);
+      dependent(e->getName(),e->getExprLoc());
+    }
     return true;
   }
   bool VisitUnresolvedMemberExpr(UnresolvedMemberExpr* e) {
     auto origin = trace("member access",e->getExprLoc());
-    for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
+    if (!systemContext(e->getExprLoc())) {
+      for (const auto* d : e->decls()) a.reference(d,contexts,false);
+      dependent(e->getMemberName(),e->getExprLoc());
+    }
     return true;
   }
   bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) {

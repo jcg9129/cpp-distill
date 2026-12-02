@@ -1315,3 +1315,96 @@ and hard configure/build/test timeouts. The SDK, temporary ATL worktrees and
 private bare clone were removed. Logs, the acquisition record and validation
 summary remain under `~/.cache/distill-build/d3g-trace/`.
 `git diff --check` passes. No commit was made.
+
+### D3g A6-bounded ADL and user-only dependent lookup (analysis only)
+
+The amended §4.7 system-use rules now use the existing embedded A6 registry,
+selected by the model's dialect, to gate ADL-only seeds. Namespace templates
+in associated namespaces and friends of R or ADL-associated classes must have
+an operator name or an A6-listed name. Member templates of R classes retain
+their unconditional S1 seeds, and concrete references from instantiated system
+code retain their existing traversal. Unresolved lookup/member expressions and
+deferred name-wide lookup use only user contexts; unresolved user names include
+every same-named user declaration, and dependent spellings in system patterns
+no longer expose
+unrelated user parameters, fields or member templates to R/S1.
+
+Updated the earlier arbitrary-name friend/namespace positive fixtures to use
+`swap`, and added negative arbitrary-name friends and namespace `N::helper<T>()`
+fixtures (including a dependent defaulted parameter), positive `swap` → helper
+and arbitrary-name R member-template cases, and regressions for user `value`
+parameters/fields and `init` member templates alongside `<type_traits>` and
+`<ostream>`. Additional synthetic-system regressions distinguish dormant
+unresolved candidates from concrete instantiated calls, and check name-wide
+user lookup across namespaces. The new trace fixture asserts that these
+spurious R classes and seeds are absent, checks the surviving ADL/member seed
+attributions, and compares the entire serialized analysis after removing
+diagnostic strings and the rendered
+bytes with tracing on/off. Every ordinary D3g fixture also retains its A16
+on/off byte comparison. No source-edit or retention rule changed.
+
+Validation (2026-12-03): the final complete CTest run passed **113/113 entries**,
+zero failures (334.95 seconds, `-j2`): **382 unit passes with three platform
+skips**, **149/149 extraction corpus cases**, **117/117 extraction-model cases**
+(**1,102 checks**), **257/257 D3g cases**, and **74/74 CLI-options cases**
+(637 checks). The first full run passed 254 D3g cases; the final run includes
+three additional unresolved-name regressions. One intermediate run was stopped
+to replace a new fixture's nonportable `is_same<T, int>` condition with a literal,
+so the negative lookup test isolates lookup under strict facts.
+
+Built with the SHA256SUMS-verified LLVM **23.1.5 Linux ARM64 SDK** (SHA256
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps,
+and hard configure/build/test/report timeouts. The SDK archive/extraction and
+temporary ATL worktrees/private bare clone were removed. A real CLI extraction
+and report still passed after SDK deletion.
+
+ATL reports used `distill --judge cses --report` with
+`g++ -std=c++23 -O2 -Iinclude`, with `DISTILL_D3G_TRACE` unset and set to exactly
+`1`, plus fresh A16-disabled comparisons. The detached temporary worktrees came
+from a private shared bare clone of read-only `~/projects/atl-cpp`:
+`docs/examples/top-tree/basic.cpp` at `05625cc`, and
+`docs/examples/series-composition/quick.cpp` at
+`9f653713e886d7ee88f3f49e2168e23a862b8bb2`. Both reports use **strict** facts:
+the parse is ARM64 and the CSES profile is x86_64. CSES selects GCC 13.3,
+unavailable locally; checking used local GCC 15.2.
+
+Decisions by reason, stripping the `via <seed>` detail (identical with tracing
+on/off):
+
+| Reason | Top-tree | Series-composition |
+| --- | ---: | ---: |
+| system instantiation | 41 | 10 |
+| never instantiated | 16 | 9 |
+| both values | 8 | 2 |
+| not portable: library typedef uint64_t | 0 | 1 |
+| **Total kept** | **65** | **22** |
+| **would-remove** | **0** | **0** |
+
+Every would-remove line: **none in either report**. All first seeds attributed
+to arm decisions, including ties, and their first R reasons:
+
+| Example / first seed | Count | First R reason |
+| --- | ---: | --- |
+| Top-tree: `atl::splay_engine::splay_pushed`, `include/atl/ds/splay_engine.hpp:532` | 37 | R53 `atl::splay_engine` (:505), type trait instantiation: `std::is_class_v<atl::splay_engine>`, `/usr/include/c++/15/type_traits:3457`. |
+| Top-tree: `atl::detail::integer_key_table::entry_value`, `include/atl/ds/detail/edge_id_table.hpp:121` | 3 | R71 `atl::detail::integer_key_table<unsigned int>` (:31), closure through `atl::detail::forest_edge_registry::ids`, `include/atl/ds/detail/forest_edge_registry.hpp:22`, from R50 `atl::detail::forest_edge_registry`. R50's first reason is type trait instantiation: `std::conditional`, `/usr/include/c++/15/type_traits:2466`. |
+| Top-tree: `atl::splay_engine::rotate`, `include/atl/ds/splay_engine.hpp:543` | 1 | R53, the same `std::is_class_v` first reason above. |
+| Series-composition: `atl::mod_int::unchecked`, `include/atl/nt/mod_int_static.hpp:87` | 4 | R0 `atl::mod_int<unsigned int, 998244353>` (:47), type trait instantiation: `std::enable_if`, `/usr/include/c++/15/type_traits:139`. |
+| Series-composition: `atl::scalar_ntt::forward_with`, `include/atl/nt/detail/ntt_engine_base.hpp:252` | 3 | R4 `atl::scalar_ntt` (:168), type trait instantiation: `std::conditional`, `/usr/include/c++/15/type_traits:2461`. |
+| Series-composition: `atl::ntt_engine_base::convolve`, `include/atl/nt/detail/ntt_engine_base.hpp:102` | 3 | R8 `atl::ntt_engine_base<atl::scalar_ntt>` (:89), closure over R4 `atl::scalar_ntt`'s base; the root first reason is the same `std::conditional` at :2461. |
+
+All six first seeds are member seeds. R now contains **74** top-tree classes
+and **10** series-composition classes (previous trace: 136 and 61). The earlier
+`std::__or_fn` / dependent `value` and `basic_ostream` / dependent `init` sources
+no longer contribute name-wide system seeds; `miller_rabin_impl` is no longer
+an arbitrary-name ADL namespace seed. The remaining member seeds still reach
+the same arm locations, so the aggregate decision counts stay unchanged.
+
+Both outputs are byte-identical with tracing on/off, with A16 disabled, and to
+the saved pre-change outputs: top-tree **164,479 B**, series-composition
+**186,263 B**. Complete reports, every trace line, R CSV inventories, seed counts
+and full first-reason closure chains, command/revision records, SDK acquisition,
+cleanup and validation summaries, and all logs are saved under
+`~/.cache/distill-build/d3g-a6/` (`report.md`, `report-summary.json`,
+`atl-runs.json`, `validation-summary.json`, `top.rep`, `series.rep`).
+`git diff --check` passes. No commit was made.

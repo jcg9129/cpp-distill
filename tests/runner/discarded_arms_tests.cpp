@@ -115,6 +115,34 @@ int main(int argc, char** argv) {
       if (!take(extractPruning(model,options)).discardedArmsTrace.empty()) throw Error{"trace requires exactly 1"};
       ++passed; std::cout << "PASS system-use trace first reasons, seeds and analysis/output identity\n";
     } catch (const Error& e) { ++failed; std::cerr << "FAIL system-use trace: " << e.message << '\n'; }
+    try {
+      TraceEnvironment environment;
+      auto model = input("#include <vector>\n#include <type_traits>\n#include <ostream>\n"
+        "namespace N{template<class T>int helper(T* =nullptr){if constexpr(true)return 1;else return 0;}"
+        "struct Tag{template<class T>void init(){}};template<class T>void swap(Tag&,T&){helper<T>();}}"
+        "template<class T>struct User{int value;void f(int value){}"
+        "template<class U>int init(){if constexpr(true)return 1;else return 0;}};"
+        "int main(){std::vector<N::Tag> v;return N::helper<int>()+User<int>{}.init<int>()!=2;}");
+      TraceEnvironment::set(nullptr);
+      const auto plain = take(extractPruning(model,options));
+      TraceEnvironment::set("1");
+      auto traced = take(extractPruning(model,options));
+      const auto report = take(renderPruningReport(traced,take(computeRetention(traced))));
+      for (const auto* expected : {"seed \"N::swap", "via=\"ADL-associated namespace template\"", "seed \"N::Tag::init"})
+        if (report.find(expected) == report.npos) throw Error{std::string("A6 trace missing ")+expected};
+      for (const auto* unexpected : {"seed \"N::helper", "seed \"User", "class=\"User"})
+        if (report.find(unexpected) != report.npos) throw Error{std::string("spurious A6 trace ")+unexpected};
+      if (std::none_of(traced.constexprArms.begin(),traced.constexprArms.end(),[](const auto& arm){return arm.reason.find("system instantiation via N::swap") != arm.reason.npos;}))
+        throw Error{"A6 seed did not reach helper"};
+      traced.discardedArmsTrace.clear();
+      if (take(serializePruningModel(traced)) != take(serializePruningModel(plain)))
+        throw Error{"A6 tracing changed analysis decisions"};
+      const auto retention = take(computeRetention(plain));
+      const auto* enabled = retention.disabledReasons.empty() ? &retention : nullptr;
+      if (take(renderSource(traced,enabled)).provenance.text != take(renderSource(plain,enabled)).provenance.text)
+        throw Error{"A6 tracing changed rendered bytes"};
+      ++passed; std::cout << "PASS A6 and system dependent-name trace/analysis/output identity\n";
+    } catch (const Error& e) { ++failed; std::cerr << "FAIL A6 trace: " << e.message << '\n'; }
     test("non-template then","int main(){if constexpr(false){return 1;}return 0;}","would-remove");
     test("non-template else","int main(){if constexpr(true) return 0; else return 1;}","would-remove");
     test("bool template","template<bool B> int f(){if constexpr(B)return 1;else return 0;} int main(){return f<false>();}","would-remove");
@@ -185,6 +213,21 @@ int main(int argc, char** argv) {
     test("dormant later dependent name","#include <type_traits>\ntemplate<class T>void callback(){if constexpr(false)T::leaf();}\nnamespace N{template<class T>int leaf(){/*leaf*/if constexpr(std::is_same_v<T,int>)return 1;else return 2;}}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){callback<int>();}\n# 1 \"original.hpp\" 2\nint main(){return N::leaf<int>()!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
     test("dormant all unresolved lookup candidates","template<class T>int leaf(T){/*leaf*/if constexpr(true)return 1;else return 2;}template<class T>void leaf(T*){}\ntemplate<class T>void callback(){if constexpr(false)leaf(static_cast<T*>(nullptr));}"+systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return leaf(1)!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
     test("dormant all unresolved member candidates","struct X{template<class T>int leaf(T){/*leaf*/if constexpr(true)return 1;else return 2;}template<class T>void leaf(T*){}};\ntemplate<class T>void callback(){if constexpr(false)X{}.leaf(static_cast<T*>(nullptr));}"+systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return X{}.leaf(1)!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
+    test("user unresolved lookup reaches same-named declarations",dormantLeaf+
+      "namespace N{template<class T>int leaf(T){return 0;}}"
+      "template<class T>void callback(){if constexpr(false)N::leaf(T{});}"+systemCallback,
+      "system instantiation via callback",false,false,true,"/*leaf*/");
+    const std::string unresolvedLeaf = "template<class T>int leaf(){/*leaf*/if constexpr(true)return 1;else return 2;}";
+    test("system unresolved lookup does not seed dormant user candidate",unresolvedLeaf+
+      "\n# 1 \"system.hpp\" 1 3\n"
+      "template<class T>void dormant(){leaf<T>();}"
+      "\n# 1 \"original.hpp\" 2\nint main(){return leaf<int>()!=1;}",
+      "would-remove",false,false,true,"/*leaf*/");
+    test("system concrete instantiation still seeds arbitrary user template",unresolvedLeaf+
+      "\n# 1 \"system.hpp\" 1 3\n"
+      "template<class T>void callback(){leaf<T>();}void library(){callback<int>();}"
+      "\n# 1 \"original.hpp\" 2\nint main(){return leaf<int>()!=1;}",
+      "system instantiation via leaf",false,false,true,"/*leaf*/");
     const std::string dormantBox = "template<class T>struct Box{int f(){/*box*/if constexpr(true)return 1;else return 2;}};\n";
     const std::string systemBox = systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return Box<int>{}.f()!=1;}";
     for (const auto* body : {"if constexpr(false)(void)Box<T>();", "if constexpr(false){Box<T>* p=nullptr;(void)p;}"})
@@ -229,9 +272,39 @@ int main(int argc, char** argv) {
     test("R dormant default argument of instantiated member",s2Leaf+
       "template<bool B>struct Box{void f(int n=helper<B>()){}};int main(){Box<true> b;b.f(0);std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
     test("R hidden friend template",s2Leaf+
-      "template<bool B>struct Box{template<class T>friend int invoke(Box,T){return helper<B>();}};int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+      "template<bool B>struct Box{template<class T>friend int swap(Box,T){return helper<B>();}};int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
     test("R ADL namespace function template",s2Leaf+
-      "namespace N{struct Tag{};template<class T>int invoke(Tag,T){return helper<true>();}}int main(){std::vector<N::Tag> v;return helper<true>()!=1;}","system instantiation via N::invoke",false,false,true,"/*helper*/");
+      "namespace N{struct Tag{};template<class T>int swap(Tag,T){return helper<true>();}}int main(){std::vector<N::Tag> v;return helper<true>()!=1;}","system instantiation via N::swap",false,false,true,"/*helper*/");
+    for (const auto* parameters : {"", "T* =nullptr"})
+      test(std::string("R namespace helper is not an A6 hook ")+parameters,
+        "#include <vector>\nnamespace N{struct Tag{};template<class T>int helper("+std::string(parameters)+
+        "){/*helper*/if constexpr(true)return 1;else return 0;}}"
+        "int main(){std::vector<N::Tag> v;return N::helper<int>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("R namespace A6 swap reaches helper",s2Leaf+
+      "namespace N{struct Tag{};template<class T>void swap(Tag&,T&){helper<true>();}}"
+      "int main(){std::vector<N::Tag> v;return helper<true>()!=1;}",
+      "system instantiation via N::swap",false,false,true,"/*helper*/");
+    test("R member template with arbitrary name stays a seed",s2Leaf+
+      "struct Box{template<class T>int init(){return helper<true>();}};"
+      "int main(){std::vector<Box> v;return helper<true>()!=1;}",
+      "system instantiation via Box::init",false,false,true,"/*helper*/");
+    test("R arbitrary hidden friend template is not an A6 hook",s2Leaf+
+      "template<bool B>struct Box{template<class T>friend int invoke(Box,T){return helper<B>();}};"
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("R arbitrary hidden friend is not an A6 hook",s2Leaf+
+      "template<bool B>struct Box{friend int invoke(Box){return helper<B>();}};"
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("associated arbitrary hidden friend template is not an A6 hook",s2Leaf+
+      "template<bool B>struct Associated{template<class T>friend int invoke(Associated,T){return helper<B>();}};template<class T>struct Node{};"
+      "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("enclosing arbitrary hidden friend is not an A6 hook",s2Leaf+
+      "template<bool B>struct Outer{struct Node{};friend int invoke(Node){return helper<B>();}};"
+      "int main(){std::vector<Outer<true>::Node> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    for (const auto* member : {"void f(int value){}", "int value=0;", ""})
+      test(std::string("system dependent value/init does not expose user class ")+member,
+        "#include <type_traits>\n#include <ostream>\ntemplate<class T>struct User{"+std::string(member)+
+        "template<class U>int init(){/*init*/if constexpr(true)return 1;else return 0;}};"
+        "int main(){return User<int>{}.init<int>()!=1;}","would-remove",false,false,true,"/*init*/");
     test("R closure does not instantiate incomplete associated class",
       "#include <vector>\ntemplate<bool B>struct Poison{static_assert(B);};template<class T>struct Holder{};"
       "template<bool B>int helper(){/*helper*/if constexpr(B)return 0;else return 1;}"
@@ -246,8 +319,8 @@ int main(int argc, char** argv) {
       "template<bool B>struct Associated{static int run(){return helper<B>();}};template<class T>struct Node{};"
       "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
     test("ADL type argument hidden friend template seeds helper",s2Leaf+
-      "template<bool B>struct Associated{template<class T>friend int invoke(Associated,T){return helper<B>();}};template<class T>struct Node{};"
-      "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","system instantiation via invoke",false,false,true,"/*helper*/");
+      "template<bool B>struct Associated{template<class T>friend int swap(Associated,T){return helper<B>();}};template<class T>struct Node{};"
+      "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","system instantiation via swap",false,false,true,"/*helper*/");
     for (bool memberTemplate : {false,true})
       test(memberTemplate ? "R base member template" : "R base uninstantiated member",s2Leaf+
         "template<bool B>struct Base{"+(memberTemplate ? std::string("template<class T>") : std::string{})+
