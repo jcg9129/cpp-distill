@@ -1725,6 +1725,18 @@ Eligibility is decided from the AST before retention and does not depend on it:
   `char16_t`, `char32_t`, `float`, `double` and cv/ref/pointer/array/function
   types. Library class types are not stable: the standard leaves identities
   such as `set<T>::iterator` vs `const_iterator` and the chrono clocks open.
+  One registry exception (user scope 2026-12-02, for atl's
+  `series_coefficient_t<R> = std::ranges::range_value_t<R const>`): a
+  specialization of a *registered standard container template* (`vector`,
+  `deque`, `array`, `span`; rows with classifier `container`) whose written
+  arguments are stable, with the default allocator, and cv-qualified or not,
+  is stable as an opaque argument. The only properties of it that a condition
+  may use are the registry rows with classifier `element`:
+  `std::ranges::range_value_t<R>`, `std::iter_value_t<std::ranges::iterator_t<R>>`
+  and `typename R::value_type`. The standard fixes each of these to the
+  element type ([sequence.reqmts], [container.reqmts], [range.prim]).
+  Everything else about such a type (`sizeof`, iterator identity,
+  `size_type`, concepts) stays tainted.
   Stability is checked by *provenance*, not by the resulting type or value. The
   argument as written at each instantiation site (explicit argument, default
   argument, or the written expression it was deduced from) must classify as
