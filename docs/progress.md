@@ -1019,6 +1019,24 @@ Conservative implementation choices where written provenance is incomplete:
   Arithmetic on that result still requires stable widths. Unresolved or recursive
   pure-call and alias proofs retain the arm rather than use evaluation results.
 
+Review revision choices (2026-12-02):
+
+- Completed declaration proofs are cached by classification context. Each arm
+  proof is capped at 16,384 traversal nodes and 192 nested proof steps; either
+  limit keeps it with `analysis budget`. The earlier inert-initializer proof
+  also caches successful suffixes at the same depth, preserving its old rules.
+- Omitted arguments are tied separately to defaults or structurally deducible
+  function parameters. Unsupported deduction positions (including alias forms,
+  packs and unavailable written sources) keep the arm. Implicit copies and
+  deduced `auto` variables lead back to the original written expression.
+- Registered containers are opaque; only registered element projections and
+  alias chains directly spelling those projections qualify. Explicit allocators
+  must directly spell the default `std::allocator<Element>`; indirect allocator
+  aliases stay conservative. Extents certify their written expression before the
+  library's implicit conversion to `size_t`. Clang's split `>>` locations are
+  distinguished from real macro expansions; every written range still checks
+  macro invocations and directives.
+
 The visitor traverses patterns, instantiations and implicit code, collects system
 use edges across the complete TU, then propagates uncertified patterns before
 making decisions. A non-dependent condition in an uninstantiated pattern does not
@@ -1037,3 +1055,27 @@ and real CLI cases 74/74. Registry generation validation and enabled/disabled
 output-byte identity checks passed. The downloaded SDK was removed afterwards;
 the discarded-arm suite passed another 118/118 cases without it. Build artifacts
 and logs remain outside the repository. No commit was made.
+
+Review real-world check: archived atl commit
+`9f653713e886d7ee88f3f49e2168e23a862b8bb2` without modifying its checkout,
+then ran `distill --judge cses --report` on
+`docs/examples/series-composition/quick.cpp`. The ARM64 parse and CSES x86_64
+facts differ, so the report uses **strict** mode: 0 would-remove, 22 kept.
+`include/atl/nt/series_composition_ntt.hpp:104` else is kept for the written
+`size_t`; `include/atl/nt/detail/series_composition_native_base.hpp:338` then
+is kept for both values. The alias/default-engine pattern fixture passes under
+target-equal facts and keeps the arm in strict mode. The real generated output
+is byte-identical with A16 disabled and with the earlier analysis output.
+
+Review validation: the final complete CTest run passed **113/113** entries with
+zero failures (272.77 seconds, `-j2`): **381** unit cases with three platform
+skips, **149/149** extraction cases, **117/117** extraction-model cases,
+**187/187** discarded-arm cases and **74/74** CLI cases. The D3g fixtures compare
+A16-enabled/disabled rendered bytes, and registry regeneration checks pass.
+The real atl output also compiles and matches `quick.out` under GCC and
+Clang 22.1.8. This used the same SHA256SUMS-verified LLVM 23.1.5 ARM64 SDK
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang 22.1.8, LLD and `-O1`, with hard command timeouts and six-GiB build/test
+address-space caps. The SDK and temporary atl archive were deleted afterward;
+reports and build logs remain under `~/.cache/distill-build/d3g-review`.
+No commit was made.

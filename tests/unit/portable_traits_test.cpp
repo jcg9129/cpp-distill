@@ -9,11 +9,15 @@ TEST(portable_traits_registry_validation_and_coverage) {
   const auto& r = embeddedPortableTraits();
   CHECK_EQ(r.version,"portable-traits-1"); CHECK(r.digest.starts_with("sha256:"));
   for (const auto* d : {"c++11","gnu++14","c++17","gnu++20","c++23"}) {
+    CHECK_EQ(r.find(d,"vector",false)->classifier,"container");
+    CHECK_EQ(r.find(d,"value_type",false)->classifier,"element");
     CHECK(r.find(d,"is_same",false)); CHECK(r.find(d,"is_base_of",false));
     CHECK(!r.find(d,"numeric_limits::max",false)); CHECK(r.find(d,"numeric_limits::max",true));
   }
   CHECK(!r.find("c++14","is_same_v",true)); CHECK(r.find("c++17","is_same_v",false));
   CHECK(!r.find("c++17","same_as",true)); CHECK(r.find("c++20","same_as",false));
+  CHECK(!r.find("c++17","span",true)); CHECK(r.find("c++20","span",false));
+  CHECK_EQ(r.find("c++20","ranges::range_value_t",false)->classifier,"element");
   CHECK(!r.find("c++26","is_same_v",true)); CHECK(!r.find("c++23","sized_range",true));
   std::string data = "# version: fixture\n";
   for (const auto* d : {"c++11","c++14","c++17","c++20","c++23"}) data += std::string(d)+" is_same identity [meta.rel] strict UNVERIFIED\n";

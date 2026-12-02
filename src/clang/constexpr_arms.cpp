@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace distill {
 namespace {
@@ -33,8 +34,9 @@ struct Instance {
 };
 struct Site {
   std::vector<TemplateArgumentLoc> arguments;
-  std::vector<const Expr*> deduced;
+  std::map<unsigned,std::vector<const Expr*>> deduced;
   std::vector<const Decl*> contexts;
+  bool deductionUnavailable = false;
 };
 struct Analysis {
   PruningModel& model;
@@ -56,6 +58,17 @@ struct Analysis {
     if (result.begin >= result.end || result.end > model.text.size()) return {};
     return result;
   }
+  bool macro(clang::SourceLocation l) const {
+    // Clang represents the split closing tokens in A<B<C>> as expansion
+    // locations too. Only a real macro expansion taints written provenance.
+    for (unsigned i = 0; l.isMacroID() && i < 64; ++i) {
+      const auto r = sm.getImmediateExpansionRange(l);
+      if (r.isTokenRange()) return true;
+      l = r.getBegin();
+    }
+    return l.isMacroID();
+  }
+  bool macro(SourceRange r) const { return macro(r.getBegin()) || macro(r.getEnd()); }
   bool crosses(EditRange r) const {
     for (const auto& ranges : {macros,model.sourceDirectives})
       for (auto x : ranges) if (r.begin < x.end && x.begin < r.end) return true;
@@ -93,9 +106,10 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   Analysis& a;
   std::vector<const Decl*> contexts;
   std::set<const IfStmt*> seen;
+  std::set<const Expr*> callCallees;
   bool systemContext(clang::SourceLocation l) const {
-    if (l.isValid() && !a.user(l)) return true;
-    for (auto* d : contexts) if (isa<FunctionDecl>(d) && !a.user(d->getLocation())) return true;
+    if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
+    for (auto* d : contexts) if (d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) return true;
     return false;
   }
   void site(const FunctionDecl* f, const Expr* callee, const CallExpr* call = nullptr) {
@@ -108,7 +122,36 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
       if (auto* r = dyn_cast<MemberExpr>(callee); r && r->hasExplicitTemplateArgs())
         s.arguments.assign(r->template_arguments().begin(),r->template_arguments().end());
     }
-    if (call) for (auto* arg : call->arguments()) s.deduced.push_back(arg);
+    // Only a parameter occurring in a deducible position owns this source.
+    // In particular f(int) supplies no evidence for f's template defaults.
+    if (call) if (const auto* primary = f->getPrimaryTemplate()) {
+      const auto* params = primary->getTemplateParameters();
+      auto collect = [&](auto&& self, QualType t, const Expr* arg, unsigned depth) -> void {
+        if (t.isNull() || depth > 32) { s.deductionUnavailable = true; return; }
+        const auto* raw = t.getTypePtr();
+        if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
+          for (unsigned i = 0; i < params->size(); ++i)
+            if (params->getParam(i) == p->getDecl()) s.deduced[i].push_back(arg);
+        } else if (const auto* r = dyn_cast<ReferenceType>(raw)) self(self,r->getPointeeType(),arg,depth+1);
+        else if (const auto* p = dyn_cast<PointerType>(raw)) self(self,p->getPointeeType(),arg,depth+1);
+        else if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
+          // Alias templates and qualified dependent names can be non-deduced.
+          if (!isa_and_nonnull<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
+            s.deductionUnavailable |= t->isDependentType(); return;
+          }
+          for (const auto& x : spec->template_arguments()) {
+            if (x.getKind() == TemplateArgument::Type) self(self,x.getAsType(),arg,depth+1);
+            if (x.getKind() == TemplateArgument::Expression)
+              if (const auto* ref = dyn_cast<DeclRefExpr>(x.getAsExpr()->IgnoreParenImpCasts()))
+                for (unsigned i = 0; i < params->size(); ++i)
+                  if (params->getParam(i) == ref->getDecl()) s.deduced[i].push_back(arg);
+          }
+        } else s.deductionUnavailable |= t->isDependentType();
+      };
+      const auto* written = primary->getTemplatedDecl();
+      for (unsigned i = 0; i < std::min(written->getNumParams(),call->getNumArgs()); ++i)
+        collect(collect,written->getParamDecl(i)->getType(),call->getArg(i),0);
+    }
     a.sites[f->getCanonicalDecl()].push_back(std::move(s));
   }
 public:
@@ -138,13 +181,17 @@ public:
   }
   bool VisitDeclRefExpr(DeclRefExpr* e) {
     a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()));
-    if (auto* f = dyn_cast<FunctionDecl>(e->getDecl()); f && e->hasExplicitTemplateArgs()) site(f,e);
+    // Calls record their complete source in VisitCallExpr. An address use has
+    // no deduction source; keep it conservatively if arguments are omitted.
+    if (auto* f = dyn_cast<FunctionDecl>(e->getDecl()); f && e->hasExplicitTemplateArgs() &&
+        !callCallees.contains(e)) site(f,e);
     return true;
   }
   bool VisitMemberExpr(MemberExpr* e) {
     a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc())); return true;
   }
   bool VisitCallExpr(CallExpr* e) {
+    callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
     auto* f = e->getDirectCallee();
     a.reference(f,contexts,systemContext(e->getExprLoc())); site(f,e->getCallee(),e); return true;
   }
@@ -160,10 +207,17 @@ public:
     if (!td) return true;
     if (!a.user(td->getLocation())) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
     if (const auto* r = t->getAsCXXRecordDecl()) {
+      a.reference(r,contexts,systemContext(l.getBeginLoc()));
       Site s; s.contexts = contexts;
       for (unsigned i = 0; i < l.getNumArgs(); ++i) s.arguments.push_back(l.getArgLoc(i));
       a.sites[r->getCanonicalDecl()].push_back(std::move(s));
     }
+    return true;
+  }
+  bool VisitTypeLoc(TypeLoc l) {
+    // Covers elaborated, typedef and injected-class-name spellings as well.
+    if (const auto* r = l.getType()->getAsCXXRecordDecl())
+      a.reference(r,contexts,systemContext(l.getBeginLoc()));
     return true;
   }
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
@@ -174,24 +228,52 @@ public:
 };
 struct Portable {
   Analysis& a;
-  bool category = false, pure = false, categoryOnly = true;
+  bool category = false, pure = false, categoryOnly = true, arithmetic = false, sizeOperand = false, opaque = false;
   std::string reason;
-  std::set<const Decl*> active, locals, parameters;
-  std::set<const Decl*> provenanceActive, baseActive;
+  std::set<const Decl*> locals, parameters;
   explicit Portable(Analysis& x) : a(x) {}
   bool fail(std::string s) { if (reason.empty()) reason = "not portable: " + std::move(s); return false; }
-  bool integer(QualType t) {
-    if (t.isNull()) return fail("type");
-    if (t->isDependentType()) return true;
-    if (const auto* u = dyn_cast<UsingType>(t.getTypePtr())) return integer(u->desugar());
-    if (const auto* alias = dyn_cast<TypedefType>(t.getTypePtr())) {
-      const auto* decl = alias->getDecl(); const auto name = decl->getNameAsString();
-      if (!a.user(decl->getLocation()) && !(a.model.discardedArmsTargetEqual &&
-          (name == "size_t" || name == "ptrdiff_t" || name == "intmax_t" || name == "int64_t" || name == "uint64_t" || name == "int32_t")))
-        return fail("library typedef " + name);
-      if (a.user(decl->getLocation()) && (decl->getBeginLoc().isMacroID() || decl->getEndLoc().isMacroID())) return fail("macro");
-      return integer(a.user(decl->getLocation()) ? decl->getUnderlyingType() : decl->getUnderlyingType().getCanonicalType());
+  // Successful declaration proofs retain their parameter dependencies in this
+  // classifier. Context is part of the key; no folded value is cached.
+  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool>;
+  std::set<Proof> active, completed;
+  unsigned nodes = 0, depth = 0;
+  struct Budget {
+    Portable& p;
+    bool ok;
+    explicit Budget(Portable& x) : p(x), ok(++p.nodes <= 16384 && p.depth < 192) {
+      ++p.depth;
+      if (!ok) p.reason = "not portable: analysis budget";
     }
+    ~Budget() { --p.depth; }
+    explicit operator bool() const { return ok; }
+  };
+  template<class F> bool proof(const Decl* d, unsigned kind, F check) {
+    Budget budget(*this); if (!budget) return false;
+    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque};
+    if (completed.contains(key)) return true;
+    if (!active.insert(key).second) return fail("certification cycle");
+    const bool ok = check();
+    active.erase(key);
+    if (ok) completed.insert(key);
+    return ok;
+  }
+  bool integer(QualType t) {
+    const bool saved = arithmetic; arithmetic = true;
+    const bool ok = type(t);
+    arithmetic = saved;
+    if (!ok) return false;
+    if (t->isDependentType()) return true;
+    return resolvedInteger(t);
+  }
+  bool sourceInteger(const TypeSourceInfo* info) {
+    const bool saved = arithmetic; arithmetic = true;
+    const bool ok = sourceType(info);
+    arithmetic = saved;
+    return ok && integer(info->getType().getNonReferenceType());
+  }
+  bool resolvedInteger(QualType t) {
+    if (t.isNull()) return fail("type");
     const auto* b = t->getAs<BuiltinType>();
     if (!b || !b->isInteger()) return fail("integer type");
     switch (b->getKind()) {
@@ -206,7 +288,12 @@ struct Portable {
   }
   bool argument(const TemplateArgument& arg) {
     switch (arg.getKind()) {
-    case TemplateArgument::Type: return type(arg.getAsType());
+    case TemplateArgument::Type: {
+      const bool savedArithmetic = arithmetic, savedSize = sizeOperand;
+      arithmetic = sizeOperand = false;
+      const bool ok = type(arg.getAsType());
+      arithmetic = savedArithmetic; sizeOperand = savedSize; return ok;
+    }
     case TemplateArgument::Expression: return expr(arg.getAsExpr());
     case TemplateArgument::Integral: return arg.getIntegralType()->isEnumeralType() ? type(arg.getIntegralType()) : integer(arg.getIntegralType());
     case TemplateArgument::NullPtr: return true;
@@ -217,20 +304,86 @@ struct Portable {
     }
   }
   bool sourceType(const TypeSourceInfo* info) {
+    Budget budget(*this); if (!budget) return false;
     if (!info) return fail("type provenance unavailable");
-    for (auto loc = info->getTypeLoc(); !loc.isNull(); loc = loc.getNextTypeLoc()) {
-      if (loc.getBeginLoc().isMacroID() || loc.getEndLoc().isMacroID()) return fail("macro");
+    return sourceLoc(info->getTypeLoc());
+  }
+  bool sourceLoc(TypeLoc first) {
+    Budget budget(*this); if (!budget) return false;
+    if (first.isNull() || first.getBeginLoc().isInvalid()) return fail("type provenance unavailable");
+    for (auto loc = first; !loc.isNull(); loc = loc.getNextTypeLoc()) {
+      if (++nodes > 16384) { reason = "not portable: analysis budget"; return false; }
+      if (a.macro(loc.getSourceRange())) return fail("macro");
       if (const auto r = a.range(loc.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+      NestedNameSpecifierLoc qualifier;
+      bool valueType = false;
+      if (auto l = loc.getAs<TypedefTypeLoc>(); !l.isNull()) { qualifier = l.getQualifierLoc(); valueType = l.getDecl()->getName() == "value_type"; }
+      else if (auto l = loc.getAs<UsingTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      else if (auto l = loc.getAs<TagTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      else if (auto l = loc.getAs<DependentNameTypeLoc>(); !l.isNull()) { qualifier = l.getQualifierLoc(); valueType = l.getTypePtr()->getIdentifier()->getName() == "value_type"; }
+      else if (auto l = loc.getAs<TemplateSpecializationTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      if (qualifier) {
+        const bool saved = opaque; if (valueType) opaque = true;
+        const bool ok = sourceQualifier(qualifier) && (!valueType || elementInput(qualifier.getAsTypeLoc().getType()));
+        opaque = saved; if (!ok) return false;
+      }
+      if (auto spec = loc.getAs<TemplateSpecializationTypeLoc>(); !spec.isNull()) {
+        const auto* td = spec.getTypePtr()->getTemplateName().getAsTemplateDecl();
+        const auto* row = registry(td);
+        if (td && !a.user(td->getLocation()) && !row) return fail("library trait " + td->getNameAsString());
+        const bool saved = category; if (row) category = row->classifier == "category";
+        const bool savedOpaque = opaque;
+        if (row && row->classifier != "container") opaque = row->classifier == "element";
+        if (const auto* alias = dyn_cast_or_null<TypeAliasTemplateDecl>(td); alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
+        bool ok = true;
+        for (unsigned i = 0; i < spec.getNumArgs(); ++i) {
+          auto arg = spec.getArgLoc(i);
+          if (row && row->classifier == "container" && i == 1 &&
+              (row->name == "vector" || row->name == "deque")) {
+            const auto* info = arg.getTypeSourceInfo();
+            auto allocator = info ? info->getTypeLoc().getAs<TemplateSpecializationTypeLoc>() : TemplateSpecializationTypeLoc{};
+            if (allocator.isNull() || allocator.getNumArgs() != 1 || !written(allocator.getArgLoc(0)) ||
+                a.macro(allocator.getSourceRange())) ok = fail("container allocator provenance");
+          } else if (row && row->name == "iter_value_t") {
+            const auto* info = arg.getTypeSourceInfo();
+            auto iterator = info ? info->getTypeLoc().getAs<TemplateSpecializationTypeLoc>() : TemplateSpecializationTypeLoc{};
+            if (iterator.isNull() || iterator.getNumArgs() != 1 || !written(iterator.getArgLoc(0)) ||
+                a.macro(iterator.getSourceRange())) ok = fail("element iterator provenance");
+          } else if (row && row->classifier == "container" && i == 1 && (row->name == "array" || row->name == "span")) {
+            const Expr* extent = arg.getArgument().getKind() == TemplateArgument::Integral ? arg.getSourceIntegralExpression() : arg.getSourceExpression();
+            if (!extentExpression(extent)) ok = false;
+          } else if (!written(arg)) ok = false;
+          if (!ok) break;
+        }
+        if (ok && td && a.user(td->getLocation())) ok = defaults(td,spec.getNumArgs());
+        category = saved; opaque = savedOpaque; if (!ok) return false;
+      }
       if (auto array = loc.getAs<ArrayTypeLoc>(); !array.isNull() && array.getSizeExpr() && !expr(array.getSizeExpr())) return false;
     }
-    return type(info->getType());
+    return type(first.getType());
+  }
+  bool defaults(const TemplateDecl* td, unsigned supplied) {
+    Budget budget(*this); if (!budget) return false;
+    const auto* params = td->getTemplateParameters();
+    for (unsigned i = supplied; i < params->size(); ++i) {
+      const auto* p = params->getParam(i);
+      if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) {
+        if (!written(t->getDefaultArgument())) return false;
+      } else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) {
+        if (!written(n->getDefaultArgument())) return false;
+      } else return fail("argument provenance unavailable");
+    }
+    return true;
   }
   bool written(const TemplateArgumentLoc& arg) {
-    if (arg.getSourceRange().getBegin().isMacroID() || arg.getSourceRange().getEnd().isMacroID()) return fail("macro");
+    Budget budget(*this); if (!budget) return false;
+    if (a.macro(arg.getSourceRange())) return fail("macro");
     if (auto r = a.range(arg.getSourceRange()); r && a.crosses(*r)) return fail("macro");
     if (arg.getArgument().getKind() == TemplateArgument::Type) {
-      if (auto* info = arg.getTypeSourceInfo()) return sourceType(info);
-      return fail("argument provenance");
+      const bool savedArithmetic = arithmetic, savedSize = sizeOperand;
+      arithmetic = sizeOperand = false;
+      const bool ok = sourceType(arg.getTypeSourceInfo());
+      arithmetic = savedArithmetic; sizeOperand = savedSize; return ok;
     }
     if (arg.getArgument().getKind() == TemplateArgument::Expression) return expr(arg.getSourceExpression());
     if (arg.getArgument().getKind() == TemplateArgument::Integral) return expr(arg.getSourceIntegralExpression());
@@ -240,12 +393,14 @@ struct Portable {
   const PortableTrait* registry(const NamedDecl* d) const {
     if (!d || a.user(d->getLocation())) return nullptr;
     const DeclContext* c = d->getDeclContext();
+    std::string prefix;
     while (c && !c->isTranslationUnit()) {
       const auto* n = dyn_cast<NamespaceDecl>(c);
       if (!n) return nullptr;
       if (n->getName() == "std")
-        return embeddedPortableTraits().find(a.model.dialect,d->getNameAsString(),a.model.discardedArmsTargetEqual);
-      if (!n->isInline()) return nullptr;
+        return embeddedPortableTraits().find(a.model.dialect,prefix + d->getNameAsString(),a.model.discardedArmsTargetEqual);
+      if (n->getName() == "ranges" && prefix.empty()) prefix = "ranges::";
+      else if (!n->isInline()) return nullptr;
       c = c->getParent();
     }
     return nullptr;
@@ -254,44 +409,109 @@ struct Portable {
     const auto* row = registry(d);
     if (!row) return fail("library trait " + d->getNameAsString());
     const bool saved = category; category = row->classifier == "category";
+    const bool savedOpaque = opaque; opaque = false;
     bool ok = true;
     for (const auto& arg : args) if (!written(arg)) { ok = false; break; }
-    category = saved; return ok;
+    category = saved; opaque = savedOpaque; return ok;
+  }
+  bool projectsElement(QualType t) {
+    Budget budget(*this); if (!budget) return false;
+    const auto* spec = dyn_cast<TemplateSpecializationType>(t.getTypePtr());
+    const auto* td = spec ? spec->getTemplateName().getAsTemplateDecl() : nullptr;
+    if (const auto* row = registry(td)) return row->classifier == "element";
+    if (const auto* alias = dyn_cast_or_null<TypeAliasTemplateDecl>(td))
+      return projectsElement(alias->getTemplatedDecl()->getUnderlyingType());
+    return false;
+  }
+  bool extentExpression(const Expr* e) {
+    // The registry certifies the library primary's conversion to size_t.
+    // Inspect its original expression, retaining explicit casts and sizeof.
+    while (e) {
+      if (const auto* c = dyn_cast<ConstantExpr>(e)) e = c->getSubExpr();
+      else if (const auto* c = dyn_cast<ImplicitCastExpr>(e)) e = c->getSubExpr();
+      else break;
+    }
+    return expr(e);
+  }
+  bool container(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
+    if (!opaque) return fail("opaque container property");
+    if (args.empty() || args[0].getKind() != TemplateArgument::Type || !argument(args[0])) return false;
+    if (d->getName() == "vector" || d->getName() == "deque") {
+      if (args.size() == 1) return true; // The registered primary's default allocator.
+      if (args.size() != 2 || args[1].getKind() != TemplateArgument::Type) return fail("container allocator");
+      const auto* alloc = args[1].getAsType()->getAs<TemplateSpecializationType>();
+      const auto* record = args[1].getAsType()->getAsCXXRecordDecl();
+      const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+      const auto* allocator = alloc ? alloc->getTemplateName().getAsTemplateDecl() : spec ? spec->getSpecializedTemplate() : nullptr;
+      const auto* ns = allocator ? dyn_cast<NamespaceDecl>(allocator->getDeclContext()) : nullptr;
+      const auto aa = alloc ? alloc->template_arguments() : spec ? spec->getTemplateArgs().asArray() : llvm::ArrayRef<TemplateArgument>{};
+      if (!allocator || a.user(allocator->getLocation()) || allocator->getName() != "allocator" || !ns || ns->getName() != "std" ||
+          aa.size() != 1 || aa[0].getKind() != TemplateArgument::Type || !a.ast.hasSameType(aa[0].getAsType(),args[0].getAsType()))
+        return fail("container allocator");
+      // Written allocator arguments are checked by sourceType, never its body.
+      return argument(aa[0]);
+    }
+    // Extents are certified as written expressions by sourceLoc; their
+    // language conversion to size_t is not an identity/width observation.
+    for (unsigned i = 1; i < args.size(); ++i)
+      if (args[i].getKind() == TemplateArgument::Expression) {
+        if (!extentExpression(args[i].getAsExpr())) return false;
+      } else if (args[i].getKind() != TemplateArgument::Integral) return fail("container extent");
+    return true;
+  }
+  bool element(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
+    if (args.size() != 1 || args[0].getKind() != TemplateArgument::Type) return fail("element provenance");
+    QualType input = args[0].getAsType();
+    if (d->getName() == "iter_value_t") {
+      const auto* spec = dyn_cast<TemplateSpecializationType>(input.getTypePtr());
+      const auto* td = spec ? spec->getTemplateName().getAsTemplateDecl() : nullptr;
+      if (!td || a.user(td->getLocation()) || td->getQualifiedNameAsString() != "std::ranges::iterator_t" || spec->template_arguments().size() != 1 ||
+          spec->template_arguments()[0].getKind() != TemplateArgument::Type) return fail("element iterator provenance");
+      input = spec->template_arguments()[0].getAsType();
+    }
+    return elementInput(input);
+  }
+  bool elementInput(QualType input) {
+    if (input.isNull()) return fail("element provenance unavailable");
+    const bool saved = opaque; opaque = true;
+    const bool ok = type(input); opaque = saved;
+    if (!ok) return false;
+    if (input->isDependentType()) return true;
+    const auto* record = input->getAsCXXRecordDecl();
+    const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+    const auto* row = spec ? registry(spec->getSpecializedTemplate()) : nullptr;
+    return (row && row->classifier == "container") || fail("element requires registered container");
   }
   bool trait(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
     const auto* row = registry(d);
     if (!row) return fail("library trait " + d->getNameAsString());
+    if (row->classifier == "container") return container(d,args);
+    if (row->classifier == "element") return element(d,args);
     const bool saved = category;
     category = row->classifier == "category";
+    const bool savedOpaque = opaque; opaque = false;
     bool ok = true;
     for (const auto& arg : args) if (!argument(arg)) { ok = false; break; }
     if (ok && row->classifier == "base") for (const auto& arg : args)
       if (arg.getKind() == TemplateArgument::Type) if (auto* record = arg.getAsType()->getAsCXXRecordDecl())
         if (!bases(record)) { ok = false; break; }
-    category = saved; return ok;
+    category = saved; opaque = savedOpaque; return ok;
   }
   bool bases(const CXXRecordDecl* record) {
+    Budget budget(*this); if (!budget) return false;
     if (!a.user(record->getLocation())) return fail("library base");
-    if (!baseActive.insert(record->getCanonicalDecl()).second) return fail("base cycle");
-    bool ok = true;
-    if (record->hasDefinition()) for (const auto& base : record->getDefinition()->bases()) {
-      if (!type(base.getType())) { ok = false; break; }
-      if (auto* parent = base.getType()->getAsCXXRecordDecl(); parent && !bases(parent)) { ok = false; break; }
-    }
-    baseActive.erase(record->getCanonicalDecl()); return ok;
+    return proof(record->getCanonicalDecl(),5,[&] {
+      if (record->hasDefinition()) for (const auto& base : record->getDefinition()->bases()) {
+        if (!sourceType(base.getTypeSourceInfo())) return false;
+        if (auto* parent = base.getType()->getAsCXXRecordDecl(); parent && !bases(parent)) return false;
+      }
+      return true;
+    });
   }
   bool sourceQualifier(NestedNameSpecifierLoc loc) {
     auto t = loc.getAsTypeLoc();
     if (t.isNull()) return true;
-    if (auto spec = t.getAs<TemplateSpecializationTypeLoc>(); !spec.isNull()) {
-      const auto* td = spec.getTypePtr()->getTemplateName().getAsTemplateDecl();
-      const auto* row = registry(td);
-      const bool saved = category; if (row) category = row->classifier == "category";
-      bool ok = true;
-      for (unsigned i = 0; i < spec.getNumArgs(); ++i) if (!written(spec.getArgLoc(i))) { ok = false; break; }
-      category = saved; if (!ok) return false;
-    }
-    if (!type(t.getType())) return false;
+    if (!sourceLoc(t)) return false;
     if (const auto* r = t.getType()->getAsCXXRecordDecl(); r && a.user(r->getLocation())) return bases(r);
     return true;
   }
@@ -338,17 +558,41 @@ struct Portable {
     return type(args[0].getAsType()) && integer(args[0].getAsType());
   }
   bool type(QualType t) {
+    Budget budget(*this); if (!budget) return false;
     if (t.isNull()) return fail("type");
     const Type* raw = t.getTypePtr();
     if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
-      if (p->getDecl()) parameters.insert(p->getDecl());
+      if (!p->getDecl()) return fail("type provenance unavailable");
+      parameters.insert(p->getDecl());
       categoryOnly &= category; return true;
     }
-    if (const auto* usingType = dyn_cast<UsingType>(raw)) return type(usingType->desugar());
+    if (const auto* predefined = dyn_cast<PredefinedSugarType>(raw))
+      return (a.model.discardedArmsTargetEqual && type(predefined->desugar())) || fail("integer width");
+    if (const auto* dep = dyn_cast<DependentNameType>(raw)) {
+      if (dep->getIdentifier() && dep->getIdentifier()->getName() == "value_type" && dep->getQualifier().getAsType()) {
+        return elementInput(QualType(dep->getQualifier().getAsType(),0));
+      }
+      return fail("dependent member type");
+    }
+    if (const auto* usingType = dyn_cast<UsingType>(raw)) {
+      const auto* decl = usingType->getDecl()->getIntroducer();
+      if (a.macro(decl->getSourceRange())) return fail("macro");
+      if (auto r = a.range(decl->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+      return type(usingType->desugar());
+    }
     if (const auto* alias = dyn_cast<TypedefType>(raw)) {
       const auto* decl = alias->getDecl();
       if (!a.user(decl->getLocation())) {
         const auto name = decl->getNameAsString();
+        if (name == "value_type") {
+          const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(decl->getDeclContext());
+          const auto* row = owner ? registry(owner->getSpecializedTemplate()) : nullptr;
+          if (row && row->classifier == "container") {
+            const bool saved = opaque; opaque = true;
+            const bool ok = container(owner->getSpecializedTemplate(),owner->getTemplateArgs().asArray());
+            opaque = saved; return ok;
+          }
+        }
         if (a.model.discardedArmsTargetEqual && (name == "size_t" || name == "ptrdiff_t" || name == "intmax_t" ||
               name == "int64_t" || name == "uint64_t" || name == "int32_t")) {
           const auto* b = decl->getUnderlyingType()->getAs<BuiltinType>();
@@ -359,24 +603,30 @@ struct Portable {
           return type(decl->getUnderlyingType().getCanonicalType());
         return fail("library typedef " + name);
       }
-      if (!active.insert(decl).second) return fail("type cycle");
-      const bool ok = sourceType(decl->getTypeSourceInfo()); active.erase(decl); return ok;
+      return proof(decl,0,[&] { return sourceType(decl->getTypeSourceInfo()); });
     }
     if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
       auto* td = spec->getTemplateName().getAsTemplateDecl();
       if (!td) return fail("dependent type");
       if (!a.user(td->getLocation())) return trait(td,spec->template_arguments());
-      for (const auto& arg : spec->template_arguments()) if (!argument(arg)) return false;
-      if (const auto* alias = dyn_cast<TypeAliasTemplateDecl>(td)) {
-        if (!active.insert(alias).second) return fail("alias cycle");
-        bool ok = true;
-        for (const auto* p : *alias->getTemplateParameters()) {
-          if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
-          if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
-          if (!ok) break;
-        }
-        ok = ok && sourceType(alias->getTemplatedDecl()->getTypeSourceInfo());
-        active.erase(alias); return ok;
+      const auto* alias = dyn_cast<TypeAliasTemplateDecl>(td);
+      const bool savedOpaque = opaque;
+      if (alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
+      bool argumentsOK = true;
+      for (const auto& arg : spec->template_arguments()) if (!argument(arg)) { argumentsOK = false; break; }
+      opaque = savedOpaque;
+      if (!argumentsOK) return false;
+      if (alias) {
+        return proof(alias,0,[&] {
+          bool ok = true;
+          for (const auto* p : *alias->getTemplateParameters()) {
+            if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
+            if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
+            if (!ok) break;
+          }
+          ok = ok && sourceType(alias->getTemplatedDecl()->getTypeSourceInfo());
+          return ok;
+        });
       }
       return true;
     }
@@ -386,6 +636,10 @@ struct Portable {
     }
     if (const auto* p = dyn_cast<ParenType>(raw)) return type(p->getInnerType());
     if (const auto* b = dyn_cast<BuiltinType>(raw)) {
+      if (arithmetic) return b->getKind() == BuiltinType::Dependent || resolvedInteger(t);
+      if (sizeOperand && a.model.discardedArmsTargetEqual &&
+          (b->getKind() == BuiltinType::LongDouble || b->getKind() == BuiltinType::Char_S ||
+           b->getKind() == BuiltinType::Char_U || b->getKind() == BuiltinType::WChar_S || b->getKind() == BuiltinType::WChar_U)) return true;
       switch (b->getKind()) {
       case BuiltinType::Void: case BuiltinType::NullPtr: case BuiltinType::Bool:
       case BuiltinType::Char8: case BuiltinType::Char16: case BuiltinType::Char32:
@@ -412,14 +666,22 @@ struct Portable {
     }
     if (const auto* e = dyn_cast<EnumType>(raw)) return a.user(e->getDecl()->getLocation()) || fail("library enum");
     if (const auto* r = dyn_cast<RecordType>(raw)) {
-      if (!a.user(r->getDecl()->getLocation())) return fail("library type");
+      if (!a.user(r->getDecl()->getLocation())) {
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
+          if (const auto* row = registry(spec->getSpecializedTemplate()); row && row->classifier == "container")
+            return container(spec->getSpecializedTemplate(),spec->getTemplateArgs().asArray());
+        return fail("library type");
+      }
       if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
         for (const auto& arg : spec->getTemplateArgs().asArray()) if (!argument(arg)) return false;
       return true;
     }
-    return fail("type provenance");
+    return fail(std::string("type provenance ") + raw->getTypeClassName());
   }
   bool function(const FunctionDecl* f, const CallExpr* call) {
+    if (isa<CXXOperatorCallExpr>(call)) return fail("operator call");
+    if (call->usesADL()) for (const auto* arg : call->arguments())
+      if (!arg->getType()->isBuiltinType() || !arg->getType()->isIntegerType()) return fail("ADL call");
     if (f && integerLimit(f)) return limitSpelling(call->getCallee()) && (call->getNumArgs() == 0 || fail("numeric_limits arguments"));
     if (!f || !a.user(f->getLocation()) || !f->isConstexpr() || !f->hasBody() ||
         (isa<CXXMethodDecl>(f) && !cast<CXXMethodDecl>(f)->isStatic()) || f->getTrailingRequiresClause()) return fail("call");
@@ -431,8 +693,13 @@ struct Portable {
     unsigned count = 0;
     for (const auto* d : named->getDeclContext()->lookup(named->getDeclName())) if (d->getCanonicalDecl() == named->getCanonicalDecl()) ++count; else return fail("overloaded or using call");
     if (count != 1 || (primary && primary->hasAssociatedConstraints())) return fail("constrained call");
-    for (auto* p : f->parameters()) if (p->hasDefaultArg() || !integer(p->getType())) return fail("call parameter");
-    if (!integer(f->getReturnType())) return false;
+    for (auto* p : f->parameters()) if (p->hasDefaultArg() || !sourceInteger(p->getTypeSourceInfo())) return fail("call parameter");
+    const bool savedArithmetic = arithmetic; arithmetic = true;
+    const bool signature = sourceType(f->getTypeSourceInfo()); arithmetic = savedArithmetic;
+    if (!signature || !integer(f->getReturnType())) {
+      // Function TypeLoc contains the return type and every parameter type.
+      return false;
+    }
     if (primary) {
       for (auto* p : *primary->getTemplateParameters()) {
         if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) return fail("default template argument");
@@ -440,8 +707,6 @@ struct Portable {
       }
     }
     const Expr* callee = call->getCallee()->IgnoreParenImpCasts();
-    if (call->usesADL()) for (const auto* arg : call->arguments())
-      if (!arg->getType()->isIntegralOrEnumerationType() && !arg->getType()->isDependentType()) return fail("ADL call");
     if (const auto* ref = dyn_cast<DeclRefExpr>(callee)) {
       if (!sourceQualifier(ref->getQualifierLoc())) return false;
       if (isa<UsingShadowDecl>(ref->getFoundDecl())) return fail("using call");
@@ -458,30 +723,42 @@ struct Portable {
     } else return fail("call provenance");
     for (auto* arg : call->arguments()) if (!expr(arg)) return false;
     if (const auto* args = f->getTemplateSpecializationArgs()) for (const auto& arg : args->asArray()) if (!argument(arg)) return false;
-    if (!active.insert(body).second) return fail("constexpr call cycle");
-    const auto savedLocals = locals; const bool savedPure = pure;
-    pure = true;
-    for (auto* p : body->parameters()) locals.insert(p);
-    bool ok = stmt(body->getBody());
-    locals = savedLocals; pure = savedPure; active.erase(body); return ok;
+    return proof(body,1,[&] {
+      const auto savedLocals = locals; const bool savedPure = pure;
+      pure = true;
+      for (auto* p : body->parameters()) locals.insert(p);
+      bool ok = stmt(body->getBody());
+      locals = savedLocals; pure = savedPure; return ok;
+    });
   }
   bool expr(const Expr* e) {
+    Budget budget(*this); if (!budget) return false;
     if (!e) return fail("expression");
-    if (e->getBeginLoc().isMacroID() || e->getEndLoc().isMacroID()) return fail("macro");
+    if (a.macro(e->getSourceRange())) return fail("macro");
     if (auto r = a.range(e->getSourceRange()); r && a.crosses(*r)) return fail("macro");
     if (const auto* subst = dyn_cast<SubstNonTypeTemplateParmExpr>(e)) {
       parameters.insert(subst->getParameter());
       // Clang synthesizes an enum-typed IntegerLiteral for a substituted enum
       // argument. Its written value is certified at the instantiation sites.
-      if (subst->getParameter()->getType()->isEnumeralType()) return type(subst->getParameter()->getType());
+      const bool saved = arithmetic; arithmetic = true;
+      const bool certified = sourceType(subst->getParameter()->getTypeSourceInfo()); arithmetic = saved;
+      if (!certified) return false;
+      if (subst->getParameter()->getType()->isEnumeralType()) return true;
       return expr(subst->getReplacement());
     }
     if (const auto* c = dyn_cast<ConstantExpr>(e)) return expr(c->getSubExpr());
     if (const auto* p = dyn_cast<ParenExpr>(e)) return expr(p->getSubExpr());
+    if (const auto* list = dyn_cast<InitListExpr>(e)) {
+      if (!integer(e->getType())) return false;
+      if (list->getNumInits() != 1) return fail("integer initialization");
+      return expr(list->getInit(0));
+    }
     if (const auto* c = dyn_cast<CastExpr>(e)) {
       const auto kind = c->getCastKind();
       if (kind == CK_PointerToBoolean && c->getSubExpr()->getType()->isNullPtrType()) return expr(c->getSubExpr());
       if (kind != CK_NoOp && kind != CK_LValueToRValue && kind != CK_IntegralCast && kind != CK_IntegralToBoolean) return fail("conversion");
+      if (const auto* explicitCast = dyn_cast<ExplicitCastExpr>(c))
+        if (!sourceInteger(explicitCast->getTypeInfoAsWritten())) return false;
       return integer(c->getType()) && expr(c->getSubExpr());
     }
     if (isa<CXXBoolLiteralExpr,CXXNullPtrLiteralExpr>(e)) return true;
@@ -492,7 +769,11 @@ struct Portable {
       if (!a.model.discardedArmsTargetEqual) return fail("sizeof");
       QualType t = u->getTypeOfArgument();
       if (const auto* usingType = dyn_cast<UsingType>(t.getTypePtr())) t = usingType->desugar();
-      if (isa<TypedefType>(t.getTypePtr()) && !type(t)) return false;
+      const bool saved = sizeOperand; sizeOperand = true;
+      const bool certified = u->isArgumentType() ? sourceType(u->getArgumentTypeInfo()) : expr(u->getArgumentExpr());
+      sizeOperand = saved;
+      if (!certified) return false;
+      if (t->isDependentType()) return true;
       const auto* b = t->getAs<BuiltinType>();
       if (!b || b->getKind() == BuiltinType::Bool || b->getKind() == BuiltinType::Int128 || b->getKind() == BuiltinType::UInt128) return fail("sizeof");
       return b->getKind() == BuiltinType::Float || b->getKind() == BuiltinType::Double || b->getKind() == BuiltinType::LongDouble ||
@@ -533,7 +814,11 @@ struct Portable {
         }
       }
       if (locals.contains(decl)) return true;
-      if (isa<NonTypeTemplateParmDecl>(decl)) { parameters.insert(decl); return true; }
+      if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(decl)) {
+        parameters.insert(decl);
+        const bool saved = arithmetic; arithmetic = true;
+        const bool ok = sourceType(n->getTypeSourceInfo()); arithmetic = saved; return ok;
+      }
       if (const auto* item = dyn_cast<EnumConstantDecl>(decl)) {
         if (!a.user(item->getLocation())) return fail("library enumerator");
         const auto* owner = cast<EnumDecl>(item->getDeclContext());
@@ -547,11 +832,15 @@ struct Portable {
         if (!a.user(v->getLocation()))
           return traitSpelling(v->getSpecializedTemplate(),d->template_arguments()) && trait(v->getSpecializedTemplate(),v->getTemplateArgs().asArray());
         for (const auto& arg : d->template_arguments()) if (!written(arg)) return false;
+        if (!defaults(v->getSpecializedTemplate(),d->getNumTemplateArgs())) return false;
       }
       if (const auto* v = dyn_cast<VarDecl>(decl)) {
         if (!a.user(v->getLocation()) || !v->isConstexpr() || !v->getInit()) return fail("variable");
-        if (!active.insert(v).second) return fail("initializer cycle");
-        const bool ok = expr(v->getInit()); active.erase(v); return ok;
+        return proof(v,2,[&] {
+          if ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()))
+            return sourceAuto(v) && expr(v->getInit());
+          return sourceInteger(v->getTypeSourceInfo()) && expr(v->getInit());
+        });
       }
       return fail("reference");
     }
@@ -561,9 +850,9 @@ struct Portable {
       if (!a.user(decl->getLocation()))
         return (!spelling || traitSpelling(decl,spelling->arguments())) && trait(decl,conceptExpr->getTemplateArguments());
       if (spelling) for (const auto& arg : spelling->arguments()) if (!written(arg)) return false;
+      if (!defaults(decl,spelling ? spelling->getNumTemplateArgs() : 0)) return false;
       for (const auto& arg : conceptExpr->getTemplateArguments()) if (!argument(arg)) return false;
-      if (!active.insert(decl).second) return fail("concept cycle");
-      const bool ok = expr(decl->getConstraintExpr()); active.erase(decl); return ok;
+      return proof(decl,3,[&] { return expr(decl->getConstraintExpr()); });
     }
     if (const auto* call = dyn_cast<CallExpr>(e)) {
       auto* f = call->getDirectCallee();
@@ -601,6 +890,7 @@ struct Portable {
     return fail(isa<RequiresExpr>(e) ? "requires-expression" : isa<LambdaExpr>(e) ? "lambda" : std::string("expression ") + e->getStmtClassName());
   }
   bool stmt(const Stmt* s) {
+    Budget budget(*this); if (!budget) return false;
     if (!s) return true;
     if (const auto* e = dyn_cast<Expr>(s)) return expr(e);
     if (const auto* decls = dyn_cast<DeclStmt>(s)) {
@@ -609,8 +899,8 @@ struct Portable {
         if (!v || v->isStaticLocal() || v->getTLSKind() != VarDecl::TLS_None) return fail("constexpr local");
         if (v->getType()->isReferenceType()) {
           const auto* ref = v->getInit() ? dyn_cast<DeclRefExpr>(v->getInit()->IgnoreParenImpCasts()) : nullptr;
-          if (!ref || !locals.contains(ref->getDecl()) || !integer(v->getType()->getPointeeType())) return fail("nonlocal reference");
-        } else if (!integer(v->getType())) return false;
+          if (!ref || !locals.contains(ref->getDecl()) || !sourceInteger(v->getTypeSourceInfo())) return fail("nonlocal reference");
+        } else if (!sourceInteger(v->getTypeSourceInfo())) return false;
         if (v->getInit() && !expr(v->getInit())) return false;
         locals.insert(v);
       }
@@ -620,7 +910,49 @@ struct Portable {
     for (const auto* child : s->children()) if (!stmt(child)) return false;
     return true;
   }
+  bool sourceAuto(const VarDecl* v) {
+    const auto* info = v->getTypeSourceInfo();
+    if (!info || !v->getInit()) return fail("deduction provenance unavailable");
+    for (auto l = info->getTypeLoc(); !l.isNull(); l = l.getNextTypeLoc()) {
+      if (a.macro(l.getSourceRange())) return fail("macro");
+      if (auto r = a.range(l.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    }
+    return proof(v,4,[&] { return deduction(v->getInit()); });
+  }
+  bool deduction(const Expr* e) {
+    Budget budget(*this); if (!budget) return false;
+    if (!e) return fail("deduction provenance unavailable");
+    if (a.macro(e->getSourceRange())) return fail("macro");
+    if (auto r = a.range(e->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    if (const auto* p = dyn_cast<ParenExpr>(e)) return deduction(p->getSubExpr());
+    if (const auto* c = dyn_cast<ImplicitCastExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<ExprWithCleanups>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<MaterializeTemporaryExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<CXXBindTemporaryExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* b = dyn_cast<BinaryOperator>(e); b && b->getOpcode() == BO_Comma)
+      return expr(b->getLHS()) && deduction(b->getRHS());
+    if (const auto* r = dyn_cast<DeclRefExpr>(e)) {
+      const auto* v = dyn_cast<VarDecl>(r->getDecl());
+      return v && sourceQualifier(r->getQualifierLoc()) &&
+        ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()) ? sourceAuto(v) : sourceType(v->getTypeSourceInfo()));
+    }
+    if (const auto* c = dyn_cast<CXXTemporaryObjectExpr>(e)) {
+      if (!sourceType(c->getTypeSourceInfo())) return false;
+      for (const auto* arg : c->arguments()) if (!deduction(arg)) return false;
+      return true;
+    }
+    if (const auto* c = dyn_cast<CXXConstructExpr>(e); c && c->getConstructor()->isCopyOrMoveConstructor() && c->getNumArgs() == 1)
+      return deduction(c->getArg(0));
+    if (const auto* c = dyn_cast<CXXFunctionalCastExpr>(e))
+      return sourceType(c->getTypeInfoAsWritten()) && deduction(c->getSubExpr());
+    if (const auto* list = dyn_cast<InitListExpr>(e)) {
+      for (const auto* item : list->inits()) if (!deduction(item)) return false;
+      return true;
+    }
+    return expr(e);
+  }
   bool provenance(const Decl* d) {
+    Budget budget(*this); if (!budget) return false;
     if (!d) return true;
     const TemplateParameterList* params = nullptr;
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
@@ -628,35 +960,34 @@ struct Portable {
     } else if (const auto* c = dyn_cast<ClassTemplateSpecializationDecl>(d)) params = c->getSpecializedTemplate()->getTemplateParameters();
     if (!params) return true;
     d = d->getCanonicalDecl();
-    if (!provenanceActive.insert(d).second) return fail("argument provenance cycle");
-    const auto found = a.sites.find(d);
-    if (found == a.sites.end() || found->second.empty()) { provenanceActive.erase(d); return fail("argument provenance unavailable"); }
-    bool ok = true;
-    for (const auto& site : found->second) {
-      for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
-      if (!ok) break;
-      if (site.arguments.size() < params->size()) {
-        if (!site.deduced.empty()) {
-          for (const auto* arg : site.deduced) {
-            const auto* ref = dyn_cast<DeclRefExpr>(arg->IgnoreParenImpCasts());
-            const auto* var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
-            if (!(var && var->getTypeSourceInfo() ? sourceType(var->getTypeSourceInfo()) : type(arg->getType()))) { ok = false; break; }
-          }
-        } else {
-          for (unsigned i = site.arguments.size(); i < params->size(); ++i) {
+    return proof(d,6,[&] {
+      const auto found = a.sites.find(d);
+      if (found == a.sites.end() || found->second.empty()) return fail("argument provenance unavailable");
+      bool ok = true;
+      for (const auto& site : found->second) {
+        const bool savedOpaque = opaque; opaque = true;
+        for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
+        if (!ok) break;
+        for (unsigned i = site.arguments.size(); i < params->size(); ++i) {
+          if (site.deductionUnavailable) { ok = fail("deduction provenance unavailable"); break; }
+          const auto found = site.deduced.find(i);
+          if (found != site.deduced.end()) {
+            for (const auto* arg : found->second) if (!deduction(arg)) { ok = false; break; }
+          } else {
             const auto* p = params->getParam(i);
             if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
             else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
-            else { ok = fail("argument provenance unavailable"); }
-            if (!ok) break;
+            else ok = fail("argument provenance unavailable");
           }
+          if (!ok) break;
         }
+        opaque = savedOpaque;
+        if (!ok) break;
+        for (const auto* enclosing : site.contexts) if (enclosing->getCanonicalDecl() != d && !provenance(enclosing)) { ok = false; break; }
+        if (!ok) break;
       }
-      if (!ok) break;
-      for (const auto* enclosing : site.contexts) if (enclosing->getCanonicalDecl() != d && !provenance(enclosing)) { ok = false; break; }
-      if (!ok) break;
-    }
-    provenanceActive.erase(d); return ok;
+      return ok;
+    });
   }
 };
 class Vetoes final : public RecursiveASTVisitor<Vetoes> {
@@ -802,7 +1133,7 @@ void decide(Analysis& a) {
         }
       }
       if (reason.empty() && s->getConditionVariable()) reason = "condition declaration";
-      if (reason.empty() && (s->getIfLoc().isMacroID() || s->getCond()->getBeginLoc().isMacroID() || arm->getBeginLoc().isMacroID() ||
+      if (reason.empty() && (a.macro(s->getIfLoc()) || a.macro(s->getCond()->getBeginLoc()) || a.macro(arm->getBeginLoc()) ||
                              a.crosses(*condition) || a.crosses(*range))) reason = "macro";
       if (reason.empty()) {
         bool templateContext = false, classReturn = false;

@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
     auto test = [&](const std::string& name, const std::string& text, const std::string& expected, bool targetEqual = false, bool cpp23 = false, bool a11 = true) {
       try {
         auto m = input(text,targetEqual,cpp23); m.assumeInstantiationEffects = a11;
+        auto disabled = m; disabled.assumeDiscardedArms = false;
         m = take(extractPruning(m,options));
         bool ok = false;
         for (const auto& a : m.constexprArms) if (expected == "would-remove" ? a.wouldRemove : (!a.wouldRemove && a.reason.find(expected) != a.reason.npos)) ok = true;
@@ -49,7 +50,16 @@ int main(int argc, char** argv) {
           for (const auto& a : m.constexprArms) std::cerr << "  " << (a.thenArm ? "then" : "else") << " " << a.reason << '\n';
           for (const auto& r : m.disabledReasons) std::cerr << "  " << r << '\n';
           ++failed;
-        } else { ++passed; std::cout << "PASS " << name << '\n'; }
+        } else {
+          disabled = take(extractPruning(disabled,options));
+          const auto enabledRetention = take(computeRetention(m)), disabledRetention = take(computeRetention(disabled));
+          if (enabledRetention.disabledReasons != disabledRetention.disabledReasons ||
+              take(renderSource(m,enabledRetention.disabledReasons.empty() ? &enabledRetention : nullptr)).provenance.text !=
+                take(renderSource(disabled,disabledRetention.disabledReasons.empty() ? &disabledRetention : nullptr)).provenance.text ||
+              take(renderSource(m,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
+            throw Error{"analysis changed output bytes"};
+          ++passed; std::cout << "PASS " << name << '\n';
+        }
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
     };
     test("non-template then","int main(){if constexpr(false){return 1;}return 0;}","would-remove");
@@ -179,6 +189,84 @@ int main(int argc, char** argv) {
     test("dependent numeric limits max","#include <limits>\ntemplate<class T>int f(){if constexpr(std::numeric_limits<T>::max()>7)return 0;else return 1;}int main(){return f<int>();}","would-remove",true);
     test("template enum operator not","enum E{off,on};constexpr bool operator!(E){return false;}template<E V>int f(){if constexpr(V)return 1;else return 0;}int main(){return f<off>();}","would-remove");
     test("static call object expression","struct A{static constexpr bool value(){return true;}};constexpr A make(){return {};}int main(){if constexpr(make().value())return 0;else return 1;}","call object");
+
+    // Review regressions: written provenance, bounded traversal, and opaque containers.
+    std::string chain = "constexpr bool b0=false;";
+    for (int i=1;i<=40;++i) chain += "constexpr bool b"+std::to_string(i)+"=b"+std::to_string(i-1)+"||b"+std::to_string(i-1)+";";
+    test("memoized repeated initializer",chain+"int main(){if constexpr(b40)return 1;return 0;}","would-remove");
+    chain = "constexpr bool b0=false;";
+    for (int i=1;i<=1000;++i) chain += "constexpr bool b"+std::to_string(i)+"=b"+std::to_string(i-1)+";";
+    test("deep initializer budget",chain+"int main(){if constexpr(b1000)return 1;return 0;}","analysis budget");
+    // A balanced expression avoids making the parser's own stack the test.
+    std::vector<std::string> leaves(9000,"false");
+    while (leaves.size()>1) {
+      std::vector<std::string> next;
+      for (std::size_t i=0;i<leaves.size();i+=2) next.push_back(i+1<leaves.size()?"("+leaves[i]+"||"+leaves[i+1]+")":leaves[i]);
+      leaves=std::move(next);
+    }
+    test("wide expression budget","int main(){if constexpr("+leaves.front()+")return 1;return 0;}","analysis budget");
+    test("integer local type selection","#include <chrono>\n#include <type_traits>\ntemplate<class T>int f(){constexpr T n=-1;if constexpr(n<0)return 0;else return 1;}int main(){return f<std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,int,unsigned>>();}","not portable",true);
+    test("default despite unrelated function argument","template<bool B=(sizeof(long)==8)>int f(int){if constexpr(B)return 0;else return 1;}int main(){return f(0);}","sizeof");
+    test("portable default despite unrelated argument","template<bool B=true>int f(int){if constexpr(B)return 0;else return 1;}int main(){return f(0);}","would-remove");
+    test("mixed deduced and default argument","struct U{};template<class T,bool B=(sizeof(long)==8)>int f(T){if constexpr(B)return 0;else return 1;}int main(){return f(U{});}","sizeof");
+    test("deduction expression keeps sizeof","struct User{};template<class T>int g(T){if constexpr(true || sizeof(T)==1)return 0;else return 1;}int main(){return g((sizeof(long),User{}));}","sizeof");
+    test("deduction written comma source","struct User{static constexpr int mod(){return 7;}};template<class T>int g(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){return g((sizeof(long),User{}));}","sizeof");
+    test("deduction stable object","struct User{static constexpr int mod(){return 7;}};template<class T>int g(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){return g(User{});}","would-remove");
+    test("sizeof tainted alias selection","#include <chrono>\n#include <type_traits>\nint main(){if constexpr(sizeof(std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,int,double>)==sizeof(int))return 0;else return 1;}","library type",true);
+    test("sizeof substituted fast typedef","#include <cstdint>\ntemplate<class T>int f(){if constexpr(sizeof(T)>1)return 0;else return 1;}int main(){return f<std::uint_fast32_t>();}","library typedef",true);
+    test("macro base spelling","#include <type_traits>\n#define BASE A\nstruct A{};struct D:BASE{};int main(){if constexpr(std::is_base_of_v<A,D>)return 0;else return 1;}","macro");
+    test("system macro base spelling","#include <type_traits>\n# 1 \"system.hpp\" 1 3\n#define BASE A\n# 1 \"original.hpp\" 2\nstruct A{};struct D:BASE{};int main(){if constexpr(std::is_base_of_v<A,D>)return 0;else return 1;}","macro");
+    for (const auto* declaration : {"C<false>* p;", "using Alias=C<false>;", "void system_f(C<false>*);", "typedef C<false> Alias;"})
+      test(std::string("system specialization ")+declaration,std::string("template<bool B>struct C{int f(){if constexpr(B)return 1;else return 0;}};\n# 1 \"system.hpp\" 1 3\n")+declaration+"\n# 1 \"original.hpp\" 2\nint main(){C<false> c;return c.f();}","system instantiation");
+    test("overloaded enum operator","namespace N{enum E{off};constexpr bool operator==(E,E){return true;}}int main(){if constexpr(N::off==N::off)return 0;else return 1;}","operator call");
+    test("ADL enum function","namespace N{enum E{off};constexpr bool f(E){return true;}}int main(){if constexpr(f(N::off))return 0;else return 1;}","ADL call");
+    test("qualified enum function","namespace N{enum E{off};constexpr bool f(E){return true;}}int main(){if constexpr(N::f(N::off))return 0;else return 1;}","integer type");
+    const std::string containerHeader = "#include <vector>\n#include <deque>\n#include <array>\n#include <span>\n#include <ranges>\n#include <cstddef>\nstruct U{static constexpr unsigned mod(){return 998244353;}};";
+    for (const auto* container : {"std::vector<U>","std::deque<U>","std::array<U,2>","std::span<U>"}) {
+      for (const auto* projection : {"std::ranges::range_value_t<R const>","std::iter_value_t<std::ranges::iterator_t<R const>>","typename R::value_type"})
+        test(std::string("registered element ")+container+" "+projection,containerHeader+"template<class R>int f(R const&){using C="+projection+";if constexpr(C::mod()>=7)return 0;else return 1;}int main(){"+container+" r{};return f(r);}","would-remove",true);
+    }
+    const std::string rangeFixture = containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>=(std::size_t{1}<<22))return 0;else return 1;}int main(){std::vector<U> r;return f(r);}";
+    test("registered vector size_t target equal",rangeFixture,"would-remove",true);
+    test("registered vector size_t strict",rangeFixture,"library typedef");
+    test("opaque container sizeof",containerHeader+"template<class R>int f(){if constexpr(sizeof(R)>1)return 0;else return 1;}int main(){return f<std::vector<U>>();}","opaque container property",true);
+    test("opaque container concept",containerHeader+"template<class R>int f(){if constexpr(std::ranges::sized_range<R>)return 0;else return 1;}int main(){return f<std::vector<U>>();}","library trait",true);
+    test("opaque container size_type",containerHeader+"template<class R>int f(){if constexpr(sizeof(typename R::size_type)>1)return 0;else return 1;}int main(){return f<std::vector<U>>();}","dependent member type",true);
+    test("container custom allocator",containerHeader+"template<class T>struct A:std::allocator<T>{};template<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<U,A<U>>>();}","container allocator",true);
+    test("container tainted element",containerHeader+"\n#include <chrono>\ntemplate<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(std::is_class_v<C>)return 0;else return 1;}int main(){return f<std::vector<std::chrono::high_resolution_clock>>();}","library type",true);
+
+    test("integer local macro type","#define INT int\nint main(){constexpr INT n=-1;if constexpr(n<0)return 0;else return 1;}","macro",true);
+    test("integer conversion macro type","#define INT int\nint main(){if constexpr(static_cast<INT>(1)>0)return 0;else return 1;}","macro",true);
+    test("integer operand alias taint","#include <chrono>\n#include <type_traits>\nusing T=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,int,unsigned>;int main(){constexpr T n=-1;if constexpr(n<0)return 0;else return 1;}","not portable",true);
+    test("type default despite unrelated argument","#include <chrono>\n#include <type_traits>\ntemplate<class T=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,int,unsigned>>int f(int){constexpr T n=-1;if constexpr(n<0)return 0;else return 1;}int main(){return f(0);}","not portable",true);
+    test("macro template default","#define FLAG true\ntemplate<bool B=FLAG>int f(int){if constexpr(B)return 0;else return 1;}int main(){return f(0);}","macro");
+    test("deduced auto expression taint","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=(sizeof(long),U{});return f(u);}","sizeof");
+    test("deduced auto object","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=U{};return f(u);}","would-remove");
+    test("class omitted default taint","template<bool B=(sizeof(long)==8)>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","sizeof");
+    test("class macro default","#define FLAG true\ntemplate<bool B=FLAG>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","macro");
+    test("sizeof macro operand","#define INT int\nint main(){if constexpr(sizeof(INT)==4)return 0;else return 1;}","macro",true);
+    test("macro function return type","#define INT int\nconstexpr INT f(){return 7;}int main(){if constexpr(f()==7)return 0;else return 1;}","macro",true);
+    test("macro function parameter type","#define INT int\nconstexpr int f(INT n){return n;}int main(){if constexpr(f(7)==7)return 0;else return 1;}","macro",true);
+    test("registered array strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::array<U,2> r{};return f(r);}","would-remove");
+    test("registered span strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::span<U> r{};return f(r);}","would-remove");
+    test("registered vector strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::vector<U> r;return f(r);}","would-remove");
+    test("registered vector explicit allocator",containerHeader+"template<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<U,std::allocator<U>>>();}","would-remove",true);
+    test("registered element macro",containerHeader+"\n#define ELEMENT U\ntemplate<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<ELEMENT>>();}","macro",true);
+    test("element selection qualifier",containerHeader+"\n#include <chrono>\nusing X=typename std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,std::vector<U>,std::deque<U>>::value_type;int main(){if constexpr(X::mod()>7)return 0;else return 1;}","not portable",true);
+    test("unregistered member element",containerHeader+"struct R{using value_type=U;};template<class T>int f(){using C=typename T::value_type;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<R>();}","element requires registered container",true);
+
+    const std::string atlPattern = containerHeader+"template<class Range>using series_coefficient_t=std::ranges::range_value_t<Range const>;template<class T,T Mod>struct mod_int{static constexpr T mod(){return Mod;}};struct default_engine{};inline constexpr std::size_t maximum_series_length=std::size_t{1}<<22;template<class Engine=default_engine,class Series>int inverse(Series const&){using Coefficient=series_coefficient_t<Series>;if constexpr(Coefficient::mod()>=maximum_series_length)return 0;else return 1;}int main(){std::vector<mod_int<unsigned,998244353>> const inner{};return inverse(inner);}";
+    test("atl alias and default engine target equal",atlPattern,"would-remove",true);
+    test("atl alias and default engine strict",atlPattern,"library typedef");
+    test("registered array tainted extent",containerHeader+"template<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::array<U,sizeof(long)>>();}","sizeof");
+    test("registered iterator macro source",containerHeader+"\n#define RANGE R const\ntemplate<class R>int f(){using C=std::iter_value_t<std::ranges::iterator_t<RANGE>>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<U>>();}","macro",true);
+    const std::string integerAlias = "#include <type_traits>\nusing T=std::conditional_t<std::is_same_v<int,unsigned>,unsigned,int>;int main(){constexpr T n=-1;if constexpr(n<0)return 0;else return 1;}";
+    test("integer alias preserves identity context",integerAlias,"builtin integer identity");
+    test("integer alias target equal",integerAlias,"would-remove",true);
+    test("variable template omitted default taint","template<bool B=(sizeof(long)==8)>inline constexpr bool value=B;int main(){if constexpr(value<>)return 0;else return 1;}","sizeof");
+    test("variable template portable default","template<bool B=true>inline constexpr bool value=B;int main(){if constexpr(value<>)return 0;else return 1;}","would-remove");
+    test("concept omitted default taint","struct U{};template<class T,bool B=(sizeof(long)==8)>concept C=B;int main(){if constexpr(C<U>)return 0;else return 1;}","sizeof");
+    test("concept portable default","struct U{};template<class T,bool B=true>concept C=B;int main(){if constexpr(C<U>)return 0;else return 1;}","would-remove");
     // The original and rendered outputs are compiled and run under both host
     // compilers below, as well as comparing enabled/disabled rendering bytes.
     // Disabling A16 must preserve retention and all rendered bytes.

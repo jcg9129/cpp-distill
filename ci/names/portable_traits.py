@@ -25,6 +25,10 @@ def registry():
                       else 'meta.unary.comp' if name in ('is_reference', 'is_member_pointer', 'is_arithmetic', 'is_fundamental', 'is_object', 'is_scalar', 'is_compound')
                       else 'meta.unary.cat')
             add(d, name, 'category', clause)
+        add(d, 'vector', 'container', 'vector.overview')
+        add(d, 'deque', 'container', 'deque.overview')
+        add(d, 'array', 'container', 'array.overview')
+        add(d, 'value_type', 'element', 'container.reqmts')
         add(d, 'is_same', 'identity', 'meta.rel')
         add(d, 'is_base_of', 'base', 'meta.rel')
         if version >= 17:
@@ -42,6 +46,9 @@ def registry():
             add(d, 'remove_cv_t', 'transform', 'meta.trans.cv')
             add(d, 'decay_t conditional_t', 'transform', 'meta.trans.other')
         if version >= 20:
+            add(d, 'span', 'container', 'views.span')
+            add(d, 'ranges::range_value_t', 'element', 'range.prim')
+            add(d, 'iter_value_t', 'element', 'iterator.assoc.types')
             add(d, 'remove_cvref_t', 'transform', 'meta.trans.other')
             add(d, 'same_as', 'identity', 'concept.same')
             add(d, 'derived_from', 'base', 'concept.derived')
