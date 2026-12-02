@@ -732,3 +732,156 @@ Risks:
 - The text classifier in §3.3/§5.3 approximates the AST classifier. The real
   portable share can be lower (unknown identifiers resolved as template
   parameters) or higher (`sizeof` of fixed-width user aliases).
+
+## Appendix A: atl written for rule (a) (measured 2026-12-02)
+
+atl branch `proto-constexpr-dispatch`, commit `9f65371` (on `05625cc`, four
+files): the Newton arm of `series_compositional_inverse` moves under
+`if constexpr (Coefficient::mod() >= maximum_series_length)`; the FFT arm of
+`convolution` (convolution_mod.hpp:182) under
+`… && !(detail::ntt_modulus<Z> && (Z::mod() - 1) % 2^19 == 0)`; the small-prime
+fallbacks of `points_shift_factorial` and `series_power` under
+`if constexpr (Coefficient::mod() < maximum_series_length)`.
+
+**Method.** As §5.1: Clang 22.1.8 AST scan on ARM64 per example, union of dead
+arms over the run's examples, tripwire edits (arms not longer than their
+tripwire left unchanged), applied as `ci/atl-sweep/extra.patch` to the same atl
+SHA used by the run; distill unchanged. All patched trees were also compiled
+and run locally (GCC 15.2, 19/19 ok). Release 45506554063, judge cses,
+`--shorten-names` (short variant). Runs, all on throwaway `measure/proto-*`
+branches since deleted:
+
+- baseline: full sweep 46926739811 (main, atl `05625cc`, today's distill);
+- (C) 46934227376: atl `9f65371`, no edits (effect of the atl change alone);
+- (A) 46934224549: atl `9f65371` + every observed-dead arm (no classifier);
+- (A′) 46952298349: atl `9f65371` + only the arms the current §4.7 D3g rules
+  admit (below), assuming target-equal facts (the cses parse uses
+  `x86_64-linux-gnu`, the judge's triple);
+- (B) 46934225852: atl `05625cc` + every observed-dead arm, plus top-tree-basic,
+  top-tree-subtree and flat-hash-basic.
+
+Every row of every run (baseline included): pruned, sample run ok. Short bytes;
+Δ against the baseline.
+
+| Example | baseline 05625cc | (C) 9f65371 | Δ | (A) 9f65371 + all dead arms | Δ | (A′) 9f65371 + portable arms | Δ | (B) 05625cc + all dead arms | Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| convolution-quick | 58,695 | 58,775 | +80 | 55,748 | −2,947 | 58,637 | −58 | 58,169 | −526 |
+| flat-hash-basic | 33,153 | — | | — | | — | | 32,962 | −191 |
+| linear-recurrence-quick | 52,273 | 52,353 | +80 | 48,484 | −3,789 | 52,215 | −58 | 51,748 | −525 |
+| polynomial-points-quick | 63,413 | 63,458 | +45 | 61,448 | −1,965 | 61,922 | −1,491 | 62,801 | −612 |
+| polynomial-points-sampling | 51,674 | 51,674 | +0 | 51,148 | −526 | 51,536 | −138 | 51,148 | −526 |
+| power-series-powers-and-roots | 60,750 | 60,795 | +45 | 59,574 | −1,176 | 59,962 | −788 | 60,107 | −643 |
+| power-series-prime-field-helpers | 30,861 | 30,861 | +0 | 30,335 | −526 | 30,723 | −138 | 30,335 | −526 |
+| power-series-quick | 48,453 | 48,453 | +0 | 47,927 | −526 | 48,315 | −138 | 47,927 | −526 |
+| series-composition-quick | 77,146 | 77,341 | +195 | 72,717 | −4,429 | 73,105 | −4,041 | 76,620 | −526 |
+| top-tree-basic | 74,292 | — | | — | | — | | 72,646 | −1,646 |
+| top-tree-subtree | 68,129 | — | | — | | — | | 66,573 | −1,556 |
+| **Total (rows present)** | | 443,710 | +445 (+0.10%) | 427,381 | −15,884 (−3.58%) | 436,415 | −6,850 (−1.55%) | 611,036 | −7,803 (−1.26%) |
+
+Reading: the atl change alone costs 0–195 B per example (the new conditions
+and the duplicated Lagrange call stay; nothing is freed, rule 2 still sees the
+dead arms). With rule (a) on the rewritten atl, the eight NT examples lose
+15.9 KB (all dead arms) or 6.9 KB (classifier-admitted arms only), against
+−4.2 KB for rule (a) on unchanged atl (B restricted to the same eight: −4,410).
+series-composition-quick gains −4.4 KB, not the −13.2 KB of the inverse-only
+example, because `quick` also calls `series_composition`, which keeps most of
+the Kinoshita–Li closure the Newton arm shares. The FFT arm (convolution,
+linear-recurrence: −2.9 and −3.8 KB) is the largest single gain and is lost
+under the classifier.
+
+**Dead arms in the 9f65371 scan** (union over the eight examples; condition
+line; class under the current §4.7 rules with target-equal facts):
+
+| Arm | Condition | Class |
+| --- | --- | --- |
+| convolution_mod.hpp:182 then (FFT) | `Z::mod() <= (decltype(Z::mod())(1) << 30) && !(detail::ntt_modulus<Z> && (Z::mod() - 1) % (… << 19) == 0)` | **tainted** |
+| polynomial_points_native_base.hpp:146 then | `Coefficient::mod() < maximum_series_length` | portable (accessor; `std::size_t` widths need target-equal) |
+| power_series_ntt.hpp:146 then | same | portable (same) |
+| series_composition_ntt.hpp:102 else (Newton) | `Coefficient::mod() >= maximum_series_length` | portable (same) |
+| power_series_extensions_native_base.hpp:243 then | `Coefficient::mod() == 2` | portable |
+| static_modulus.hpp:159 then | `is_mersenne` (`Mod > 1 && value_type(Mod + 1) != 0 && …`, `value_type` = `uint32` here) | portable |
+| polynomial_points_native_base.hpp:422 else | `points_transform_coefficient<Coefficient>` (= `ntt_modulus` + `has_widen_mul_v`) | tainted |
+| linear_recurrence_native.hpp:45 else | `static_mod_int<T>` | tainted (requires-expression) |
+| static_modulus.hpp:54 else | `mod <= (std::numeric_limits<value_type>::max)() / 2` | tainted (`numeric_limits`) |
+| static_modulus.hpp:96 then, :103 else | `traits::has_widen_mul_v<value_type> && sizeof(value_type) == 8 && !is_mersenne` / `has_widen_mul_v` | tainted (`sizeof` of a class-template-selected type) |
+
+(B) on 05625cc additionally replaced 19 `top_tree_engine.hpp` arms
+(`has_tags`, `has_edge_values`, `has_edge_leaves`, … user flags, portable),
+one `hash_table_core.hpp:300` else-arm and one `hash_core.hpp:111` then-arm.
+
+**`ntt_modulus` / `static_is_prime`.** Tainted under the current rules, and not
+only because of the call. `ntt_modulus<Z>` is `static_mod_int<Z>` (a concept
+built on `modular_integer`, whose `std::regular`, `constructible_from` and
+requires-expressions taint), `sizeof(decltype(Z::mod()))` (portable only under
+target-equal facts), `traits::has_widen_mul_v` (`sizeof(widen_mul_type_t<T>)`, a
+partial-specialization-selected type), `std::numeric_limits<…>::max()` and
+`static_is_prime<Z::mod()>()`. The pure-constexpr-function rule does not admit
+`static_is_prime` either: its body has a `using` alias through
+`std::conditional_t` on `std::numeric_limits`, a lambda, and a call to
+`is_prime_impl` with a class-type `modulus_engine` object. To make the FFT arm
+removable, atl would have to spell the condition as plain arithmetic on the
+accessor (e.g. `(Z::mod() - 1) % (1 << 19) == 0` and a literal primality
+precondition), or distill would need registry rows for those concepts, which
+§3.3 deliberately excludes.
+
+## Appendix B: guidance for libraries written for rule (a) (2026-12-02)
+
+Answers to the atl session's design questions (Claude Opus), consistent with
+design.md §4.7 D3g as merged in #139 (including the second Codex review's fixes
+and the user-approved pure constexpr function tier).
+
+- **The whitelist as a contract.** It is normative in design.md and versioned
+  through `data/names/portable-traits.txt`. Every kept arm is reported with its
+  reason (`arm file:line then|else: kept (<reason>)`), so a library's sweep can
+  assert that its intended dispatch sites are reported as removed. Conditions to
+  use: non-type template parameters; user `constexpr` variables and
+  `static constexpr` members with portable initializers; trivial accessors
+  (`Coefficient::mod()`); pure constexpr functions (integer locals, loops and
+  integer arithmetic only); user concepts built from these; registry traits
+  (`std::integral`, `same_as`, `is_void`, `floating_point`, …); integer arithmetic.
+  Under target-equal facts, `sizeof` and `numeric_limits` of builtin integer
+  types are allowed too.
+- **What to avoid in conditions:** `sizeof`/`alignof` of class types; library
+  range concepts; requires-expressions (including concepts defined through them,
+  such as atl's `static_mod_int`); `std::is_constant_evaluated`/`if consteval`;
+  `__int128`, floating point and `long double`; macros; library typedef identity;
+  `conditional_t` on tainted conditions; calls through overload sets or with
+  default arguments.
+- **What to avoid at dispatch sites:**
+  - an arm inside a `[=]`/`[&]` capture-default lambda, or an arm containing a
+    lambda-expression;
+  - `static` locals in an arm before C++23;
+  - `consteval` calls in an arm;
+  - in non-templates, a `return` in an arm of a function returning a class by
+    value;
+  - a runtime tail after `if constexpr { … }` (write `if constexpr … else …`);
+  - dispatch inside templates that standard library code uses or instantiates
+    (comparators, hashers).
+- **Default on.** Yes (user decision). Removal needs a judge profile: the CWG2518
+  gate needs a known compiler, so without `--judge` nothing is removed. A failed
+  tripwire falls back to pruning without A16, which gives larger output without
+  an error. Documented sizes should therefore name the profile, and sweeps should
+  check the report's `discarded-arms` line, not only byte counts.
+- **Effect on scope.**
+  - (a) is worth more when the library targets it.
+  - (b) becomes less important: converting specializations to `if constexpr`
+    chains in the library (hash extensions, exact predicates, halfplane
+    arithmetic) is preferable to teaching distill specializations, whose
+    tripwire is weaker.
+  - (d2) is unchanged: it remains the general lever for code not written for
+    distill.
+  - Do not fold narrow headers back until A16 ships in a release and a full
+    sweep confirms the sizes.
+- **Users without distill.** Compile time is equal or better, because discarded
+  arms are not instantiated while runtime dispatch instantiated both paths. A
+  folded header adds parse time per include. Diagnostics are unchanged.
+  Correctness rests on each dispatch: the else-arm must keep the full runtime
+  path, and the compile-time cutoff must match the asserted precondition.
+
+Appendix A shows that `ntt_modulus`, and with it the convolution FFT arm (the
+largest single gain), stays tainted even with the pure-function tier:
+`static_mod_int` is requires-based, and `static_is_prime`'s body uses a
+`conditional_t`/`numeric_limits` alias, a lambda and a class-type call. A
+library dispatch condition written as plain arithmetic
+(`(Z::mod() - 1) % (std::size_t{1} << 19) != 0`) qualifies under target-equal
+facts.
