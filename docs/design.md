@@ -1669,7 +1669,18 @@ Eligibility is decided from the AST before retention and does not depend on it:
     variant members, and member function signatures (return and parameter
     types, pointees and referents, aliases). Enclosing classes and other
     ADL-associated classes (including the classes of type template arguments)
-    do *not* join R. Their friend functions (hidden friends and friend
+    do *not* join R. A user type that system code references only as a
+    template argument of an *opaque standard trait* does not join R either.
+    The opaque traits are the registry rows with classifier `category`,
+    `identity`, `base` or `transform`, plus `enable_if`, `conditional`,
+    `type_identity` and their `_t`/`_v` forms, and the standard concepts
+    `same_as`, `derived_from`, `integral`, `signed_integral`,
+    `unsigned_integral` and `floating_point`. The standard specifies their
+    results from type category, identity and derivation alone, so they never
+    name or call members of their arguments. Concepts and traits that test
+    expressions or operations (`constructible_from`, `invocable`,
+    `is_nothrow_*`, ranges concepts) still put their arguments in R.
+    Their friend functions (hidden friends and friend
     templates) are seeds under S1 or S2, because ADL on an object of a class
     in R can find them; their other members are reachable only through names
     already covered by these rules.
