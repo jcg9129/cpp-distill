@@ -40,6 +40,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | Compact output and prefetch | implemented 2026-11-22: implicit `__builtin_prefetch` allow-list entry; opt-in `--compact-whitespace` implies marker omission under the existing position/column proof; lexical, preprocessing, build and sample checks; ATL `compact` measurement variant |
 | Pruned trimming and readable shortening | integrated 2026-11-24: repeated standard include removal, A14 generated guard removal, opt-in A15 `--shorten-names` after checked compaction; independent opt-outs and protocol 13 |
 | Call-based member retention | started 2026-11-20: analysis only (see current state) |
+| A16 discarded-arms (D3g) | design amended 2026-12-02 (user-approved); implementation not started (see section) |
 
 ## Current state (2026-11-20)
 
@@ -946,3 +947,47 @@ under ignored `build/{before,after-linux,after-portable}*`.
 A fresh `DISTILL_FORCE_FORK_SPAWN=ON` build defaults to exhaustive coverage
 without an override and passes all ten suites with CI's `-j2` in 71.48 seconds.
 Its configure/build/CTest logs are `build/fork-*.log`.
+
+## A16 discarded-arms (2026-12-02)
+
+Decision (user, 2026-12-02): adopt mechanism (a) of
+[`reviews/2026-12-02-compile-time-dead-code.md`](reviews/2026-12-02-compile-time-dead-code.md):
+dead `if constexpr` arms are replaced by a `static_assert` tripwire on the
+condition, under A16 `discarded-arms` (policy D3g), with target-equal facts and
+trivial accessors, default on, `--no-assume=discarded-arms`. Unselected
+specializations (b) and overloads (c) stay shelved; body stubbing (d2) is a
+later separate proposal. Codex review:
+[`-codex.md`](reviews/2026-12-02-compile-time-dead-code-codex.md); its one gap
+(tripwire well-formedness before CWG2518) became a profile-compiler gate.
+
+Design amended: §1.3 A16, §4.6 fallback ladder (pruned with A16 → pruned
+without A16 → flat), §4.7 "Discarded arms (policy D3g, A16)" and the arm
+invariant, §4.8 arm replacements and the rendering invariant, §4.9 report
+lines, §6 fixtures.
+
+Evidence: CI sweeps on six `ds/` examples (release 45506554063, atl `05625cc`,
+cses): baseline 46926811288, tripwire 46927946607 (−3.34% short, −3.42%
+compact, an upper bound without the classifier), bare deletion 46927940764
+(−4.84% / −4.93%, not adopted). Corpus estimate ≈25 KB compact strict, ≈52 KB
+with target-equal facts.
+
+CWG2518 gate: Clang ≥ 17 verified (Clang 17 release notes; Clang DR status
+2518: Clang 17). GCC ≥ 13 verified (GCC 13.1.0 `gcc/cp/ChangeLog`,
+2023-02-18, "DR 2518 … finish_static_assert: Don't diagnose in template
+context", with no dialect check; absent in 12.1.0). All shipped GCC 13–16 profiles qualify.
+
+Second Codex review (design text pasted in): blockers fixed in §4.7 D3g. The
+tripwire now uses `static_cast<bool>(C)`; new vetoes cover lambda-expressions,
+condition declarations, immediate invocations and NRVO-relevant returns; the
+classifier is tightened and system use is certified by use provenance. See the
+`-codex.md` second section.
+
+User decisions 2026-12-02: add the *pure constexpr functions* tier to the
+classifier (for atl's `ntt_modulus`/`static_is_prime` conditions), and commit
+and open PRs for this work.
+
+Next steps (superseding the earlier list): a Codex `ask` review with file access
+of the amended §4.7 D3g text; then implementation steps 2–10 of the proposal
+(registry, worker visitor and classifier, target-equal facts, core retention,
+renderer replacements and invariants, pipeline fallback, options/report,
+fixtures, full atl sweep against a same-SHA baseline).

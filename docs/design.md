@@ -188,6 +188,20 @@ these, and only these; the report lists each one an output depended on, and
   computes the same raw-header, expanded-system-macro and scanned-build union as
   A12 even when member pruning is disabled. An unavailable union refuses shortening.
 
+- **A16 (`discarded-arms`)** (user, 2026-12-02) For every `if constexpr` arm that
+  distill replaces (§4.7 policy D3g), the judge's compiler instantiates no
+  specialization of the enclosing templated entity, and evaluates no
+  non-template condition, that selects the arm. distill replaces an arm only
+  when every instance in its parse discards it, the condition and its arguments
+  are portable, and no instance is triggered from system code; the replacement
+  is a static assertion that fails to compile if A16 is violated, so a violation
+  is a compile error, never a behaviour change. Enabled pruned artifacts report
+  `A16 discarded-arms`, even without a replacement, consistently with A11;
+  `--no-assume=discarded-arms` keeps every arm. Raw and flat artifacts are
+  unchanged. Proposal, measurements and review:
+  [`reviews/2026-12-02-compile-time-dead-code.md`](reviews/2026-12-02-compile-time-dead-code.md),
+  [`-codex.md`](reviews/2026-12-02-compile-time-dead-code-codex.md).
+
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
 
@@ -1323,6 +1337,17 @@ never as a proven bug. If `raw` differs from the baseline, nothing is written
 (exit 1) and the files are kept for a bug report.
 
 No repair loop in the first version: a failed candidate falls back to `flat`.
+One bounded exception (D3g, user 2026-12-02): if a pruned candidate with
+discarded-arm replacements (§4.7) fails its build, a pruned check or a sample,
+the same pipeline renders and fully checks the pruned candidate of a second
+retention computed without A16 (all arms kept, otherwise the same policies)
+before falling back to `flat`. The ladder is pruned with A16 → pruned without
+A16 → `flat`; the second candidate gets every pruned check of its own and is
+reported as `discarded-arms: candidate failed (<check>), retried without A16`.
+It is not a repair loop: no information from the failure is used except that
+it occurred, and at most one extra candidate is built. `--verify=final`
+step-back applies within each candidate's renderings; `--jobs` does not batch
+the two candidates.
 
 Clarifications from D2e (implementation, reviewed):
 
@@ -1614,6 +1639,192 @@ They do not include those families' transitive non-eligible dependencies (for
 example, a variable used only by a removed function). Bytes are the eligible
 declarations' disjoint owned source ranges, excluding surrounding trivia.
 
+**Discarded arms (policy D3g, A16).** An arm of an `if constexpr` in user code is
+*replaced* when it is dead at compile time for this program. This is the only
+edit inside a function body; everything else in §4.7 edits whole declarations.
+Eligibility is decided from the AST before retention and does not depend on it:
+
+- *Instances.* The worker groups every `IfStmt` with `isConstexpr()` by the flat
+  offset of its `if` token, over patterns and all instantiations (nested,
+  member and partial-specialization templates, generic lambdas, lambdas
+  re-transformed per instantiation). An instance has a value when its condition
+  is a `ConstantExpr` (`IfStmt::getNondiscardedCase`); a dependent pattern has
+  none. A then-arm is dead if at least one instance has a value and every
+  valued instance is false (a non-template statement counts as one instance);
+  an else-arm likewise for true. A location seen only as a pattern is never
+  instantiated and keeps both arms: an empty instance set certifies nothing.
+- *System use.* A point of instantiation does not identify every use, so
+  certification is by use provenance. A templated entity keeps its arms if any
+  specialization of it, or of an enclosing template, is referenced from system
+  code anywhere in the TU AST (including instantiated system bodies and implicit
+  calls); if it, or an enclosing class template, appears as a template argument
+  of a system template; or if its instance lies inside a pattern already
+  uncertified this way (fixpoint over patterns). This holds even when the
+  specialization was first instantiated from user code. AST edges from system
+  code remain positive evidence only.
+- *Portable conditions.* A positive whitelist over the pattern condition,
+  recursive with taint propagation: integer/bool literals, user enumerators
+  whose own initializer and every earlier enumerator's in the same enum are
+  portable, `nullptr`, `sizeof...`; user `constexpr`/`inline constexpr` variables and static
+  data members with portable initializers; user concepts with portable
+  constraint expressions; *trivial accessors*: a call to a `constexpr` (not `consteval`) user
+  function, either a static member function or a namespace-scope function,
+  whose body is exactly `return E;` with E portable. The call must name a
+  single declaration (no overload set, no using-declaration, no ADL candidate)
+  without constraints, default arguments or default template arguments, and
+  with portable arguments. The parameter and return types must be `bool` or
+  builtin integer types (under the argument rule), and the only conversions
+  must be built-in integral ones;
+  *pure constexpr functions* (user, 2026-12-02, for conditions such as
+  `static_is_prime<M>()`): a call to a `constexpr` or `consteval` user
+  function or function-template specialization. It obeys the call rules for
+  trivial accessors, except that a function template may be named with
+  explicit portable template arguments when its primary is the only
+  declaration with that name. Its body may contain only:
+  - local variables of `bool` or builtin integer types (under the argument
+    rule), with no `static`/`thread_local`;
+  - built-in integer and logical operators, assignments, `++`/`--`;
+  - `if`, `if constexpr`, `for`, `while`, `do`, `switch`, `break`,
+    `continue` and `return`;
+  - portable atoms, and calls to other pure constexpr functions under the
+    same rules, checked recursively with cycle detection.
+  Pointers, references other than to its own locals, casts other than
+  built-in integral conversions, library calls outside the registry,
+  lambdas, `asm`, `goto` and `try` taint. A pure function is a
+  deterministic integer computation whose value the standard fixes once
+  the widths are fixed; constant evaluation rejects undefined behaviour on
+  both compilers. Evaluation limits (`-fconstexpr-steps`) only make the
+  original condition itself fail on the judge, independently of D3g.
+  Widths of `long`, `std::size_t` and the other target-dependent integer
+  types are stable only under target-equal facts; in strict mode, such
+  functions qualify only with `int`, `unsigned`, `long long`,
+  `unsigned long long`, `bool` and `char8_t`/`char16_t`/`char32_t`; template
+  parameters, subject to the argument rule; built-in logical, comparison,
+  integer arithmetic and bitwise operators and casts to integer types, when
+  widths are stable; and the rows of the portable-trait registry
+  (`data/names/portable-traits.txt`, versioned per audited dialect with the
+  normative clause per row: `is_same`/`same_as`, primary and composite type
+  categories, cv/reference/pointer/array traits, `is_base_of`/`derived_from` on
+  user classes whose base-specifier lists, transitively, are themselves portable
+  type expressions (a base spelled through `conditional_t` on a tainted
+  condition taints), `integral`, `signed_integral`, `unsigned_integral`,
+  `floating_point` and their `is_*` forms, `remove_cvref_t`,
+  `remove_reference_t`, `remove_cv_t`, `decay_t`, and `conditional_t` with a
+  portable condition). Everything else taints and keeps the arm, with the
+  reason reported: `sizeof`/`alignof` of class, library or extended types (of
+  builtin types too unless target-equal), `std::numeric_limits`, `std::endian`,
+  any system-macro token, `__int128`, `__float128`, `_Float*`, `long double`,
+  `char`/`wchar_t` signedness, intrinsics, library traits and concepts outside
+  the registry, requires-expressions, lambdas, other calls,
+  `std::is_constant_evaluated()`, floating-point arithmetic, dependent
+  member access into argument types, and `alignof` of any type. The registry follows the A6 rule: an
+  unverified row never justifies a replacement.
+- *Argument rule.* For each valued instance, every template argument the
+  condition depends on must be stable: built from user records and enums
+  (including user templates over stable arguments), `bool`, `char8_t`,
+  `char16_t`, `char32_t`, `float`, `double` and cv/ref/pointer/array/function
+  types. Library class types are not stable: the standard leaves identities
+  such as `set<T>::iterator` vs `const_iterator` and the chrono clocks open.
+  Stability is checked by *provenance*, not by the resulting type or value. The
+  argument as written at each instantiation site (explicit argument, default
+  argument, or the written expression it was deduced from) must classify as
+  portable under the same rules. This is traced up through enclosing instances
+  to non-template code, with aliases, packs and defaults inheriting the taint of
+  their written form. A non-type argument with a stable type but a tainted
+  written value (`f<sizeof(long)>()`) is tainted. Category atoms (`signed_integral<T>`) also admit standard
+  integer types other than `char`/`wchar_t`, since target renaming of
+  `std::int64_t` (`long` vs `long long`) preserves category and signedness.
+  Identity atoms admit builtin integer types only when target-equal.
+- *Target-equal facts.* With a profile snapshot, the worker compares Clang's
+  parse predefines with the judge's initial facts for
+  `__SIZEOF_{SHORT,INT,LONG,LONG_LONG,POINTER,SIZE_T,WCHAR_T,FLOAT,DOUBLE,LONG_DOUBLE}__`, `__CHAR_BIT__`,
+  `__{SIZE,PTRDIFF,INTMAX,INT64,UINT64,INT32,WCHAR,CHAR16,CHAR32}_TYPE__`,
+  `__CHAR_UNSIGNED__`, `__SIZEOF_INT128__`, `__BYTE_ORDER__` and the `__LDBL_*`
+  format macros. If all are equal and known, `sizeof` of exactly those builtin
+  types (not `bool`, not alignment), builtin integer identity and integer
+  widths are portable, and so are `std::numeric_limits<T>::{min,max,digits,
+  is_signed}` for those builtin integer T (registry rows marked
+  target-equal); otherwise the strict rules
+  above apply. Library-computed typedefs (`std::uint_fast32_t`, iterator
+  difference types) stay tainted either way. Without a profile, strict.
+- *Vetoes* (the arm is kept): the condition is a declaration
+  (`if constexpr (constexpr bool b = …)`); the arm or the condition crosses a
+  macro invocation or contains a source directive; the arm contains a
+  lambda-expression (closure type numbering, and so `typeid(…).name()` of later
+  closures, can change); the enclosing function is a coroutine (a discarded
+  `co_return` still makes it one, so removal would change semantics; coroutines
+  already disable pruning, D3a); the arm lies inside a lambda with a capture-default (implicit capture is decided
+  syntactically, including in discarded statements: removal changes closure
+  layout and copy side effects; GCC and Clang even disagree on non-template
+  arms); before C++23, a non-dependent arm encloses a `static`/`thread_local` or
+  non-literal variable definition, `goto`, `try` or `asm` (implicit
+  `constexpr` of lambdas and hence constant vs dynamic initialization changes;
+  measured with Clang `-std=c++20`); the arm contains an immediate invocation or
+  a reference to a `consteval` function, including implicit constructor and
+  conversion calls (immediate escalation, P2564); in a non-template context,
+  the arm contains a `return` in a function that returns a class type by
+  value (NRVO candidate analysis may consider discarded returns, which makes
+  copy elision observable); `--no-assume=instantiation-effects` is set and the
+  arm's non-dependent constructs name a template specialization (removal
+  drops an implicit instantiation; under A11 and A7 that is harmless).
+- *Well-formedness gate (CWG2518).* A tripwire with a value-dependent
+  condition (then-arm or else-arm) is reachable only when its assertion fails, so before the CWG2518
+  resolution (which folded in P2593R1 and was accepted as a DR in February
+  2023) the substatement admits no valid specialization and is formally
+  ill-formed, no diagnostic required. Replacements are made only when both the
+  profile's judge compiler and the selected checking compiler are listed as
+  applying CWG2518 in the profile's dialect. The rows (verified 2026-12-02):
+  Clang ≥ 17 — Clang 17 release notes ("Implemented CWG2518 which allows
+  `static_assert(false)` to not be ill-formed when its condition is evaluated
+  in the context of a template definition") and Clang's DR status page
+  (2518: Clang 17); all dialects is Clang's stated DR policy, not a statement
+  for this issue. GCC ≥ 13 — GCC 13.1.0 `gcc/cp/ChangeLog`, 2023-02-18, Jason Merrill,
+  "DR 2518 … * semantics.cc (finish_static_assert): Don't diagnose in template
+  context." The entry has no dialect check, and it is absent from the 12.1.0
+  ChangeLog. Locally GCC 15.2, GCC 16 and Clang 22.1.8 accept
+  `static_assert(false)` in a dependent discarded arm with
+  `-std=c++17/20/23 -pedantic`. All shipped profiles (GCC 13–16) qualify. Non-template and non-dependent tripwires are unaffected (their
+  assertion holds by the removal's premise) but follow the same gate for
+  simplicity. Without a profile, or with an unknown compiler version, D3g
+  makes no replacement.
+
+The replacement keeps `if constexpr (C)` (an init-statement stays and is not
+copied into the tripwire; its names are in scope in both arms) and the live
+arm. A dead then-arm becomes `static_assert(!static_cast<bool>(C));`, a dead
+else-arm (or a whole dead `else if constexpr …` chain after `else`) becomes
+`static_assert(static_cast<bool>(C));`, where C is a byte copy of the condition.
+`static_cast<bool>` is the condition's own contextual conversion. A bare `!(C)`
+could select a user `operator!` (for example on an enum), which could negate
+wrongly and silently, or assert falsely in a non-template arm. Replacement
+ranges are disjoint: a replaced arm subsumes every decision nested in it (those
+are dropped, not counted), and a dead `else`-chain is one range. A discarded substatement is not
+instantiated ([stmt.if]); discarded `return`s do not deduce ([dcl.spec.auto]);
+odr-use in a discarded statement requires no definition; labels in it are local.
+So for every instance the parse saw, the replacement changes nothing, and if
+any compiler instantiates a replaced arm its assertion fails at compile time
+(function bodies are never an immediate context). Hence the pruned build in
+the checking configuration (§4.6) proves, for that compiler, library and
+target, that no replaced arm is selected; A16 covers only the gap to the judge.
+Unwrapping a live arm and bare deletion are not used: both are silent if A16
+fails.
+
+Retention runs as if replaced arm text were absent: rule 2 skips identifier
+tokens in replaced arm ranges (like generated markers), and rules 4–6 and D3e
+rules 5–6 skip AST subtrees and dependent names in them. Tripwire text names
+only what the surviving condition names. Removing arms only removes text and
+instantiation triggers, so decisions made on `flat` remain valid for the
+output. After the fixpoint, the arms whose tripwire is not shorter than the
+arm are restore candidates. Retention is recomputed once with all candidates
+restored. If the kept set is identical, they are restored; otherwise none is.
+Several removed arms can jointly hold every reference to a family, so no
+per-arm "last reference" test is used.
+
+`--no-assume=discarded-arms` keeps every arm, makes no D3g analysis visible in
+retention, and gives byte-identical output to the policy without D3g. The
+setting is part of the serialized worker input (protocol 14), like A11, A12 and
+D3f. Enabled analyses report `A16 discarded-arms` and the counts of §4.9 even
+without a replacement.
+
 **Keep rules**, to a fixpoint:
 
 1. **Roots:** `main`; `// distill: keep`; `--keep`; anything referenced from
@@ -1785,6 +1996,11 @@ check applies to individually removed units of kept owners; members removed
 with a whole record may share names with retained records. It catches range and editing
 bugs without a compiler; it is not an equivalence proof, and it can't see
 pasted names.
+D3g adds an arm invariant on the final text: every replaced arm range is
+absent, and each tripwire consists of the wrapper tokens for its polarity
+(`static_assert ( ! static_cast < bool > (` … `) ) ;` or the same without `!`)
+around a token sequence equal to its condition's (after shortening, under the
+same mapping).
 
 **Measure before refining:** the report gives kept bytes per rule; D3 runs on
 the user's library before any rule is made finer, measuring separately the
@@ -1945,6 +2161,16 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   `guard-defines-removed: lines=N bytes=B`, counting unique deleted input
   physical lines and bytes separately from family ownership. Enabled/disabled
   policy and A14 names are reported alongside A11/A12/D3f.
+- **Arm replacements** (D3g, §4.7) are the only edit kind that inserts text: a
+  byte range (the dead arm, or `else`-chain after `else`) replaced by
+  `static_assert(!static_cast<bool>(` C `));` or
+  `static_assert(static_cast<bool>(` C `));`, C copied from the
+  condition's flat bytes. The renderer's existing per-line `Edit { range,
+  replacement }` carries them. A replacement range obeys the edit-range rules
+  above (no macro invocation boundary, no retained directive, no generated
+  marker left inside); inserted tokens take the logical file and line of the
+  arm's first token. Compaction treats them like other text; `--shorten-names`
+  maps both copies of C by spelling.
 - `#line` markers (§4.4) are recomputed from the D2 provenance after deletion
   and inserted only at line starts outside directives, comments and raw
   strings, in the short form `#line N` where §4.4 allows it.
@@ -1952,6 +2178,8 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   surviving token must have its intended logical file and line, and the
   retained source directives must keep their token sequence and order.
   Failure rejects the candidate.
+  With D3g the expected token sequence is the input minus deletions plus the
+  tripwire tokens at their replacement positions, each with its assigned line.
 - **Marker-free output** (`--no-line-markers`, §4.4): derived only from a
   `pruned` artifact that passed every check, by deleting exactly the
   renderer's generated marker lines (each a whole `#line` line). An
@@ -2093,7 +2321,7 @@ Clarifications from D3b (implementation, reviewed):
 
 Header: result (artifact, verification level, runtime status), the
 configuration used per artifact and the facts it satisfied, profile and its
-date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, and A9 for L1c) the output relied on. Then one
+date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, and A9 for L1c) the output relied on. Then one
 line per conditional directive (`#if`/`#elif`/`#else`/`#endif`:
 `resolved false (ONLINE_JUDGE: profile)`, `kept (unknown: __has_include)`,
 `dead region` for directives inside removed text; `#else` reports
@@ -2110,6 +2338,18 @@ removed; a failed candidate's analysis is reported but certifies nothing
 about the artifact written. With `--no-line-markers` the report (and
 stderr) has `line markers omitted: …` and a `pruned without line markers`
 check, or one `line markers kept: <reason>` line per reason (at most ten).
+With D3g enabled the header lists `A16 discarded-arms` and
+`discarded-arms facts: target-equal|strict`,
+`discarded-arms gate: <compiler> <version> CWG2518 applied|not listed|unverified`,
+and `discarded-arms: replaced=N bytes=B tripwire-bytes=T restored=R kept=K`
+(bytes are the replaced arms' disjoint flat ranges; T the inserted bytes).
+One line per decided location: `arm <file>:<line> then|else: replaced
+(discarded in K instances)`, or `arm <file>:<line>: kept (<reason>)` with reasons
+such as `both values`, `never instantiated`, `system instantiation`,
+`not portable: sizeof`, `not portable: library trait sized_range`,
+`capture-default lambda`, `implicit constexpr before C++23`, `consteval
+reference`, `macro`, `restored (no gain)`, `gate`. A fallback adds
+`discarded-arms: candidate failed (<check>), retried without A16` (§4.6).
 
 D2e: the report keeps the resolution's own provenance separate from the
 facts each configuration's rerun observed (matching decisions need not use
@@ -2225,6 +2465,51 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
 - **Port of caide's 81 cases** (the user's fork; measured since D3c), re-reviewed one by one.
 - **Compatibility matrix:** bundled Clang × GCC versions on Linux, macOS
   (Homebrew GCC) and MinGW, parsing `<bits/stdc++.h>` in each dialect.
+- **D3g discarded-arm cases**, each with GCC/Clang runtime oracles, opt-out
+  byte identity and monotonicity: capture-default generic lambda in a template
+  and non-template `[=]` lambda naming a copied local only in a dead arm (kept);
+  a `[=]` lambda returned from a function template whose dead else-arm returns
+  `x.value()` (kept); a C++20 lambda with a `static` local in a dead
+  non-dependent arm initializing a global (kept in C++20, replaced in C++23); a
+  `consteval` reference (kept); `is_same_v<T, long long>` with
+  `T = std::int64_t` (kept without target-equal facts and in an LP64/LLP64 cross
+  parse); `sizeof(long) == 8` (kept strict, replaced target-equal);
+  `is_signed_v<char>`, `__int128`, `long double`, `sized_range`,
+  requires-expression and `is_constant_evaluated()` conditions (kept); a
+  generic lambda with an arm passed to `std::sort` (system instantiation, kept);
+  a template instantiated with both values and one never instantiated (kept);
+  `decltype(f<double>())` forcing return-type deduction of an otherwise unused
+  specialization whose instance selects the arm (the deduction instance counts,
+  so the arm is kept); an `auto`
+  function whose arms return different types (replaced, type unchanged);
+  init-statement conditions; an `else if constexpr` chain with a live middle
+  arm; arms with a `#define`, inside a macro, or with `__LINE__` on a shared
+  line; a dead arm that is the only spelling of a helper (helper removed,
+  static and arm invariants pass); `--no-assume=instantiation-effects` with a
+  non-dependent class template specialization in the arm (kept); a profile
+  compiler outside the CWG2518 gate (no replacement); from the 2026-12-02
+  Codex amendment review: a coroutine whose only `co_return` is in a dead arm
+  (pruning disabled, output unchanged); an unscoped enum condition with a user
+  `operator!` (the tripwire uses the built-in conversion), and the same in a
+  non-template arm (no false assertion); a condition declaration (kept); a
+  lambda-expression in a dead arm followed by a live lambda whose
+  `typeid(...).name()` is printed (kept); a non-template dead arm returning a
+  different local in a function returning a class with a noisy copy
+  constructor (kept); an enumerator initialized from `sizeof(long) == 8`, and a
+  user class whose base is chosen by `conditional_t` on `sizeof`, in
+  `is_base_of` (both kept strict); `f<sizeof(long)>()` and an alias/default
+  argument carrying `sizeof` (kept strict); a library-type identity
+  (`is_same_v<set<int>::iterator, set<int>::const_iterator>`, kept); a
+  specialization first instantiated from user code and then used by a system
+  template (kept); constraint checking, `noexcept` specification and default
+  argument instantiations, and a nested generic lambda specialized by an outer
+  instance; transitive immediate escalation through an implicit `consteval`
+  constructor (kept); nested dead arms inside a dead arm, and two removed arms
+  that jointly hold every reference to one helper with tripwires longer than
+  the arms (all-or-none restore); cross-target (ARM64 parse, x86_64 judge) and
+  cross-library builds; and a testing-hook forced
+  replacement of a live arm, which must fail the checking build through its
+  tripwire and fall back to pruned without A16, not to `flat`.
 - **Corpus:** the user's library and solved problems, from D3 on.
 - Every test runs under a hard timeout.
 
