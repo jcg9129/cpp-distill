@@ -54,3 +54,42 @@ Assessment: no finding changes the recommendation. Finding 2 was a real hole in
 the fail-closed claim. The vetoes reduce the estimated gain slightly; the lambda
 veto matters most for `ds/` code. A third review on the implementation diff is
 planned before merge.
+
+## System-use certification (three `codex-run ask` rounds, 2026-12-02)
+
+The first implementation, measured on atl (x86_64 CI run 46971352640),
+removed nothing. Most kept arms were "system instantiation": `std::vector<mod_int>`
+and lambdas passed to library code tainted every reachable entity. Three rounds
+of Codex review then shaped the rule now in design.md §4.7 D3g "*System use.*".
+
+1. **Narrowing to "system code chooses template arguments", at specialization
+   granularity: unsound.** A conforming `std::reduce` may call a user class's
+   member template `operator()<int,int>` instead of its non-template overload,
+   which forms new specializations downstream. Dormant dependencies inside
+   discarded or uninstantiated code (`callback<long>` reaching `leaf<long>`)
+   need propagation at template level. Both counterexamples became fixtures.
+2. **R plus seeds S1–S4, with already-instantiated non-template members as
+   non-seeds: accepted after fixes.** Codex's other counterexamples:
+   - `f<sizeof(std::string)>()` is already caught by the argument rule.
+   - An iterator proxy reachable only through `operator++(int)`'s return type
+     led to R closing over member signatures.
+   - Whether unused virtual members of class templates are instantiated is
+     unspecified, so arms inside them are kept.
+   - Variable-template specializations were added to S4, and constraint,
+     `noexcept` and `explicit(bool)` dependencies to the edges.
+3. **Enclosing classes contribute friends only, and propagation stops at
+   completed bodies: accepted in a narrower form.**
+   - Bases still close R, because inherited members are reachable from a
+     derived object.
+   - The cutoff applies only to definitions whose instantiation completed,
+     checked after end-of-TU pending instantiations.
+   - Default arguments, default member initializers and specifications are
+     separate nodes. Counterexample: `f(int x = deferred_default<T>())`,
+     already instantiated through `f(7)`, can still be called by new code as
+     `f()`.
+
+Assessment: the rule is now a closed-world argument over the parse's own
+instantiations, plus every route by which a different conforming library can
+add instantiations. Its residual risk is incompleteness in the implementation's
+edge collection. That is mitigated by the tripwire and by the
+pruned-without-A16 fallback.
