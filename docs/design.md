@@ -1712,7 +1712,11 @@ Eligibility is decided from the AST before retention and does not depend on it:
   kept if its enclosing templated entity, or an enclosing template, is
   reached. The report gives the first seed: `system instantiation via
   <declaration> <file:line>`. Classification runs after Clang has drained its
-  end-of-TU pending instantiations.
+  end-of-TU pending instantiations. For diagnostics, `DISTILL_D3G_TRACE=1`
+  adds a system-use trace to the report: each R class's first reference kind,
+  system declaration and file:line, closure parent, the R class responsible
+  for each S1/S2 seed, and the first-discovery paths from seeds. R ids are
+  local to the report. This trace changes no analysis decision or source output.
 - *Virtual members.* Whether an otherwise unused virtual member function of a
   class template specialization is instantiated is unspecified
   ([temp.inst]), so a judge compiler may instantiate one the parse did not.

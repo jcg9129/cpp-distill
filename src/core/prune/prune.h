@@ -105,6 +105,8 @@ struct PruningModel {
   // the resolver's approximate-profile allowlist and judgeInitial stay intact.
   std::optional<std::pair<std::string,std::string>> discardedArmsCharacterTypes;
   std::vector<ConstexprArm> constexprArms;
+  // Optional D3g diagnostics only; never read by retention or rendering.
+  std::vector<std::string> discardedArmsTrace;
   bool assumeLibrarySpelledNames = true;
   bool shortenNames = false;
   // Worker-collected spelling exclusions, including system macro parameters.

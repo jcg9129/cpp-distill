@@ -12,8 +12,11 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
+#include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <compare>
+#include <cstdlib>
+#include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
@@ -100,19 +103,86 @@ struct Analysis {
   std::vector<const CXXRecordDecl*> associatedOrder;
   std::vector<const FunctionDecl*> functions;
   std::set<const DeclContext*> associatedNamespaces;
+  // Diagnostic state is deliberately separate from every discovery set/cache.
+  struct TraceOrigin {
+    const Decl* declaration = nullptr;
+    clang::SourceLocation location;
+    std::string kind = "element type";
+    const CXXRecordDecl* from = nullptr;
+    const char* seedRelation = "member";
+    const Decl* target = nullptr;
+  } traceOrigin;
+  bool tracing = false;
+  std::map<const CXXRecordDecl*,std::size_t> traceRecords;
+  std::map<const CXXRecordDecl*,TraceOrigin> traceReasons;
+  std::map<const CXXRecordDecl*,const CXXRecordDecl*> traceAssociated;
+  std::map<const DeclContext*,const CXXRecordDecl*> traceNamespaces;
+  struct TraceScope {
+    Analysis& a;
+    TraceOrigin saved;
+    TraceScope(Analysis& analysis, TraceOrigin origin) : a(analysis), saved(a.traceOrigin) {
+      if (a.tracing) a.traceOrigin = std::move(origin);
+    }
+    ~TraceScope() { if (a.tracing) a.traceOrigin = std::move(saved); }
+  };
+  std::string traceLocation(clang::SourceLocation l) const {
+    if (l.isInvalid()) return "<implicit>:0";
+    l = sm.getExpansionLoc(l);
+    const auto line = sm.getSpellingLineNumber(l);
+    if (user(l) && !sm.isInSystemHeader(l) && line && line <= model.lineMap.size() && model.lineMap[line-1]) {
+      const auto& original = *model.lineMap[line-1];
+      return original.file + ":" + std::to_string(original.line);
+    }
+    const auto presumed = sm.getPresumedLoc(l);
+    return presumed.isValid() ? std::string(presumed.getFilename()) + ":" + std::to_string(presumed.getLine()) : "<implicit>:0";
+  }
+  std::string traceName(const Decl* d) const {
+    if (const auto* named = dyn_cast_or_null<NamedDecl>(d)) {
+      PrintingPolicy policy(ast.getLangOpts());
+      std::string name;
+      llvm::raw_string_ostream out(name);
+      named->getNameForDiagnostic(out,policy,true);
+      return name;
+    }
+    return d ? d->getDeclKindName() : "<no declaration>";
+  }
+  std::string traceNode(Node n) const {
+    return traceName(n.decl) + " " + traceLocation(n.decl->getLocation()) + (n.specification ? " [specification]" : " [body/initializer]");
+  }
+  void traceSeed(Node key, const Decl* concrete) {
+    if (!tracing) return;
+    std::ostringstream out;
+    out << "seed " << std::quoted(traceNode(key));
+    auto* from = traceOrigin.from;
+    // Direct system references can seed a member before closeRecords visits R.
+    if (!from) for (auto* d = concrete; d; d = dyn_cast_or_null<Decl>(d->getDeclContext()))
+      if (const auto* r = dyn_cast<CXXRecordDecl>(d); r && traceRecords.contains(r->getCanonicalDecl())) {
+        from = r->getCanonicalDecl(); break;
+      }
+    if (from) out << " R=" << traceRecords.at(from) << " class=" << std::quoted(traceName(from))
+                  << " via=" << std::quoted(traceOrigin.from ? traceOrigin.seedRelation : "direct system reference");
+    if (!traceOrigin.from) out << " direct=" << std::quoted(traceName(traceOrigin.declaration)) << " at=" << std::quoted(traceLocation(traceOrigin.location));
+    model.discardedArmsTrace.push_back(out.str());
+  }
   static const DeclContext* enclosingNamespace(const DeclContext* context) {
     while (context && (!context->isFileContext() || context->isInlineNamespace())) context = context->getParent();
     return context ? context->getPrimaryContext() : nullptr;
   }
   void associate(const DeclContext* context) {
-    if (const auto* ns = enclosingNamespace(context)) associatedNamespaces.insert(ns);
+    if (const auto* ns = enclosingNamespace(context)) {
+      associatedNamespaces.insert(ns);
+      if (tracing && traceOrigin.from) traceNamespaces.emplace(ns,traceOrigin.from);
+    }
   }
   Analysis(PruningModel& m, CompilerInstance& c, const std::vector<EditRange>& invocations)
-    : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations) {}
+    : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations) {
+    const auto* value = std::getenv("DISTILL_D3G_TRACE");
+    tracing = value && std::string_view(value) == "1";
+  }
   void seed(const Decl* d, bool specification = false) {
     if (d && user(d->getLocation())) {
       Node key{pattern(d),specification};
-      if (system.emplace(key,Node{}).second) systemOrder.push_back(key);
+      if (system.emplace(key,Node{}).second) { systemOrder.push_back(key); traceSeed(key,d); }
     }
   }
   void record(const CXXRecordDecl* d) {
@@ -121,7 +191,24 @@ struct Analysis {
       // exposed to the library. Its instantiated closure is visited separately.
       if (d->isLambda() && d->isDependentContext()) return;
       d = d->getCanonicalDecl();
-      if (records.insert(d).second) recordOrder.push_back(d);
+      if (records.insert(d).second) {
+        recordOrder.push_back(d);
+        if (tracing) {
+          const auto id = recordOrder.size()-1;
+          traceRecords.emplace(d,id);
+          auto root = traceOrigin;
+          if (root.from) root = traceReasons.at(root.from);
+          traceReasons.emplace(d,root);
+          std::ostringstream out;
+          out << "R " << id << " class=" << std::quoted(traceName(d)) << " at=" << std::quoted(traceLocation(d->getLocation()))
+              << " kind=" << std::quoted(traceOrigin.kind);
+          if (traceOrigin.from) out << " from=" << traceRecords.at(traceOrigin.from) << " from-class=" << std::quoted(traceName(traceOrigin.from));
+          out << " declaration=" << std::quoted(traceName(traceOrigin.declaration)) << " reference=" << std::quoted(traceLocation(traceOrigin.location))
+              << " system=" << std::quoted(traceName(root.declaration)) << " system-reference=" << std::quoted(traceLocation(root.location));
+          if (traceOrigin.target) out << " target=" << std::quoted(traceName(traceOrigin.target)) << " target-at=" << std::quoted(traceLocation(traceOrigin.target->getLocation()));
+          model.discardedArmsTrace.push_back(out.str());
+        }
+      }
     }
   }
   bool functionTemplate(const FunctionDecl* f) const {
@@ -130,6 +217,8 @@ struct Analysis {
   }
   void systemReference(const Decl* d) {
     if (!d) return;
+    auto source = traceOrigin; source.target = d;
+    TraceScope origin(*this,std::move(source));
     // Expression types can expose a class even when no written TypeLoc does
     // (for example the return type of a non-template callback).
     if (const auto* value = dyn_cast<ValueDecl>(d)) typeRecords(value->getType());
@@ -322,8 +411,9 @@ struct Analysis {
     return false;
   }
   void associatedRecord(const CXXRecordDecl* r) {
-    if (r && associatedRecords.insert(r->getCanonicalDecl()).second)
-      associatedOrder.push_back(r->getCanonicalDecl());
+    if (!r) return;
+    if (associatedRecords.insert(r->getCanonicalDecl()).second) associatedOrder.push_back(r->getCanonicalDecl());
+    if (tracing && traceOrigin.from) traceAssociated.emplace(r->getCanonicalDecl(),traceOrigin.from);
   }
   void associatedType(QualType t) {
     if (t.isNull()) return;
@@ -353,6 +443,7 @@ struct Analysis {
   void closeRecords() {
     for (std::size_t next = 0; next < recordOrder.size(); ++next) {
       const auto* concrete = recordOrder[next];
+      TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",concrete});
       associate(concrete->getDeclContext());
       associatedRecord(concrete);
       const auto* r = concrete->getDefinition();
@@ -360,8 +451,12 @@ struct Analysis {
       if (!r) r = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
       if (!r) continue;
       unformed |= r->isDependentContext();
-      for (const auto& base : r->bases()) typeRecords(base.getType());
+      for (const auto& base : r->bases()) {
+        TraceScope origin(*this,{r,base.getBeginLoc(),"closure over a base, member or signature",concrete});
+        typeRecords(base.getType());
+      }
       for (const auto* d : r->decls()) {
+        TraceScope origin(*this,{d,d->getLocation(),"closure over a base, member or signature",concrete});
         if (const auto* f = dyn_cast<FunctionDecl>(d)) { typeRecords(f->getType()); memberSeed(f,unformed); }
         else if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) { seed(t); typeRecords(t->getTemplatedDecl()->getType()); }
         else if (const auto* field = dyn_cast<FieldDecl>(d)) {
@@ -375,6 +470,9 @@ struct Analysis {
     // ADL-associated classes expose friends, never their other members to R.
     for (std::size_t next = 0; next < associatedOrder.size(); ++next) {
       const auto* concrete = associatedOrder[next];
+      const auto found = traceAssociated.find(concrete);
+      TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",
+        found == traceAssociated.end() ? nullptr : found->second});
       associate(concrete->getDeclContext());
       if (const auto* enclosing = dyn_cast<CXXRecordDecl>(concrete->getDeclContext())) associatedRecord(enclosing);
       if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete))
@@ -386,6 +484,8 @@ struct Analysis {
       unformed |= r->isDependentContext();
       for (const auto& base : r->bases()) associatedType(base.getType());
       for (const auto* fr : r->friends()) if (auto* d = fr->getFriendDecl()) {
+        auto friendOrigin = traceOrigin; friendOrigin.seedRelation = "ADL-associated friend";
+        TraceScope origin(*this,std::move(friendOrigin));
         if (const auto* f = dyn_cast<FunctionDecl>(d)) memberSeed(f,unformed);
         if (isa<FunctionTemplateDecl>(d)) seed(d);
       }
@@ -401,7 +501,12 @@ struct Analysis {
       const auto* guide = dyn_cast<CXXDeductionGuideDecl>(f);
       bool candidate = guide && records.contains(cast<CXXRecordDecl>(guide->getDeducedTemplate()->getTemplatedDecl()->getCanonicalDecl()));
       for (auto* p : f->parameters()) candidate |= associatedParameter(p->getType());
-      if (candidate) seed(f);
+      if (candidate) {
+        const auto found = traceNamespaces.find(enclosingNamespace(f->getDeclContext()));
+        TraceScope origin(*this,{f,f->getLocation(),"closure over a base, member or signature",
+          found == traceNamespaces.end() ? nullptr : found->second,"ADL-associated namespace template"});
+        seed(f);
+      }
     }
   }
 };
@@ -418,15 +523,35 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     std::vector<const Decl*> contexts;
     bool fromSystem;
     std::set<const FunctionDecl*> bodies;
+    Analysis::TraceOrigin origin;
   };
   std::vector<DependentReference> dependentReferences;
   void dependent(DeclarationName name, clang::SourceLocation location) {
-    dependentReferences.push_back({name,contexts,systemContext(location),a.activeBodies});
+    dependentReferences.push_back({name,contexts,systemContext(location),a.activeBodies,a.traceOrigin});
   }
   bool systemContext(clang::SourceLocation l) const {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
     for (auto* d : contexts) if (d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) return true;
     return false;
+  }
+  Analysis::TraceScope trace(std::string kind, clang::SourceLocation location, const Decl* declaration = nullptr) {
+    if (!a.tracing) return Analysis::TraceScope(a,{});
+    auto origin = a.traceOrigin;
+    if (origin.kind != "concept satisfaction check" && origin.kind != "type trait instantiation") origin.kind = std::move(kind);
+    origin.location = location;
+    if (declaration) {
+      origin.declaration = declaration;
+      // A system template can be written in user code; its own declaration
+      // supplies the system location in that case.
+      if (a.user(location) && !a.sm.isInSystemHeader(location)) origin.location = declaration->getLocation();
+    }
+    if (const auto* source = origin.declaration) {
+      const auto name = a.traceName(source);
+      const auto file = a.sm.getFilename(source->getLocation());
+      if (isa<ConceptDecl>(source)) origin.kind = "concept satisfaction check";
+      else if (file.contains("type_traits") || name.starts_with("std::is_") || name.starts_with("std::__is_")) origin.kind = "type trait instantiation";
+    }
+    return Analysis::TraceScope(a,std::move(origin));
   }
   void site(const FunctionDecl* f, const Expr* callee, const CallExpr* call = nullptr) {
     if (!f || !a.user(f->getLocation())) return;
@@ -478,6 +603,7 @@ public:
     for (const auto& r : dependentReferences) {
       const auto found = names.find(r.name);
       a.activeBodies = r.bodies;
+      Analysis::TraceScope origin(a,r.origin);
       if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,r.fromSystem);
     }
     a.activeBodies.clear();
@@ -487,6 +613,11 @@ public:
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
     contexts.push_back(d);
+    auto source = a.traceOrigin;
+    if (isa<NamedDecl>(d) && !cast<NamedDecl>(d)->getDeclName().isEmpty() && !isa<ParmVarDecl>(d) && d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) {
+      source.declaration = d; source.location = d->getLocation();
+    }
+    Analysis::TraceScope origin(a,std::move(source));
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
       const auto* key = pattern(f);
       a.edge({key},{key,true});
@@ -531,7 +662,16 @@ public:
     --a.statementDepth;
     return true;
   }
+  bool TraverseConceptReference(ConceptReference* reference) {
+    auto origin = trace("concept satisfaction check",reference->getBeginLoc(),reference->getNamedConcept());
+    return RecursiveASTVisitor::TraverseConceptReference(reference);
+  }
+  bool TraverseTypeTraitExpr(TypeTraitExpr* expression, DataRecursionQueue* queue = nullptr) {
+    auto origin = trace("type trait instantiation",expression->getExprLoc());
+    return RecursiveASTVisitor::TraverseTypeTraitExpr(expression,queue);
+  }
   bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& l) {
+    auto origin = trace("template argument of a system template",l.getLocation());
     const auto& arg = l.getArgument();
     if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
       a.reference(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl(),contexts,systemContext(l.getLocation()));
@@ -560,6 +700,7 @@ public:
     a.groups[a.offset(s->getIfLoc())].push_back({s,contexts,value}); return true;
   }
   bool VisitDeclRefExpr(DeclRefExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
     a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent());
     // Calls record their complete source in VisitCallExpr. An address use has
     // no deduction source; keep it conservatively if arguments are omitted.
@@ -568,41 +709,51 @@ public:
     return true;
   }
   bool VisitMemberExpr(MemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
     a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
+    auto origin = trace("call",e->getExprLoc());
     for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
     return true;
   }
   bool VisitUnresolvedMemberExpr(UnresolvedMemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
     for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
     return true;
   }
   bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
     dependent(e->getDeclName(),e->getExprLoc()); return true;
   }
   bool VisitCXXDependentScopeMemberExpr(CXXDependentScopeMemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
     dependent(e->getMember(),e->getExprLoc()); return true;
   }
   bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+    auto origin = trace("construction or destruction",e->getExprLoc());
     if (const auto* t = e->getTypeAsWritten()->getAs<TemplateSpecializationType>())
       a.reference(t->getTemplateName().getAsTemplateDecl(),contexts,systemContext(e->getExprLoc()));
     return true;
   }
   bool VisitCallExpr(CallExpr* e) {
+    auto origin = trace(e->getDirectCallee() && e->getDirectCallee()->isImplicit() ? "implicit special member" : "call",e->getExprLoc());
     callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
     auto* f = e->getDirectCallee();
     a.reference(f,contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); site(f,e->getCallee(),e); return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    auto origin = trace(e->getConstructor()->isImplicit() ? "implicit special member" : "construction or destruction",e->getExprLoc());
     a.reference(e->getConstructor(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
   bool VisitRecordTypeLoc(RecordTypeLoc l) {
+    auto origin = trace("element type",l.getBeginLoc());
     a.reference(l.getDecl(),contexts,systemContext(l.getBeginLoc()),true); return true;
   }
   bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) {
     const auto* t = l.getTypePtr();
     auto* td = t->getTemplateName().getAsTemplateDecl();
+    auto origin = trace("template argument of a system template",l.getBeginLoc(),td && !a.user(td->getLocation()) ? td : nullptr);
     const auto* record = t->getAsCXXRecordDecl();
     a.reference(record ? static_cast<const Decl*>(record) : td,contexts,systemContext(l.getBeginLoc()),true);
     // Written system references to a user template may compute new arguments.
@@ -625,6 +776,7 @@ public:
     // declarations still own the same dependency edges as written types.
     const auto location = contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation();
     const auto* td = t->getTemplateName().getAsTemplateDecl();
+    auto origin = trace("template argument of a system template",location,td && !a.user(td->getLocation()) ? td : nullptr);
     // A substituted Type without written arguments only adds R. S3 requires
     // a named template, as recorded by its TypeLoc or dependent-name edge.
     a.reference(t->getAsCXXRecordDecl() ? static_cast<const Decl*>(t->getAsCXXRecordDecl()) : td,contexts,false,true);
@@ -636,17 +788,20 @@ public:
     return true;
   }
   bool VisitDependentNameType(DependentNameType* t) {
+    auto origin = trace("element type",contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation());
     if (const auto* identifier = t->getIdentifier())
       dependent(const_cast<IdentifierInfo*>(identifier),contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation());
     return true;
   }
   bool VisitTypeLoc(TypeLoc l) {
+    auto origin = trace("element type",l.getBeginLoc());
     // Covers elaborated, typedef and injected-class-name spellings as well.
     if (const auto* r = l.getType()->getAsCXXRecordDecl())
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
     return true;
   }
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
+    auto origin = trace("template argument of a system template",d->getLocation(),d->getSpecializedTemplate());
     if (!a.user(d->getSpecializedTemplate()->getLocation())) {
       for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
       if (a.user(d->getLocation())) { a.record(d); a.seed(d); } // S4, including unused specializations.
@@ -1480,7 +1635,14 @@ void decide(Analysis& a) {
     const auto from = a.systemOrder[next];
     const auto found = a.edges.find(from);
     if (found != a.edges.end()) for (const auto target : found->second)
-      if (a.system.emplace(target,from).second) a.systemOrder.push_back(target);
+      if (a.system.emplace(target,from).second) {
+        a.systemOrder.push_back(target);
+        if (a.tracing) {
+          std::ostringstream out;
+          out << "reach " << std::quoted(a.traceNode(target)) << " from=" << std::quoted(a.traceNode(from));
+          a.model.discardedArmsTrace.push_back(out.str());
+        }
+      }
   }
   for (const auto& [at,instances] : a.groups) {
     // Prefer the complete source pattern: Clang may replace discarded instance
@@ -1581,6 +1743,7 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   // drained pending instantiations. Inspect that final AST without creating
   // instantiations as a side effect of certification.
   model.constexprArms.clear();
+  model.discardedArmsTrace.clear();
   if (!model.assumeDiscardedArms) return;
   Analysis analysis{model,compiler,macros};
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());

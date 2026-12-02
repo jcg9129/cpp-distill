@@ -28,6 +28,11 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
           << (a.thenArm ? " then: " : " else: ") << (a.wouldRemove ? "would-remove" : "kept")
           << " (" << a.reason << ")\n";
     }
+    if (!m.discardedArmsTrace.empty()) {
+      out << "D3g system-use trace (first discovery; R ids are local to this report):\n";
+      for (const auto& line : m.discardedArmsTrace) out << "  " << line << '\n';
+      out << "end D3g system-use trace\n";
+    }
   } else out << "pruning assumption disabled: A16 discarded-arms (--no-assume=discarded-arms)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';

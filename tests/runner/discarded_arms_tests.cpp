@@ -6,9 +6,24 @@
 #include "core/temporary.h"
 #include <algorithm>
 #include <fstream>
+#include <cstdlib>
+#include <optional>
 #include <iostream>
 namespace {
 using namespace distill;
+class TraceEnvironment {
+  std::optional<std::string> saved;
+public:
+  TraceEnvironment() { if (const auto* value = std::getenv("DISTILL_D3G_TRACE")) saved = value; }
+  static void set(const char* value) {
+#ifdef _WIN32
+    _putenv_s("DISTILL_D3G_TRACE",value ? value : "");
+#else
+    if (value) setenv("DISTILL_D3G_TRACE",value,1); else unsetenv("DISTILL_D3G_TRACE");
+#endif
+  }
+  ~TraceEnvironment() { set(saved ? saved->c_str() : nullptr); }
+};
 template<class T> T take(Result<T> r) { if (!r.ok()) throw Error{r.error().message}; return std::move(r.value()); }
 }
 int main(int argc, char** argv) {
@@ -65,6 +80,41 @@ int main(int argc, char** argv) {
         }
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
     };
+    // Exercise the worker environment and protocol, first-discovery provenance,
+    // closure/seed ownership, and complete decision/output identity together.
+    try {
+      TraceEnvironment environment;
+      { std::ofstream f(work.path / "trace-system.hpp"); f << "inline void library(){(void)factory();(void)factory();}\n"; }
+      auto model = input("struct Leaf{template<class T>void op(){if constexpr(true){}else{}}};\n"
+        "struct Root{Leaf item;};Root factory();\n#include <trace-system.hpp>\nint main(){}\n");
+      model.parseArgv.insert(model.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
+      TraceEnvironment::set(nullptr);
+      const auto plain = take(extractPruning(model,options));
+      TraceEnvironment::set("1");
+      auto traced = take(extractPruning(model,options));
+      const auto trace = traced.discardedArmsTrace;
+      if (!plain.discardedArmsTrace.empty() || trace.empty()) throw Error{"trace environment gate failed"};
+      const auto report = take(renderPruningReport(traced,take(computeRetention(traced))));
+      for (const auto* expected : {"R 0 class=\"Root\"", "kind=\"call\"", "system=\"library\"",
+           "trace-system.hpp:1", "R 1 class=\"Leaf\"", "kind=\"closure over a base, member or signature\"",
+           "from=0 from-class=\"Root\"", "seed \"Leaf::op", "R=1 class=\"Leaf\""})
+        if (report.find(expected) == report.npos) throw Error{std::string("trace missing ")+expected+"\n"+report};
+      if (std::count_if(trace.begin(),trace.end(),[](const auto& line){return line.starts_with("R ");}) != 2)
+        throw Error{"trace must record each R class once"};
+      traced.discardedArmsTrace.clear();
+      if (take(serializePruningModel(traced)) != take(serializePruningModel(plain)))
+        throw Error{"tracing changed analysis decisions"};
+      const auto retention = take(computeRetention(plain));
+      const auto* enabled = retention.disabledReasons.empty() ? &retention : nullptr;
+      if (take(renderSource(traced,enabled)).provenance.text != take(renderSource(plain,enabled)).provenance.text)
+        throw Error{"tracing changed rendered bytes"};
+      model.assumeDiscardedArms = false;
+      if (!take(extractPruning(model,options)).discardedArmsTrace.empty()) throw Error{"disabled A16 traced"};
+      model.assumeDiscardedArms = true;
+      TraceEnvironment::set("true");
+      if (!take(extractPruning(model,options)).discardedArmsTrace.empty()) throw Error{"trace requires exactly 1"};
+      ++passed; std::cout << "PASS system-use trace first reasons, seeds and analysis/output identity\n";
+    } catch (const Error& e) { ++failed; std::cerr << "FAIL system-use trace: " << e.message << '\n'; }
     test("non-template then","int main(){if constexpr(false){return 1;}return 0;}","would-remove");
     test("non-template else","int main(){if constexpr(true) return 0; else return 1;}","would-remove");
     test("bool template","template<bool B> int f(){if constexpr(B)return 1;else return 0;} int main(){return f<false>();}","would-remove");

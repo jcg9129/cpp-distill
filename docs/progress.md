@@ -1232,3 +1232,86 @@ address-space caps and hard configure/build/test timeouts. The SDK and temporary
 ATL worktrees/private bare clone were removed afterward. Build/test/report logs
 and the SDK acquisition record remain under `~/.cache/distill-build/d3g-cutoff/`.
 `git diff --check` passes. No commit was made.
+
+
+### D3g first-reason trace (analysis only)
+
+`DISTILL_D3G_TRACE=1` adds an optional report section with the first reason
+for every R insertion, including the system declaration and source location,
+reference kind, referenced user declaration, and closure parent. S1/S2 seed
+lines name their R class and distinguish member, friend, ADL namespace and
+direct system references; reached nodes retain the existing BFS predecessor.
+Protocol 16 transports only diagnostic strings. No discovery order, cutoff,
+retention decision or source edit changed. The worker fixture compares the
+entire serialized analysis with tracing on/off after removing the trace, plus
+rendered bytes, environment gating, first-discovery uniqueness and seed ownership.
+
+ATL traces, full reports, CSV inventories, selected full chains and JSON counts
+are under `~/.cache/distill-build/d3g-trace/` (`report.md`,
+`selected-chains.json`, `trace-summary.json`, `top.rep`, `series.rep`).
+The source checkouts were a private shared bare clone of read-only
+`~/projects/atl-cpp`, with detached temporary worktrees at `05625cc` for
+`docs/examples/top-tree/basic.cpp` and
+`9f653713e886d7ee88f3f49e2168e23a862b8bb2` for
+`docs/examples/series-composition/quick.cpp`.
+
+First-discovery chains:
+
+- Top-tree: `std::__detail::__or_fn`, `/usr/include/c++/15/type_traits:182`,
+  has a dependent `value` lookup. The existing name-wide fallback reaches the
+  `value` parameter of `atl::detail::top_tree_impl::reset_node`,
+  `include/atl/ds/top_tree_engine.hpp:892`. Its owning class joins R at :549:
+  the pattern (R75) and the `extremes<long long>` / `diameter<long long>`
+  concrete specializations (R76/R77). R75's member constructor template at
+  :1427 becomes an S1 seed. Separately,
+  `std::basic_ostream::basic_ostream`, `/usr/include/c++/15/bits/ostream.h:93`,
+  has a dependent `init` call; name-wide fallback reaches `top_tree_impl::init`
+  at :1152 and directly makes it an S1 seed. The artifacts preserve full specialization names and all
+  first seed attributions, including specification and special-member nodes.
+- Series-composition: `std::vector`,
+  `/usr/include/c++/15/bits/stl_vector.h:458`, receives
+  `atl::detail::series_sparse_term<Coefficient>` as a template argument.
+  Its pattern at `include/atl/nt/detail/power_series_extensions_native_base.hpp:68`
+  joins R (R6). Its ADL-associated namespace is `atl::detail`, so S1 admits
+  `atl::detail::miller_rabin_impl`,
+  `include/atl/nt/detail/primality_base.hpp:11`; its dependent
+  `Arithmetic const&` parameter passes the conservative association check.
+  The first seed cause is an ADL-associated namespace template. There is no
+  member-template predecessor for this seed in the unchanged analysis.
+
+| First reason for joining R | Top-tree | Series-composition | Total |
+|---|---:|---:|---:|
+| Call | 0 | 0 | 0 |
+| Member access | 42 | 28 | 70 |
+| Construction or destruction | 0 | 0 | 0 |
+| Template argument of a system template | 8 | 2 | 10 |
+| Element type | 0 | 0 | 0 |
+| Concept satisfaction check | 8 | 0 | 8 |
+| Type trait instantiation | 72 | 30 | 102 |
+| Implicit special member | 0 | 0 | 0 |
+| Closure over a base, member or signature | 6 | 1 | 7 |
+| **All R classes** | **136** | **61** | **197** |
+
+Counts include every record inserted by the existing analysis, including
+patterns; later references do not replace the first reason. Both rendered
+outputs and all arm decisions match trace-disabled runs; source bytes also
+match the saved pre-change outputs: top-tree **164,479 B**, series-composition
+**186,263 B**. The cses profile selects GCC 13.3; it is unavailable on this
+ARM64 host, so the CLI reports local GCC 15.2 verification.
+
+Validation: **113/113 CTest entries passed**, zero failures (329.96 seconds,
+`-j2`): **382 unit passes with three platform skips**, **149/149 extraction
+corpus cases**, **117/117 extraction-model cases** (1,102 checks),
+**242/242 D3g cases**, and **74/74 CLI-options cases** (637 checks).
+All **409 Python tooling tests passed**, including 200 library tests.
+The final complete suite ran with fixed binaries after updating the stale
+protocol-version assertion. Trace on/off model identity, source-byte comparisons
+and the existing GCC/Clang runtime oracles pass.
+
+Built with the SHA256SUMS-verified LLVM **23.1.5 Linux ARM64 SDK** (SHA256
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps,
+and hard configure/build/test timeouts. The SDK, temporary ATL worktrees and
+private bare clone were removed. Logs, the acquisition record and validation
+summary remain under `~/.cache/distill-build/d3g-trace/`.
+`git diff --check` passes. No commit was made.
