@@ -186,6 +186,72 @@ int main(int argc, char** argv) {
       "#include <vector>\ntemplate<bool B>struct Poison{static_assert(B);};template<class T>struct Holder{};"
       "template<bool B>int helper(){/*helper*/if constexpr(B)return 0;else return 1;}"
       "int main(){Holder<Poison<false>> h;std::vector<Holder<Poison<false>>> v;return helper<true>();}","would-remove",false,false,true,"/*helper*/");
+    test("enclosing ADL class hidden friend seeds helper",s2Leaf+
+      "template<bool B>struct Outer{struct Node{};static int run(){return helper<B>();}friend bool operator==(Node,Node){return run()!=0;}};"
+      "int main(){std::vector<Outer<true>::Node> v;return helper<true>()!=1;}","system instantiation via operator==",false,false,true,"/*helper*/");
+    test("enclosing class members stay outside R",s2Leaf+
+      "template<bool B>struct Outer{struct Node{};static int run(){return helper<B>();}};"
+      "int main(){std::vector<Outer<true>::Node> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("ADL type argument members stay outside R",s2Leaf+
+      "template<bool B>struct Associated{static int run(){return helper<B>();}};template<class T>struct Node{};"
+      "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("ADL type argument hidden friend template seeds helper",s2Leaf+
+      "template<bool B>struct Associated{template<class T>friend int invoke(Associated,T){return helper<B>();}};template<class T>struct Node{};"
+      "int main(){std::vector<Node<Associated<true>>> v;return helper<true>()!=1;}","system instantiation via invoke",false,false,true,"/*helper*/");
+    for (bool memberTemplate : {false,true})
+      test(memberTemplate ? "R base member template" : "R base uninstantiated member",s2Leaf+
+        "template<bool B>struct Base{"+(memberTemplate ? std::string("template<class T>") : std::string{})+
+        "int operator()(){return helper<B>();}};template<bool B>struct Node:Base<B>{};"
+        "int main(){std::vector<Node<true>> v;return helper<true>()!=1;}","system instantiation via Base::operator()",false,false,true,"/*helper*/");
+    test("completed member cutoff preserves unused default argument",
+      "#include <functional>\nstruct Tag{};template<class T>int deferred_default(){/*default*/if constexpr(true)return 1;else return 0;}"
+      "template<class T>struct Fixed{static void f(int x=deferred_default<T>()){(void)x;}};"
+      "struct Functor{template<class T>void operator()(T)const{Fixed<Tag>::f(7);}};"
+      "int main(){Fixed<Tag>::f(7);std::invoke(Functor{},0);return deferred_default<Tag>()!=1;}",
+      "system instantiation via Functor::operator()",false,false,true,"/*default*/");
+    test("completed member body stops helper edge",s2Leaf+
+      "struct Tag{};template<class T>struct Fixed{static int f(){return helper<true>();}};"
+      "struct Functor{template<class T>int operator()(T)const{return Fixed<Tag>::f();}};"
+      "int main(){Fixed<Tag>::f();std::vector<Functor> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("attached member pattern is not a completed definition",s2Leaf+
+      "struct Tag{};template<class T>struct Fixed{static int f(){return helper<true>();}};"
+      "struct Functor{template<class T>int operator()(T)const{return Fixed<Tag>::f();}};"
+      "int main(){std::vector<Functor> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("completed non-template free function cutoff",s2Leaf+
+      "int fixed(){return helper<true>();}struct Functor{template<class T>int operator()(T)const{return fixed();}};"
+      "int main(){std::vector<Functor> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("completed enclosing ADL friend is not a body seed",s2Leaf+
+      "template<bool B>struct Outer{struct Node{};friend bool operator==(Node,Node){return helper<B>()!=0;}};"
+      "int main(){Outer<true>::Node n;bool same=n==n;std::vector<Outer<true>::Node> v;return !same;}","would-remove",false,false,true,"/*helper*/");
+    const std::string cutoffSpec =
+      "#include <vector>\nstruct Tag{};template<class T>constexpr bool deferred(){/*deferred*/if constexpr(true)return true;else return false;}";
+    for (const auto* specification : {"noexcept(deferred<T>())", "requires(deferred<T>())"}) {
+      const bool constraint = std::string_view(specification).starts_with("requires");
+      const auto member = constraint ? std::string("static void f() requires(deferred<T>()){}") :
+        std::string("static void f() noexcept(deferred<T>()){}");
+      test(std::string("completed body preserves ")+specification,cutoffSpec+
+        "template<class T>struct Fixed{"+member+"};struct Functor{template<class T>void operator()(T)const{Fixed<Tag>::f();}};"
+        "int main(){Fixed<Tag>::f();std::vector<Functor> v;return !deferred<Tag>();}",
+        "system instantiation via Functor::operator()",false,false,true,"/*deferred*/");
+    }
+    for (const auto* initializer : {"int value=deferred<T>();", "inline static int value=deferred<T>();"})
+      test(std::string("completed body preserves initializer ")+initializer,cutoffSpec+
+        "template<class T>struct Fixed{"+initializer+"static void f(){}};"
+        "struct Functor{template<class T>void operator()(T)const{Fixed<Tag>::f();}};"
+        "int main(){Fixed<Tag>::f();std::vector<Functor> v;return !deferred<Tag>();}",
+        "system instantiation",false,false,true,"/*deferred*/");
+    test("dependent member reference does not cut off",s2Leaf+
+      "template<bool B>struct Fixed{static int f(){return helper<B>();}};"
+      "template<bool B>struct Functor{template<class T>int operator()(T)const{return Fixed<B>::f();}};"
+      "int main(){Fixed<true>::f();std::vector<Functor<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("invoke completed non-generic lambda in function template",
+      "#include <functional>\ntemplate<class T>int helper(){/*helper*/if constexpr(true)return 1;else return 0;}"
+      "template<class T>int run(){return std::invoke([]{return helper<int>();});}int main(){return run<int>()!=1;}",
+      "would-remove",false,false,true,"/*helper*/");
+    test("algorithm completed non-generic lambda in function template",
+      "#include <algorithm>\ntemplate<class T>bool helper(int x,int y){/*helper*/if constexpr(true)return x<y;else return false;}"
+      "template<class T>void run(){int a[]={2,1};std::sort(a,a+2,[](int x,int y){return helper<int>(x,y);});}int main(){run<int>();}",
+      "would-remove",false,false,true,"/*helper*/");
     const std::string bfs = "template<bool B>int leaf(){/*leaf*/if constexpr(B)return 1;else return 2;}\nnamespace N{template<class T>void first(){leaf<true>();}template<class T>void second(){leaf<true>();}}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){N::first<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}";
     test("system seed first in BFS order",bfs,"system instantiation via N::first original.hpp:2",false,false,true,"/*leaf*/");
     test("system seed shortest path",bfs.substr(0,bfs.find("# 1"))+"template<class T>void indirect(){N::first<T>();}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){indirect<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}","system instantiation via N::second original.hpp:2",false,false,true,"/*leaf*/");

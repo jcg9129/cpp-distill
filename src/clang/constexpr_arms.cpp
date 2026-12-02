@@ -13,6 +13,7 @@
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
 #include <algorithm>
+#include <compare>
 #include <map>
 #include <set>
 #include <sstream>
@@ -22,9 +23,12 @@ namespace distill {
 namespace {
 using namespace clang;
 const Decl* pattern(const Decl* d) {
-  // Parameter defaults are visited under the TemplateDecl, outside its body.
-  // They must contribute dependencies to the same entity as body references.
-  if (const auto* t = dyn_cast_or_null<TemplateDecl>(d)) d = t->getTemplatedDecl();
+  // Parameter defaults can be visited under a TemplateDecl, outside its body.
+  // Keep their nodes tied to the written owning declaration.
+  if (const auto* t = dyn_cast_or_null<FunctionTemplateDecl>(d)) {
+    while (const auto* written = t->getInstantiatedFromMemberTemplate()) t = written;
+    d = t->getTemplatedDecl();
+  } else if (const auto* t = dyn_cast_or_null<TemplateDecl>(d)) d = t->getTemplatedDecl();
   if (const auto* parameter = dyn_cast_or_null<ParmVarDecl>(d)) {
     if (const auto* owner = dyn_cast<FunctionDecl>(parameter->getDeclContext())) {
       const auto* written = cast<FunctionDecl>(pattern(owner));
@@ -44,6 +48,10 @@ const Decl* pattern(const Decl* d) {
   }
   if (const auto* f = dyn_cast_or_null<FunctionDecl>(d)) {
     if (auto* p = f->getTemplateInstantiationPattern()) d = p;
+    if (const auto* t = cast<FunctionDecl>(d)->getDescribedFunctionTemplate()) {
+      while (const auto* written = t->getInstantiatedFromMemberTemplate()) t = written;
+      d = t->getTemplatedDecl();
+    }
   } else if (const auto* r = dyn_cast_or_null<CXXRecordDecl>(d)) {
     if (auto* p = r->getTemplateInstantiationPattern()) d = p;
   } else if (const auto* v = dyn_cast_or_null<VarDecl>(d)) {
@@ -62,6 +70,13 @@ struct Site {
   std::vector<const Decl*> contexts;
   bool deductionUnavailable = false;
 };
+// Function specifications are independent of the body: a later call can use
+// a previously unused default or exception/constraint specification.
+struct Node {
+  const Decl* decl = nullptr;
+  bool specification = false;
+  auto operator<=>(const Node&) const = default;
+};
 struct Analysis {
   PruningModel& model;
   ASTContext& ast;
@@ -69,14 +84,20 @@ struct Analysis {
   const std::vector<EditRange>& macros;
   std::map<std::size_t,std::vector<Instance>> groups;
   std::map<const Decl*,std::vector<Site>> sites;
-  std::map<const Decl*,std::vector<const Decl*>> edges;
+  std::map<Node,std::vector<Node>> edges;
+  std::set<const FunctionDecl*> activeBodies;
+  unsigned statementDepth = 0;
+  std::map<const FunctionDecl*,unsigned> functionStatementDepth;
+  std::multiset<const CXXRecordDecl*> fixedQualifiers;
   // Null parents are direct system-use seeds. Discovery order is also BFS
   // order, so ties never depend on declaration pointer ordering.
-  std::map<const Decl*,const Decl*> system;
-  std::vector<const Decl*> systemOrder;
+  std::map<Node,Node> system;
+  std::vector<Node> systemOrder;
   std::set<const CXXRecordDecl*> records;
   std::vector<const CXXRecordDecl*> recordOrder;
   std::set<const Type*> recordTypes;
+  std::set<const CXXRecordDecl*> associatedRecords;
+  std::vector<const CXXRecordDecl*> associatedOrder;
   std::vector<const FunctionDecl*> functions;
   std::set<const DeclContext*> associatedNamespaces;
   static const DeclContext* enclosingNamespace(const DeclContext* context) {
@@ -88,14 +109,17 @@ struct Analysis {
   }
   Analysis(PruningModel& m, CompilerInstance& c, const std::vector<EditRange>& invocations)
     : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations) {}
-  void seed(const Decl* d) {
+  void seed(const Decl* d, bool specification = false) {
     if (d && user(d->getLocation())) {
-      auto* key = pattern(d);
-      if (system.emplace(key,nullptr).second) systemOrder.push_back(key);
+      Node key{pattern(d),specification};
+      if (system.emplace(key,Node{}).second) systemOrder.push_back(key);
     }
   }
   void record(const CXXRecordDecl* d) {
     if (d && user(d->getLocation())) {
+      // A dependent closure in a function pattern is not a concrete object
+      // exposed to the library. Its instantiated closure is visited separately.
+      if (d->isLambda() && d->isDependentContext()) return;
       d = d->getCanonicalDecl();
       if (records.insert(d).second) recordOrder.push_back(d);
     }
@@ -111,8 +135,9 @@ struct Analysis {
     if (const auto* value = dyn_cast<ValueDecl>(d)) typeRecords(value->getType());
     // R is a set of concrete classes, separate from the template-level seeds.
     for (auto* owner = d; owner; owner = dyn_cast_or_null<Decl>(owner->getDeclContext()))
-      if (const auto* r = dyn_cast<CXXRecordDecl>(owner)) record(r);
+      if (const auto* r = dyn_cast<CXXRecordDecl>(owner)) { record(r); break; }
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      seed(f,true);
       if (functionTemplate(f)) seed(f); // S1; an instantiated non-template is fixed.
     } else if (isa<ClassTemplateDecl,VarTemplateDecl,VarTemplateSpecializationDecl>(d)) seed(d); // S3
   }
@@ -142,7 +167,21 @@ struct Analysis {
       for (auto x : ranges) if (r.begin < x.end && x.begin < r.end) return true;
     return false;
   }
-  void reference(const Decl* target, const std::vector<const Decl*>& contexts, bool fromSystem, bool typeReference = false) {
+  void edge(Node from, Node to) {
+    if (from == to) return;
+    auto& targets = edges[from];
+    if (std::find(targets.begin(),targets.end(),to) == targets.end()) targets.push_back(to);
+  }
+  bool completedBody(const FunctionDecl* f) const {
+    if (functionTemplate(f) || f->isDependentContext()) return false;
+    // getBody/hasBody alone can expose a pattern. isDefined's default excludes
+    // pending friend definitions; require a body on the actual definition too.
+    const auto* definition = f->getDefinition();
+    return definition && !definition->isDependentContext() &&
+      !definition->instantiationIsPending() && !definition->willHaveBody() &&
+      !definition->isLateTemplateParsed() && definition->doesThisDeclarationHaveABody();
+  }
+  void reference(const Decl* target, const std::vector<const Decl*>& contexts, bool fromSystem, bool typeReference = false, bool exact = false) {
     if (!target) return;
     if (const auto* shadow = dyn_cast<UsingShadowDecl>(target)) target = shadow->getTargetDecl();
     if (fromSystem) systemReference(target);
@@ -152,26 +191,39 @@ struct Analysis {
     // particular an implicit copy/move signature must not turn its S2 seed
     // into a seed for every body of the enclosing class template. A different
     // specialization still has a different concrete record and keeps its edge.
-    if (typeReference) if (const auto* r = dyn_cast<CXXRecordDecl>(target))
+    if (typeReference) if (const auto* r = dyn_cast<CXXRecordDecl>(target)) {
+      // A qualifier naming the completed callee's concrete class must not
+      // bypass the body cutoff by reaching that class's whole pattern.
+      if (fixedQualifiers.contains(r->getCanonicalDecl())) return;
       for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
         if (const auto* f = dyn_cast<FunctionDecl>(*it)) {
           if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && !functionTemplate(m) &&
               r->getCanonicalDecl() == m->getParent()->getCanonicalDecl()) return;
           break;
         }
+    }
     const auto* key = pattern(target);
+    const auto* function = dyn_cast<FunctionDecl>(target);
+    const bool cutoff = exact && function && completedBody(function);
     // Do not promote a reached member to its class. A class reference from a
     // seed still reaches the whole class, including all its dormant edges.
     for (auto* source : contexts) if (user(source->getLocation()) && isa<NamedDecl>(source) && !isa<NamespaceDecl>(source)) {
-      auto* from = pattern(source);
-      if (from == key) continue;
-      auto& to = edges[from];
-      if (std::find(to.begin(),to.end(),key) == to.end()) to.push_back(key);
+      const auto* f = dyn_cast<FunctionDecl>(source);
+      const bool specification = f && !activeBodies.contains(f);
+      // Signature types close R, but do not expose all bodies of those types
+      // through an otherwise completed function. Types inside default/spec
+      // expressions still contribute their ordinary reference edges.
+      if (typeReference && specification && statementDepth == functionStatementDepth[f]) continue;
+      Node from{pattern(source),specification};
+      if (function) edge(from,{key,true});
+      if (!cutoff) edge(from,{key});
     }
   }
 
   std::string systemReason(const Decl* d) const {
-    while (system.at(d)) d = system.at(d);
+    Node node{d};
+    while (system.at(node).decl) node = system.at(node);
+    d = node.decl;
     const auto* named = cast<NamedDecl>(d);
     const auto line = sm.getSpellingLineNumber(sm.getExpansionLoc(d->getLocation()));
     std::string location;
@@ -195,18 +247,21 @@ struct Analysis {
       if (const auto* td = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
         if (!t->getAsCXXRecordDecl()) record(td->getTemplatedDecl());
       }
-      for (const auto& arg : spec->template_arguments()) argumentSystem(arg);
+      const auto* td = spec->getTemplateName().getAsTemplateDecl();
+      if (td && !user(td->getLocation()))
+        for (const auto& arg : spec->template_arguments()) argumentSystem(arg);
     }
     if (const auto* r = t->getAsCXXRecordDecl()) {
       record(r);
       // Canonical library wrapper types have no TemplateSpecializationType
       // sugar. Their element/argument classes still belong to R.
-      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+          spec && !user(spec->getSpecializedTemplate()->getLocation()))
         for (const auto& arg : spec->getTemplateArgs().asArray()) argumentSystem(arg);
     }
     if (const auto* e = t->getAs<EnumType>()) {
       associate(e->getDecl()->getDeclContext());
-      if (const auto* owner = dyn_cast<CXXRecordDecl>(e->getDecl()->getDeclContext())) record(owner);
+      if (const auto* owner = dyn_cast<CXXRecordDecl>(e->getDecl()->getDeclContext())) associatedRecord(owner);
     }
     auto canonical = ast.getCanonicalType(t);
     if (canonical != t) typeRecords(canonical);
@@ -223,7 +278,8 @@ struct Analysis {
   }
   void memberSeed(const FunctionDecl* f, bool unformed) {
     if (!user(f->getLocation())) return;
-    if (functionTemplate(f) || unformed || (!f->hasBody() && !f->isDeleted())) seed(f); // S1/S2
+    seed(f,true);
+    if (functionTemplate(f) || unformed || (!completedBody(f) && !f->isDeleted())) seed(f); // S1/S2
     // Clang does not retain a complete per-use certificate for defaults. Keep
     // their dormant edges even when this function's body has been instantiated.
     for (unsigned i = 0; i < f->getNumParams(); ++i) {
@@ -250,7 +306,7 @@ struct Analysis {
     if (t->isPointerType() || t->isReferenceType()) return associatedParameter(t->getPointeeType(),depth+1);
     if (const auto* array = ast.getAsArrayType(t)) return associatedParameter(array->getElementType(),depth+1);
     if (const auto* member = t->getAs<MemberPointerType>()) {
-      if (const auto* r = member->getMostRecentCXXRecordDecl(); r && records.contains(r->getCanonicalDecl())) return true;
+      if (const auto* r = member->getMostRecentCXXRecordDecl(); r && associatedRecords.contains(r->getCanonicalDecl())) return true;
       if (associatedParameter(member->getPointeeType(),depth+1)) return true;
     }
     if (const auto* function = t->getAs<FunctionProtoType>()) {
@@ -258,26 +314,52 @@ struct Analysis {
       for (auto p : function->param_types()) if (associatedParameter(p,depth+1)) return true;
     }
     if (const auto* r = t->getAsCXXRecordDecl()) {
-      if (records.contains(r->getCanonicalDecl())) return true;
+      if (associatedRecords.contains(r->getCanonicalDecl())) return true;
       if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
         for (const auto& arg : spec->getTemplateArgs().asArray())
           if (associatedArgument(arg,depth+1)) return true;
     }
     return false;
   }
+  void associatedRecord(const CXXRecordDecl* r) {
+    if (r && associatedRecords.insert(r->getCanonicalDecl()).second)
+      associatedOrder.push_back(r->getCanonicalDecl());
+  }
+  void associatedType(QualType t) {
+    if (t.isNull()) return;
+    if (t->isPointerType() || t->isReferenceType()) associatedType(t->getPointeeType());
+    else if (const auto* array = ast.getAsArrayType(t)) associatedType(array->getElementType());
+    else if (const auto* r = t->getAsCXXRecordDecl()) associatedRecord(r);
+    else if (const auto* e = t->getAs<EnumType>()) {
+      associate(e->getDecl()->getDeclContext());
+      if (const auto* r = dyn_cast<CXXRecordDecl>(e->getDecl()->getDeclContext())) associatedRecord(r);
+    } else if (const auto* f = t->getAs<FunctionProtoType>()) {
+      associatedType(f->getReturnType());
+      for (auto p : f->param_types()) associatedType(p);
+    } else if (const auto* m = t->getAs<MemberPointerType>()) {
+      associatedRecord(m->getMostRecentCXXRecordDecl()); associatedType(m->getPointeeType());
+    }
+  }
+  void associatedTypeArgument(const TemplateArgument& arg) {
+    if (arg.getKind() == TemplateArgument::Type) associatedType(arg.getAsType());
+    else if (arg.getKind() == TemplateArgument::Pack) {
+      for (const auto& item : arg.pack_elements()) associatedTypeArgument(item);
+    } else if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
+      if (const auto* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl()) {
+        associate(td->getDeclContext());
+        if (const auto* r = dyn_cast<CXXRecordDecl>(td->getDeclContext())) associatedRecord(r);
+      }
+  }
   void closeRecords() {
     for (std::size_t next = 0; next < recordOrder.size(); ++next) {
       const auto* concrete = recordOrder[next];
       associate(concrete->getDeclContext());
-      if (const auto* enclosing = dyn_cast<CXXRecordDecl>(concrete->getDeclContext())) record(enclosing);
-      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete))
-        for (const auto& arg : spec->getTemplateArgs().asArray()) argumentSystem(arg);
+      associatedRecord(concrete);
       const auto* r = concrete->getDefinition();
       bool unformed = !r;
       if (!r) r = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
       if (!r) continue;
       unformed |= r->isDependentContext();
-      if (const auto* enclosing = dyn_cast<CXXRecordDecl>(r->getDeclContext())) record(enclosing);
       for (const auto& base : r->bases()) typeRecords(base.getType());
       for (const auto* d : r->decls()) {
         if (const auto* f = dyn_cast<FunctionDecl>(d)) { typeRecords(f->getType()); memberSeed(f,unformed); }
@@ -289,13 +371,26 @@ struct Analysis {
         } else if (const auto* alias = dyn_cast<TypedefNameDecl>(d)) typeRecords(alias->getUnderlyingType());
         else if (const auto* indirect = dyn_cast<IndirectFieldDecl>(d)) typeRecords(indirect->getType());
       }
+    }
+    // ADL-associated classes expose friends, never their other members to R.
+    for (std::size_t next = 0; next < associatedOrder.size(); ++next) {
+      const auto* concrete = associatedOrder[next];
+      associate(concrete->getDeclContext());
+      if (const auto* enclosing = dyn_cast<CXXRecordDecl>(concrete->getDeclContext())) associatedRecord(enclosing);
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete))
+        for (const auto& arg : spec->getTemplateArgs().asArray()) associatedTypeArgument(arg);
+      const auto* r = concrete->getDefinition();
+      bool unformed = !r;
+      if (!r) r = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
+      if (!r) continue;
+      unformed |= r->isDependentContext();
+      for (const auto& base : r->bases()) associatedType(base.getType());
       for (const auto* fr : r->friends()) if (auto* d = fr->getFriendDecl()) {
         if (const auto* f = dyn_cast<FunctionDecl>(d)) memberSeed(f,unformed);
         if (isa<FunctionTemplateDecl>(d)) seed(d);
       }
     }
-    // The class part of ADL closes over bases, enclosing classes, and type
-    // arguments, all included above, including through member signatures.
+    // The ADL closure reads existing definitions and patterns only.
     // Do not call Sema::FindAssociatedClassesAndNamespaces: its completeness
     // checks can instantiate an unseen specialization while certifying it.
     for (const auto* f : functions) {
@@ -322,10 +417,11 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     DeclarationName name;
     std::vector<const Decl*> contexts;
     bool fromSystem;
+    std::set<const FunctionDecl*> bodies;
   };
   std::vector<DependentReference> dependentReferences;
   void dependent(DeclarationName name, clang::SourceLocation location) {
-    dependentReferences.push_back({name,contexts,systemContext(location)});
+    dependentReferences.push_back({name,contexts,systemContext(location),a.activeBodies});
   }
   bool systemContext(clang::SourceLocation l) const {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
@@ -381,16 +477,59 @@ public:
     // Resolve after the whole TU, so later declarations and ADL candidates count.
     for (const auto& r : dependentReferences) {
       const auto found = names.find(r.name);
+      a.activeBodies = r.bodies;
       if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,r.fromSystem);
     }
+    a.activeBodies.clear();
   }
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
     contexts.push_back(d);
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      const auto* key = pattern(f);
+      a.edge({key},{key,true});
+      a.functionStatementDepth[f] = a.statementDepth;
+      for (const auto* p : f->parameters())
+        if (p->hasDefaultArg() || p->hasUninstantiatedDefaultArg()) a.edge({key,true},{pattern(p)});
+      if (const auto* m = dyn_cast<CXXMethodDecl>(f)) {
+        const auto* r = m->getParent()->getDefinition();
+        if (!r) r = cast<CXXRecordDecl>(pattern(m->getParent()))->getDefinition();
+        if (r) for (const auto* member : r->decls())
+          if ((isa<FieldDecl>(member) && cast<FieldDecl>(member)->hasInClassInitializer()) ||
+              (isa<VarDecl>(member) && cast<VarDecl>(member)->isStaticDataMember() &&
+               (cast<VarDecl>(member)->hasInit() || cast<VarDecl>(pattern(member))->hasInit())))
+            a.edge({key,true},{pattern(member)});
+      }
+    }
     const bool ok = RecursiveASTVisitor::TraverseDecl(d);
     contexts.pop_back(); return ok;
+  }
+  const CXXRecordDecl* fixedQualifier(Stmt* s) const {
+    const FunctionDecl* f = nullptr;
+    const auto* e = dyn_cast<Expr>(s);
+    if (!e || e->isInstantiationDependent()) return nullptr;
+    if (const auto* ref = dyn_cast<DeclRefExpr>(e)) f = dyn_cast<FunctionDecl>(ref->getDecl());
+    if (const auto* member = dyn_cast<MemberExpr>(e)) f = dyn_cast<FunctionDecl>(member->getMemberDecl());
+    const auto* method = dyn_cast_or_null<CXXMethodDecl>(f);
+    return method && a.completedBody(method) ? method->getParent()->getCanonicalDecl() : nullptr;
+  }
+  bool dataTraverseStmtPre(Stmt* s) {
+    ++a.statementDepth;
+    if (const auto* r = fixedQualifier(s)) a.fixedQualifiers.insert(r);
+    for (const auto* d : contexts)
+      if (const auto* f = dyn_cast<FunctionDecl>(d); f && f->doesThisDeclarationHaveABody() && f->getBody() == s)
+        a.activeBodies.insert(f);
+    return true;
+  }
+  bool dataTraverseStmtPost(Stmt* s) {
+    if (const auto* r = fixedQualifier(s)) a.fixedQualifiers.erase(a.fixedQualifiers.find(r));
+    for (const auto* d : contexts)
+      if (const auto* f = dyn_cast<FunctionDecl>(d); f && f->doesThisDeclarationHaveABody() && f->getBody() == s)
+        a.activeBodies.erase(f);
+    --a.statementDepth;
+    return true;
   }
   bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& l) {
     const auto& arg = l.getArgument();
@@ -421,7 +560,7 @@ public:
     a.groups[a.offset(s->getIfLoc())].push_back({s,contexts,value}); return true;
   }
   bool VisitDeclRefExpr(DeclRefExpr* e) {
-    a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()));
+    a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent());
     // Calls record their complete source in VisitCallExpr. An address use has
     // no deduction source; keep it conservatively if arguments are omitted.
     if (auto* f = dyn_cast<FunctionDecl>(e->getDecl()); f && e->hasExplicitTemplateArgs() &&
@@ -429,7 +568,7 @@ public:
     return true;
   }
   bool VisitMemberExpr(MemberExpr* e) {
-    a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc())); return true;
+    a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
     for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
@@ -453,10 +592,10 @@ public:
   bool VisitCallExpr(CallExpr* e) {
     callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
     auto* f = e->getDirectCallee();
-    a.reference(f,contexts,systemContext(e->getExprLoc())); site(f,e->getCallee(),e); return true;
+    a.reference(f,contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); site(f,e->getCallee(),e); return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr* e) {
-    a.reference(e->getConstructor(),contexts,systemContext(e->getExprLoc())); return true;
+    a.reference(e->getConstructor(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
   bool VisitRecordTypeLoc(RecordTypeLoc l) {
     a.reference(l.getDecl(),contexts,systemContext(l.getBeginLoc()),true); return true;
@@ -1338,9 +1477,9 @@ public:
 
 void decide(Analysis& a) {
   for (std::size_t next = 0; next < a.systemOrder.size(); ++next) {
-    const auto* from = a.systemOrder[next];
+    const auto from = a.systemOrder[next];
     const auto found = a.edges.find(from);
-    if (found != a.edges.end()) for (const auto* target : found->second)
+    if (found != a.edges.end()) for (const auto target : found->second)
       if (a.system.emplace(target,from).second) a.systemOrder.push_back(target);
   }
   for (const auto& [at,instances] : a.groups) {
@@ -1382,7 +1521,7 @@ void decide(Analysis& a) {
       else if (yes && no) reason = "both values";
       if (reason.empty()) {
         for (const auto& i : instances) for (const auto* d : i.contexts) {
-          if (a.system.contains(pattern(d)) && reason.empty()) reason = a.systemReason(pattern(d));
+          if (a.system.contains(Node{pattern(d)}) && reason.empty()) reason = a.systemReason(pattern(d));
           if (const auto* f = dyn_cast<FunctionDecl>(d)) {
             if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && m->isVirtual() && m->getParent()->isTemplated())
               reason = "virtual member";

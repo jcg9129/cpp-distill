@@ -1040,12 +1040,27 @@ Review revision choices (2026-12-02):
 System-use certification revision (2026-12-02):
 
 - R tracks concrete user records separately from seeds S1–S4. Its closure
-  includes member return/parameter types, pointees/referents, aliases, bases,
-  fields (including variants), enclosing classes and the complete ADL class
-  closure (bases, enclosing classes and type arguments). Instantiated non-template members and non-generic lambda bodies are
-  not seeds. A member's self type does not promote its seed to the enclosing
-  class; a different specialization still contributes its edge. Virtual members
-  of templated classes have a separate veto.
+  includes member return/parameter types, pointees/referents, aliases,
+  fields (including variants) and bases. A separate ADL closure visits
+  enclosing classes, bases and type arguments for their friends and associated
+  namespaces; it does not add those classes' other members to R. Instantiated
+  non-template members and non-generic lambda bodies are not seeds. A member's
+  self type does not promote its seed to the enclosing class; a different
+  specialization still contributes its edge. Virtual members of templated
+  classes have a separate veto.
+- Non-dependent references to exact non-template functions or members of a
+  concrete class specialization stop at completed bodies. Completion requires
+  the actual definition's body after the end-of-TU instantiation drain; a
+  pattern body, pending friend definition, queued instantiation or declaration
+  is insufficient. Qualifier type references cannot reopen the completed body.
+  Dependent lookups retain their pattern edges. Instantiated member templates
+  normalize back through their member-template patterns, and dependent lambda
+  closures are not mistaken for the concrete closures exposed to system code.
+- Function specifications have graph nodes separate from bodies; parameter
+  defaults, field initializers and static initializers retain their declaration
+  nodes. The cutoff still follows defaults, initializers, `noexcept`, constraints
+  and explicit specifications, including written defaults on redeclarations.
+  Signature types close R without promoting a completed member to a class seed.
 - Dormant references, defaults, constraints, exception/explicit specifications
   and name-wide dependent lookups still propagate at pattern level. Parameter
   defaults and default member initializers map back to their written pattern
@@ -1160,3 +1175,60 @@ Clang 22.1.8 and LLD 22.1.8, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space
 caps and hard configure/build/test timeouts. The SDK was removed after the
 final run; its acquisition record and the build/test/report logs remain under
 `~/.cache/distill-build/d3g-certification`. No commit was made.
+
+Completed-body cutoff revision ATL check (2026-12-02): reports from the same
+read-only ATL source, commits, commands and ARM64/strict facts as above are saved
+under `~/.cache/distill-build/d3g-cutoff/` (`series.rep`, `top.rep`, and
+`report-summary.json`). Decisions by reason, stripping the `via` detail:
+
+| Reason | series-composition | top-tree |
+| --- | ---: | ---: |
+| system instantiation | 10 | 41 |
+| never instantiated | 9 | 16 |
+| both values | 2 | 8 |
+| not portable: library typedef uint64_t | 1 | 0 |
+| Total kept | 22 | 65 |
+| would-remove | 0 | 0 |
+
+Every would-remove line: **none in either report**. Top first-seed counts (all
+seeds are listed here, including ties; the full constructor template spelling
+is preserved in `top.rep` and `report-summary.json`):
+
+| series-composition seed | Count |
+| --- | ---: |
+| `atl::detail::miller_rabin_impl`, `include/atl/nt/detail/primality_base.hpp:11` | 4 |
+| `atl::detail::is_same_sequence`, `include/atl/nt/detail/convolution_base.hpp:49` | 1 |
+| `atl::detail::engine_square`, `include/atl/nt/detail/convolution_base.hpp:67` | 1 |
+| `atl::series_power`, `include/atl/nt/power_series_ntt.hpp:142` | 1 |
+| `atl::detail::points_tree_storage::build`, `include/atl/nt/detail/polynomial_points_native_base.hpp:375` | 1 |
+| `atl::detail::points_shift_factorial`, `include/atl/nt/detail/polynomial_points_native_base.hpp:143` | 1 |
+| `atl::series_compositional_inverse`, `include/atl/nt/series_composition_ntt.hpp:98` | 1 |
+
+| top-tree seed | Count |
+| --- | ---: |
+| `atl::detail::top_tree_impl::init`, `include/atl/ds/top_tree_engine.hpp:1152` | 21 |
+| `atl::detail::top_tree_impl::top_tree_impl<...>`, `include/atl/ds/top_tree_engine.hpp:1427` | 15 |
+| `atl::detail::forward_element`, `include/atl/ds/detail/forward_element.hpp:47` | 3 |
+| `atl::detail::move_or_copy`, `include/atl/ds/detail/algebra.hpp:25` | 1 |
+| `atl::detail::splay_is_root`, `include/atl/ds/splay_engine.hpp:97` | 1 |
+
+Both outputs are byte-identical to A16-disabled rendering and the saved
+pre-revision outputs: series-composition **186,263 B**, top-tree **164,479 B**.
+
+Completed-body cutoff validation: **113/113 CTest entries passed**, zero failures
+(331.55 seconds, `-j2`): **382 unit passes with three platform skips**,
+**149/149 extraction corpus cases**, **117/117 extraction-model cases**
+(**1,102 checks**), **241/241 D3g cases**, and **74/74 CLI-options cases**
+(637 checks). The 18 added D3g fixtures cover enclosing/associated-class friends
+and the corresponding absence of member seeds, inherited members/templates,
+completed versus merely attached definitions, dependent references, unused
+defaults, initializer/specification nodes, and non-generic lambdas inside
+function templates. Enabled/disabled rendering comparisons and the GCC/Clang
+runtime oracles pass. The downloaded, SHA256SUMS-verified LLVM **23.1.5** Linux
+ARM64 SDK used SHA256
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`;
+the build used Clang **22.1.8**, LLD **22.1.8**, `-O1 -DNDEBUG`, `-j2`, six-GiB
+address-space caps and hard configure/build/test timeouts. The SDK and temporary
+ATL worktrees/private bare clone were removed afterward. Build/test/report logs
+and the SDK acquisition record remain under `~/.cache/distill-build/d3g-cutoff/`.
+`git diff --check` passes. No commit was made.
