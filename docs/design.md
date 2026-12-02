@@ -1675,9 +1675,13 @@ Eligibility is decided from the AST before retention and does not depend on it:
     already covered by these rules.
   - *S1*: every user function template, member function template,
     generic-lambda call operator, conversion-function template, constructor
-    template and deduction guide that is a member, friend or ADL-associated
-    function of a class in R, or is referenced from system code. All its
-    specializations count, at template level.
+    template and deduction guide that is a member of a class in R, or is
+    referenced from system code. Functions found by ADL (namespace-scope
+    functions in associated namespaces, and friends of the class or of its
+    associated classes) are seeds only when their name is an operator or is
+    on the A6 ADL list, since under A6 library code reaches user functions by
+    ADL only through those names. All specializations of a seed count, at
+    template level.
   - *S2*: every non-template member of a class in R that the parse did not
     instantiate, including implicitly declared or defaulted special members
     and hidden friends, and the default arguments, default member
@@ -1704,9 +1708,15 @@ Eligibility is decided from the AST before retention and does not depend on it:
   through it. Default arguments, default member initializers, static data
   member initializers, and `noexcept` and constraint specifications are
   separate nodes that are reached even when the body cutoff applies, because
-  a new call site can require an unused default argument (Codex review). The edges include references in instantiated code,
-  references in discarded or uninstantiated code (unresolved and dependent
-  names resolved to every user declaration with that name, as in rule 5),
+  a new call site can require an unused default argument (Codex review).
+  Dependent names in system templates are not resolved by name. The concrete
+  references in instantiated system code are traversed, and what a different
+  library could do with a user type is covered by R and the seeds, so
+  resolving them by name adds only spurious seeds. For example, the dependent
+  `value` in a library trait does not reach a user parameter named `value`. The edges include references in instantiated code,
+  references in discarded or uninstantiated code of *user* templates
+  (unresolved and dependent names resolved to every user declaration with
+  that name, as in rule 5),
   default arguments and default template arguments, constraints, `noexcept`
   and `explicit(bool)` specifications, and member types. An arm location is
   kept if its enclosing templated entity, or an enclosing template, is
