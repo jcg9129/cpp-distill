@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     test("nested generic lambda","template<bool B>int f(){auto l=[]<bool C>(){if constexpr(C)return 1;else return 0;};return l.template operator()<B>();}int main(){return f<false>();}","would-remove");
     test("system sort lambda","#include <algorithm>\nint main(){int a[2]={1,2};std::sort(a,a+2,[](auto x,auto y){if constexpr(sizeof(x)==4)return x<y;else return false;});}","system instantiation");
     test("system use after user use","#include <algorithm>\nstruct Compare{template<class T>bool operator()(T a,T b)const{if constexpr(true)return a<b;else return false;}};int main(){Compare c;c(1,2);int a[2]={1,2};std::sort(a,a+2,c);}","system instantiation");
-    test("system class template argument","#include <vector>\ntemplate<bool B>struct X{int f(){if constexpr(B)return 1;else return 0;}};int main(){X<false> x;x.f();std::vector<X<false>> v;}","system instantiation");
+    test("system class template argument already instantiated","#include <vector>\ntemplate<bool B>struct X{int f(){if constexpr(true)return 1;else return 0;}};int main(){X<false> x;x.f();std::vector<X<false>> v;}","would-remove");
     const std::string dormantLeaf = "#include <type_traits>\ntemplate<class T>int leaf(){/*leaf*/if constexpr(std::is_same_v<T,int>)return 1;else return 2;}\n";
     const std::string systemCallback = "\n# 1 \"system.hpp\" 1 3\nvoid system_use(){callback<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<int>()!=1;}";
     auto dormant = [&](const std::string& name, const std::string& callback, bool explicitArgument = false) {
@@ -139,14 +139,53 @@ int main(int argc, char** argv) {
     const std::string systemBox = systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return Box<int>{}.f()!=1;}";
     for (const auto* body : {"if constexpr(false)(void)Box<T>();", "if constexpr(false){Box<T>* p=nullptr;(void)p;}"})
       test(std::string("dormant dependent construction/type ")+body,dormantBox+"template<class T>void callback(){"+body+"}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
+    test("dormant dependent member type",dormantBox+"template<class T>void callback(){if constexpr(false){typename T::Box* p=nullptr;(void)p;}}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
     test("dormant default type template argument",dormantBox+"template<class T,class U=Box<T>>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
     test("dormant default template template argument",dormantBox+"template<class T,template<class>class U=Box>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
     test("dormant default alias template argument",dormantBox+"template<class T>using Alias=Box<T>;template<class T,class U=Alias<T>>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
-    test("dependent system template argument","#include <vector>\n"+dormantBox+"template<class T>void unused(){using V=std::vector<Box<T>>;}int main(){return Box<int>{}.f()!=1;}","system instantiation via Box original.hpp:2",false,false,true,"/*box*/");
+    test("dependent system template argument","#include <vector>\n"+dormantBox+"template<class T>void unused(){using V=std::vector<Box<T>>;}int main(){return Box<int>{}.f()!=1;}","system instantiation via Box::f original.hpp:2",false,false,true,"/*box*/");
     const std::string dormantAlgorithm = dormantLeaf+"template<class T>void callback(){if constexpr(!std::is_same_v<T,int>)leaf<T>();}\n#include <algorithm>\nstruct Functor{void operator()(int)const{callback<int>();}};int main(){int xs[]={1,2};std::for_each(xs,xs+2,Functor{});return leaf<int>()!=1;}";
-    test("dormant callback reached by algorithm",dormantAlgorithm,"system instantiation via Functor",false,false,true,"/*leaf*/");
-    const std::string reduce = "#include <numeric>\n#include <type_traits>\nstruct Acc{int n;};int number(int n){return n;}int number(Acc a){return a.n;}\ntemplate<class L,class R>Acc combine(L l,R r){/*combine*/if constexpr(std::is_pointer_v<L>)return {*l+*r};else return {number(l)+number(r)};}\ntemplate<class Tag>struct Op{Acc operator()(Acc l,int r)const{return {l.n+r};}template<class L,class R>Acc operator()(L l,R r)const{return combine(l,r);}};\nint main(){auto a=Op<void>{}(Acc{1},Acc{2});int xs[]={1,2,3,4};auto b=std::reduce(xs,xs+4,Acc{0},Op<void>{});return a.n!=3||b.n!=10;}";
-    test("reduce dormant member template",reduce,"system instantiation via Op",false,false,true,"/*combine*/");
+    test("instantiated non-template callback reached by algorithm",dormantAlgorithm,"would-remove",true,false,true,"/*leaf*/");
+    const std::string reduce = "#include <numeric>\n#include <type_traits>\nstruct Acc{int n;};int number(int n){return n;}int number(Acc a){return a.n;}\nnamespace Detail{template<class L,class R>Acc combine(L l,R r){/*combine*/if constexpr(std::is_pointer_v<L>)return {*l+*r};else return {number(l)+number(r)};}}\ntemplate<class Tag>struct Op{Acc operator()(Acc l,int r)const{return {l.n+r};}template<class L,class R>Acc operator()(L l,R r)const{return Detail::combine(l,r);}};\nint main(){auto a=Op<void>{}(Acc{1},Acc{2});int xs[]={1,2,3,4};auto b=std::reduce(xs,xs+4,Acc{0},Op<void>{});return a.n!=3||b.n!=10;}";
+    test("reduce dormant member template",reduce,"system instantiation via Op::operator()",false,false,true,"/*combine*/");
+    test("iterator R closure over postfix return type",
+      "#include <algorithm>\n#include <iterator>\ntemplate<bool B>struct Post{int* p;int& operator*()const{/*post*/if constexpr(B)return *p;else return *p;}};"
+      "struct It{using value_type=int;using difference_type=long;using pointer=int*;using reference=int&;using iterator_category=std::input_iterator_tag;int* p;"
+      "int& operator*()const{return Post<true>{p}.operator*();}It& operator++(){++p;return *this;}Post<false> operator++(int){return {p++};}"
+      "bool operator==(It b)const{return p==b.p;}bool operator!=(It b)const{return p!=b.p;}};"
+      "int main(){int a[]={1,2},b[2];std::copy(It{a},It{a+2},b);}","system instantiation via Post::operator*",false,false,true,"/*post*/");
+    test("virtual class template member explicit instantiation",
+      "template<bool B>struct V{virtual void f(){if constexpr(B){}else{}}};template void V<true>::f();V<false>* formed;int main(){return sizeof(V<false>)==0;}","virtual member");
+    test("sort instantiated non-generic lambda helper",
+      "#include <algorithm>\n#include <type_traits>\ntemplate<class T>bool helper(int x,int y){/*helper*/if constexpr(std::is_integral_v<T>)return x<y;else return false;}"
+      "int main(){int a[]={2,1};std::sort(a,a+2,[](int x,int y){return helper<int>(x,y);});}","would-remove",false,false,true,"/*helper*/");
+    test("vector dormant move despite instantiated copy",
+      "#include <vector>\ntemplate<bool B>int helper(){/*helper*/if constexpr(B)return 1;else return 0;}"
+      "template<bool B>struct Box{Box(){}Box(const Box&){}Box(Box&&){helper<B>();}};"
+      "int main(){Box<true> a;Box<true> b(a);std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation via Box::Box",false,false,true,"/*helper*/");
+    test("user specialization of system hash",
+      "#include <functional>\ntemplate<bool B>unsigned helper(){/*helper*/if constexpr(B)return 1;else return 0;}struct UserT{};"
+      "template<>struct std::hash<UserT>{unsigned operator()(UserT)const{return helper<true>();}};int main(){return helper<true>()!=1;}","system instantiation via std::hash",false,false,true,"/*helper*/");
+    test("system hash dormant member of templated specialization",
+      "#include <functional>\ntemplate<bool B>unsigned helper(){/*helper*/if constexpr(B)return 1;else return 0;}template<bool B>struct UserT{};"
+      "template<bool B>struct std::hash<UserT<B>>{unsigned operator()(UserT<B>)const{return helper<B>();}};int main(){std::hash<UserT<true>> h;return helper<true>()!=1;}","system instantiation via std::hash",false,false,true,"/*helper*/");
+    test("system type sizeof template argument",
+      "#include <string>\ntemplate<unsigned long N>int f(){if constexpr(N>0)return 0;else return 1;}int main(){return f<sizeof(std::string)>();}","not portable");
+    const std::string s2Leaf = "#include <vector>\ntemplate<bool B>int helper(){/*helper*/if constexpr(B)return 1;else return 0;}";
+    test("R dormant default member initializer",s2Leaf+
+      "template<bool B>struct Box{int n=helper<B>();};int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("R dormant static initializer",s2Leaf+
+      "template<bool B>struct Box{inline static int n=helper<B>();};int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("R dormant default argument of instantiated member",s2Leaf+
+      "template<bool B>struct Box{void f(int n=helper<B>()){}};int main(){Box<true> b;b.f(0);std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("R hidden friend template",s2Leaf+
+      "template<bool B>struct Box{template<class T>friend int invoke(Box,T){return helper<B>();}};int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation",false,false,true,"/*helper*/");
+    test("R ADL namespace function template",s2Leaf+
+      "namespace N{struct Tag{};template<class T>int invoke(Tag,T){return helper<true>();}}int main(){std::vector<N::Tag> v;return helper<true>()!=1;}","system instantiation via N::invoke",false,false,true,"/*helper*/");
+    test("R closure does not instantiate incomplete associated class",
+      "#include <vector>\ntemplate<bool B>struct Poison{static_assert(B);};template<class T>struct Holder{};"
+      "template<bool B>int helper(){/*helper*/if constexpr(B)return 0;else return 1;}"
+      "int main(){Holder<Poison<false>> h;std::vector<Holder<Poison<false>>> v;return helper<true>();}","would-remove",false,false,true,"/*helper*/");
     const std::string bfs = "template<bool B>int leaf(){/*leaf*/if constexpr(B)return 1;else return 2;}\nnamespace N{template<class T>void first(){leaf<true>();}template<class T>void second(){leaf<true>();}}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){N::first<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}";
     test("system seed first in BFS order",bfs,"system instantiation via N::first original.hpp:2",false,false,true,"/*leaf*/");
     test("system seed shortest path",bfs.substr(0,bfs.find("# 1"))+"template<class T>void indirect(){N::first<T>();}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){indirect<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}","system instantiation via N::second original.hpp:2",false,false,true,"/*leaf*/");
@@ -260,9 +299,9 @@ int main(int argc, char** argv) {
     const std::string containerHeader = "#include <vector>\n#include <deque>\n#include <array>\n#include <span>\n#include <ranges>\n#include <cstddef>\nstruct U{static constexpr unsigned mod(){return 998244353;}};";
     for (const auto* container : {"std::vector<U>","std::deque<U>","std::array<U,2>","std::span<U>"}) {
       for (const auto* projection : {"std::ranges::range_value_t<R const>","std::iter_value_t<std::ranges::iterator_t<R const>>","typename R::value_type"})
-        test(std::string("registered element ")+container+" "+projection,containerHeader+"template<class R>int f(R const&){using C="+projection+";if constexpr(C::mod()>=7)return 0;else return 1;}int main(){"+container+" r{};return f(r);}","would-remove",true);
+        test(std::string("registered element ")+container+" "+projection,containerHeader+"namespace Proof{template<class R>int f(R const&){using C="+projection+";if constexpr(C::mod()>=7)return 0;else return 1;}}int main(){"+container+" r{};return Proof::f(r);}","would-remove",true);
     }
-    const std::string rangeFixture = containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>=(std::size_t{1}<<22))return 0;else return 1;}int main(){std::vector<U> r;return f(r);}";
+    const std::string rangeFixture = containerHeader+"namespace Proof{template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>=(std::size_t{1}<<22))return 0;else return 1;}}int main(){std::vector<U> r;return Proof::f(r);}";
     test("registered vector size_t target equal",rangeFixture,"would-remove",true);
     test("registered vector size_t strict",rangeFixture,"library typedef");
     test("opaque container sizeof",containerHeader+"template<class R>int f(){if constexpr(sizeof(R)>1)return 0;else return 1;}int main(){return f<std::vector<U>>();}","opaque container property",true);
@@ -283,15 +322,15 @@ int main(int argc, char** argv) {
     test("sizeof macro operand","#define INT int\nint main(){if constexpr(sizeof(INT)==4)return 0;else return 1;}","macro",true);
     test("macro function return type","#define INT int\nconstexpr INT f(){return 7;}int main(){if constexpr(f()==7)return 0;else return 1;}","macro",true);
     test("macro function parameter type","#define INT int\nconstexpr int f(INT n){return n;}int main(){if constexpr(f(7)==7)return 0;else return 1;}","macro",true);
-    test("registered array strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::array<U,2> r{};return f(r);}","would-remove");
-    test("registered span strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::span<U> r{};return f(r);}","would-remove");
-    test("registered vector strict element",containerHeader+"template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){std::vector<U> r;return f(r);}","would-remove");
+    test("registered array strict element",containerHeader+"namespace Proof{template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}}int main(){std::array<U,2> r{};return Proof::f(r);}","would-remove");
+    test("registered span strict element",containerHeader+"namespace Proof{template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}}int main(){std::span<U> r{};return Proof::f(r);}","would-remove");
+    test("registered vector strict element",containerHeader+"namespace Proof{template<class R>int f(R const&){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}}int main(){std::vector<U> r;return Proof::f(r);}","would-remove");
     test("registered vector explicit allocator",containerHeader+"template<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<U,std::allocator<U>>>();}","would-remove",true);
     test("registered element macro",containerHeader+"\n#define ELEMENT U\ntemplate<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::vector<ELEMENT>>();}","macro",true);
     test("element selection qualifier",containerHeader+"\n#include <chrono>\nusing X=typename std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,std::vector<U>,std::deque<U>>::value_type;int main(){if constexpr(X::mod()>7)return 0;else return 1;}","not portable",true);
     test("unregistered member element",containerHeader+"struct R{using value_type=U;};template<class T>int f(){using C=typename T::value_type;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<R>();}","element requires registered container",true);
 
-    const std::string atlPattern = containerHeader+"template<class Range>using series_coefficient_t=std::ranges::range_value_t<Range const>;template<class T,T Mod>struct mod_int{static constexpr T mod(){return Mod;}};struct default_engine{};inline constexpr std::size_t maximum_series_length=std::size_t{1}<<22;template<class Engine=default_engine,class Series>int inverse(Series const&){using Coefficient=series_coefficient_t<Series>;if constexpr(Coefficient::mod()>=maximum_series_length)return 0;else return 1;}int main(){std::vector<mod_int<unsigned,998244353>> const inner{};return inverse(inner);}";
+    const std::string atlPattern = containerHeader+"template<class Range>using series_coefficient_t=std::ranges::range_value_t<Range const>;template<class T,T Mod>struct mod_int{static constexpr T mod(){return Mod;}};struct default_engine{};inline constexpr std::size_t maximum_series_length=std::size_t{1}<<22;namespace Proof{template<class Engine=default_engine,class Series>int inverse(Series const&){using Coefficient=series_coefficient_t<Series>;if constexpr(Coefficient::mod()>=maximum_series_length)return 0;else return 1;}}int main(){std::vector<mod_int<unsigned,998244353>> const inner{};return Proof::inverse(inner);}";
     test("atl alias and default engine target equal",atlPattern,"would-remove",true);
     test("atl alias and default engine strict",atlPattern,"library typedef");
     test("registered array tainted extent",containerHeader+"template<class R>int f(){using C=std::ranges::range_value_t<R const>;if constexpr(C::mod()>7)return 0;else return 1;}int main(){return f<std::array<U,sizeof(long)>>();}","sizeof");

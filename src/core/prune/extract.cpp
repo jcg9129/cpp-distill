@@ -22,6 +22,63 @@ bool supportedPragma(const Directive& d) {
   return t.size() == 2 && (t[1].text == "push_options" || t[1].text == "pop_options" || t[1].text == "reset_options");
 }
 } // namespace
+bool discardedArmsTargetEqual(const PruningModel& model, std::string_view predefines) {
+  if (!model.judgeProfile) return false;
+  std::istringstream lines(std::string{predefines});
+  std::string line, definitions;
+  while (std::getline(lines,line)) if (line.starts_with("#define ")) definitions += line + '\n';
+  const auto parse = parseMacros(definitions);
+  if (!parse.ok()) return false;
+  std::set<std::string,std::less<>> names = {
+    "__SIZEOF_SHORT__", "__SIZEOF_INT__", "__SIZEOF_LONG__", "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__",
+    "__SIZEOF_SIZE_T__", "__SIZEOF_WCHAR_T__", "__SIZEOF_FLOAT__", "__SIZEOF_DOUBLE__", "__SIZEOF_LONG_DOUBLE__",
+    "__CHAR_BIT__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__INTMAX_TYPE__", "__INT64_TYPE__", "__UINT64_TYPE__",
+    "__INT32_TYPE__", "__WCHAR_TYPE__", "__CHAR16_TYPE__", "__CHAR32_TYPE__", "__CHAR_UNSIGNED__", "__SIZEOF_INT128__", "__BYTE_ORDER__"
+  };
+  // Compare the format's dimensions and supported values, not decimal
+  // renderings of floating constants or vendor-only conformance macros.
+  // GCC prints more decimal digits than Clang for the same long-double format.
+  for (const auto* suffix : {"MANT_DIG", "DIG", "DECIMAL_DIG", "MIN_EXP", "MAX_EXP", "MIN_10_EXP", "MAX_10_EXP",
+                             "HAS_DENORM", "HAS_INFINITY", "HAS_QUIET_NAN"})
+    names.insert(std::string("__LDBL_") + suffix + "__");
+  auto tokens = [](std::string_view s, bool type) {
+    auto scan = scanDirectives(s); std::vector<std::string> result;
+    if (!scan.ok()) return result;
+    for (const auto& line : scan.value().lines) for (const auto& t : line.tokens) result.push_back(t.text);
+    if (type) {
+      // GCC includes redundant `int` and orders the specifiers differently.
+      // Plain char is a separate type, while signed int is simply int.
+      const bool character = std::find(result.begin(),result.end(),"char") != result.end();
+      if (!character) {
+        std::erase(result,"signed");
+        if (result.size() > 1) std::erase(result,"int");
+        if (result.empty()) result.push_back("int");
+      }
+      std::sort(result.begin(),result.end());
+    }
+    return result;
+  };
+  for (const auto& arg : model.parseArgv) if (arg.starts_with("-D") || arg.starts_with("-U")) {
+    const auto name = arg.substr(2,arg.find('=') == arg.npos ? arg.npos : arg.find('=')-2);
+    if (names.contains(name)) return false;
+  }
+  for (const auto& name : names) {
+    const auto p = parse.value().find(name);
+    const auto j = model.judgeInitial.find(name);
+    if (j == model.judgeInitial.end()) return false;
+    auto fact = j->second;
+    if (std::find(fact.provenance.begin(),fact.provenance.end(),FactOrigin::commandOperation) != fact.provenance.end()) return false;
+    if (fact.state == MacroState::unknown && model.discardedArmsCharacterTypes &&
+        (name == "__CHAR16_TYPE__" || name == "__CHAR32_TYPE__")) {
+      const auto& spelling = name == "__CHAR16_TYPE__" ? model.discardedArmsCharacterTypes->first : model.discardedArmsCharacterTypes->second;
+      fact = {MacroState::known,Macro{false,{},false,spelling},{FactOrigin::compilerBuiltin}};
+    }
+    if (p == parse.value().end()) { if (fact.state != MacroState::undefined) return false; }
+    else if (fact.state != MacroState::known || !fact.definition || p->second.functionLike || fact.definition->functionLike ||
+             tokens(p->second.replacement,name.ends_with("_TYPE__")) != tokens(fact.definition->replacement,name.ends_with("_TYPE__"))) return false;
+  }
+  return true;
+}
 Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&, const ResolveResult& flat,
                                    const Profile* judge, const std::vector<std::string>& keep) {
   PruningModel m;
@@ -60,6 +117,20 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
     for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) m.judgeInitial[name] = judge->initialState(name);
     for (const auto& [name,fact] : judge->snapshotFacts) { (void)fact; m.judgeInitial[name] = judge->initialState(name); }
     for (const auto& [name,macro] : judge->judgeMacros) { (void)macro; m.judgeInitial[name] = judge->initialState(name); }
+    // These underlying integer types are target facts for A16, but are not on
+    // the resolver's approximate allowlist. Keep this certificate separate so
+    // analyzing discarded arms cannot change preprocessor or retention output.
+    auto characterType = [&](const char* name) -> std::optional<std::string> {
+      const auto it = judge->snapshotFacts.find(name);
+      if (judge->compiler.family != CompilerFamily::gcc || judge->compiler.major < 13 || judge->compiler.major > 16 ||
+          it == judge->snapshotFacts.end()) return {};
+      const auto& f = it->second;
+      if (f.state != MacroState::known || !f.definition || f.definition->functionLike ||
+          f.provenance != std::vector{FactOrigin::compilerBuiltin}) return {};
+      return f.definition->replacement;
+    };
+    const auto char16 = characterType("__CHAR16_TYPE__"), char32 = characterType("__CHAR32_TYPE__");
+    if (char16 && char32) m.discardedArmsCharacterTypes = std::pair{*char16,*char32};
   }
   if (!judge && c.probe.dialect.cplusplus)
     m.judgeInitial["__cplusplus"] = {MacroState::known,Macro{false,{},false,std::to_string(c.probe.dialect.cplusplus)+"L"},{FactOrigin::commandOperation}};
@@ -189,6 +260,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().discardedArmsGate != in.discardedArmsGate ||
         model.value().discardedArmsJudge != in.discardedArmsJudge ||
         model.value().discardedArmsChecking != in.discardedArmsChecking ||
+        model.value().discardedArmsCharacterTypes != in.discardedArmsCharacterTypes ||
         model.value().assumeIdempotentStandardHeaders != in.assumeIdempotentStandardHeaders ||
         model.value().assumeUnobservedGuardMacros != in.assumeUnobservedGuardMacros ||
         !std::all_of(in.disabledReasons.begin(),in.disabledReasons.end(),[&](const auto& reason) {

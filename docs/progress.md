@@ -40,7 +40,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | Compact output and prefetch | implemented 2026-11-22: implicit `__builtin_prefetch` allow-list entry; opt-in `--compact-whitespace` implies marker omission under the existing position/column proof; lexical, preprocessing, build and sample checks; ATL `compact` measurement variant |
 | Pruned trimming and readable shortening | integrated 2026-11-24: repeated standard include removal, A14 generated guard removal, opt-in A15 `--shorten-names` after checked compaction; independent opt-outs and protocol 13 |
 | Call-based member retention | started 2026-11-20: analysis only (see current state) |
-| A16 discarded-arms (D3g) | design amended 2026-12-02 (user-approved); implementation not started (see section) |
+| A16 discarded-arms (D3g) | analysis-only worker implemented; output edits deferred (see section) |
 
 ## Current state (2026-11-20)
 
@@ -1037,6 +1037,51 @@ Review revision choices (2026-12-02):
   distinguished from real macro expansions; every written range still checks
   macro invocations and directives.
 
+System-use certification revision (2026-12-02):
+
+- R tracks concrete user records separately from seeds S1–S4. Its closure
+  includes member return/parameter types, pointees/referents, aliases, bases,
+  fields (including variants), enclosing classes and the complete ADL class
+  closure (bases, enclosing classes and type arguments). Instantiated non-template members and non-generic lambda bodies are
+  not seeds. A member's self type does not promote its seed to the enclosing
+  class; a different specialization still contributes its edge. Virtual members
+  of templated classes have a separate veto.
+- Dormant references, defaults, constraints, exception/explicit specifications
+  and name-wide dependent lookups still propagate at pattern level. Parameter
+  defaults and default member initializers map back to their written pattern
+  declarations (fields by declaration order, including unnamed fields).
+  `via <seed>` diagnostics retain BFS discovery order. HandleTranslationUnit
+  runs after Clang's end-of-TU instantiation drain. The ADL closure reads the
+  existing AST and written patterns: Clang's Sema ADL helper can instantiate
+  incomplete classes during its completeness checks, so it is not used.
+- Conservatively, a class with no formed definition uses its pattern and seeds
+  its uninstantiated members. Defaults, default member initializers and static
+  initializers are seeds even when Clang cannot prove which uses instantiated
+  them. User specializations of system templates additionally seed their whole
+  specialization pattern, retaining the full-specialization `std::hash<UserT>`
+  fixture even when its non-template call body is already available.
+- ADL namespace candidates with dependent parameters are seeded without trying
+  to prove overload viability or guessing which names another library might
+  use. This can retain generic namespace helpers in the real ATL reports.
+  Zero-argument helpers and functions taking only unrelated fixed types do not
+  qualify merely by sharing a namespace. Portability-only container fixtures
+  place their helper in an unrelated namespace to keep testing the classifier.
+  Written system references to user templates conservatively count as S3 when
+  forwarded versus computed arguments cannot be distinguished; implicit
+  substituted type references only add R.
+- Target-equal type macros compare normalized specifier multisets: redundant
+  `int` and signed integer spellings normalize, order is ignored, and all three
+  char types remain distinct. Numeric macro tokens stay exact. Long-double
+  format dimensions and capability flags are compared explicitly; redundant
+  decimal renderings of floating constants and GCC-only conformance flags are
+  not format dimensions. GCC prints more decimal digits for the same format.
+- The approximate-profile resolver allowlist is unchanged. GCC 13–16 snapshot
+  builtin char16/char32 type spellings travel in a separate immutable A16
+  certificate (worker protocol 15), since their effective resolver facts are
+  unknown. They do not become preprocessor or retention facts. Command-origin
+  facts and parse overrides still reject the certificate. The CSES profile
+  matches x86_64-linux-gnu Clang predefines; LLP64 and ARM64 remain strict.
+
 The visitor traverses patterns, instantiations and implicit code, collects system
 use edges across the complete TU, then propagates uncertified patterns before
 making decisions. A non-dependent condition in an uninstantiated pattern does not
@@ -1079,3 +1124,39 @@ Clang 22.1.8, LLD and `-O1`, with hard command timeouts and six-GiB build/test
 address-space caps. The SDK and temporary atl archive were deleted afterward;
 reports and build logs remain under `~/.cache/distill-build/d3g-review`.
 No commit was made.
+
+System-certification revision ATL check: ran `distill --judge cses --report`
+with `g++ -std=c++23 -O2 -Iinclude` against temporary worktrees of the
+read-only `~/projects/atl-cpp` repository: series-composition/quick.cpp at
+`9f653713e886d7ee88f3f49e2168e23a862b8bb2`, and top-tree/basic.cpp at
+`05625cc`. The parse is ARM64 and the CSES judge is x86_64, so both reports
+use **strict** facts and local checking. Decisions by reason, omitting the
+`via <seed>` detail:
+
+| Reason | series-composition | top-tree |
+| --- | ---: | ---: |
+| system instantiation | 10 | 41 |
+| never instantiated | 9 | 16 |
+| both values | 2 | 8 |
+| not portable: library typedef uint64_t | 1 | 0 |
+| Total kept | 22 | 65 |
+| would-remove | 0 | 0 |
+
+There are **no would-remove lines** in either report. Output bytes match both
+A16-disabled rendering and the saved pre-revision output: series-composition
+186,263 B and top-tree 164,479 B. The temporary ATL worktrees and their private
+bare repository were removed. Reports and validation logs are under
+`~/.cache/distill-build/d3g-certification`.
+
+Final system-certification revision validation: **113/113 CTest entries passed**
+with zero failures (298.79 seconds, `-j2`): **382 unit passes, three platform
+skips**, **149/149 extraction cases**, **117/117 extraction-model cases**
+(1,102 checks), and **223/223 D3g cases**. The D3g run includes A16-enabled /
+A16-disabled byte comparisons and GCC/Clang compile/runtime oracles, plus the
+incomplete-associated-class regression that would fail if analysis instantiated
+it. Built with the SHA256SUMS-verified LLVM 23.1.5 Linux ARM64 SDK
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang 22.1.8 and LLD 22.1.8, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space
+caps and hard configure/build/test timeouts. The SDK was removed after the
+final run; its acquisition record and the build/test/report logs remain under
+`~/.cache/distill-build/d3g-certification`. No commit was made.

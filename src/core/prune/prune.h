@@ -101,6 +101,9 @@ struct PruningModel {
   bool assumeDiscardedArms = true;
   std::string discardedArmsGate = "unverified", discardedArmsJudge = "unknown", discardedArmsChecking = "unknown";
   bool discardedArmsTargetEqual = false;
+  // Snapshot builtin spellings admitted only for the A16 target certificate;
+  // the resolver's approximate-profile allowlist and judgeInitial stay intact.
+  std::optional<std::pair<std::string,std::string>> discardedArmsCharacterTypes;
   std::vector<ConstexprArm> constexprArms;
   bool assumeLibrarySpelledNames = true;
   bool shortenNames = false;
