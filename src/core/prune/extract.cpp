@@ -41,8 +41,23 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
   std::sort(m.keepOffsets.begin(),m.keepOffsets.end());
   m.keepOffsets.erase(std::unique(m.keepOffsets.begin(),m.keepOffsets.end()),m.keepOffsets.end());
   for (const auto& why : c.command.pruningAllowed().reasons) m.disabledReasons.push_back(why);
+  auto compilerGate = [](const CompilerIdentity& id) {
+    const auto name = id.family == CompilerFamily::gcc ? "GCC" : id.family == CompilerFamily::clang ? "Clang" : "unknown";
+    const bool applied = (id.family == CompilerFamily::gcc && id.major >= 13) ||
+                         (id.family == CompilerFamily::clang && id.major >= 17);
+    return std::pair{std::string(name) + " " + std::to_string(id.major) + "." + std::to_string(id.minor) + "." + std::to_string(id.patch), applied};
+  };
+  auto checking = compilerGate(c.probe.identity);
+  m.discardedArmsChecking = checking.first;
+  if (judge) {
+    auto target = compilerGate(judge->compiler);
+    m.discardedArmsJudge = target.first;
+    m.discardedArmsGate = target.second && checking.second ? "applied" :
+        (judge->compiler.major && c.probe.identity.major ? "not listed" : "unverified");
+  }
   m.judgeProfile = judge != nullptr; m.judgeComplete = judge && judge->reproduced;
   if (judge) {
+    for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) m.judgeInitial[name] = judge->initialState(name);
     for (const auto& [name,fact] : judge->snapshotFacts) { (void)fact; m.judgeInitial[name] = judge->initialState(name); }
     for (const auto& [name,macro] : judge->judgeMacros) { (void)macro; m.judgeInitial[name] = judge->initialState(name); }
   }
@@ -170,6 +185,10 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().assumeInstantiationEffects != in.assumeInstantiationEffects ||
         model.value().assumeLibrarySpelledMembers != in.assumeLibrarySpelledMembers ||
         model.value().assumeUnspelledFunctions != in.assumeUnspelledFunctions ||
+        model.value().assumeDiscardedArms != in.assumeDiscardedArms ||
+        model.value().discardedArmsGate != in.discardedArmsGate ||
+        model.value().discardedArmsJudge != in.discardedArmsJudge ||
+        model.value().discardedArmsChecking != in.discardedArmsChecking ||
         model.value().assumeIdempotentStandardHeaders != in.assumeIdempotentStandardHeaders ||
         model.value().assumeUnobservedGuardMacros != in.assumeUnobservedGuardMacros ||
         !std::all_of(in.disabledReasons.begin(),in.disabledReasons.end(),[&](const auto& reason) {

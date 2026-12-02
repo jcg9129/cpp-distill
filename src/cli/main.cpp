@@ -146,6 +146,7 @@ int run(const std::vector<std::string>& args) {
   options.assumeInstantiationEffects = parsed.assumeInstantiationEffects;
   options.assumeLibrarySpelledMembers = parsed.assumeLibrarySpelledMembers;
   options.assumeLibraryMacroValues = parsed.assumeLibraryMacroValues;
+  options.assumeDiscardedArms = parsed.assumeDiscardedArms;
   options.assumeUnspelledFunctions = parsed.assumeUnspelledFunctions;
   options.assumeIdempotentStandardHeaders = parsed.assumeIdempotentStandardHeaders;
   options.assumeUnobservedGuardMacros = parsed.assumeUnobservedGuardMacros;

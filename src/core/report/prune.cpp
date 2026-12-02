@@ -13,6 +13,22 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
       << "\nADL registry: " << r.registryVersion << ' ' << r.registryDigest << "\ndialect coverage: " << r.dialect << "\nparse configuration:";
   for (const auto& a : m.parseArgv) out << ' ' << std::quoted(a);
   out << '\n';
+  if (m.assumeDiscardedArms) {
+    if (!r.assumptions.contains("A16")) out << "pruning assumption: A16 discarded-arms\n";
+    out << "discarded-arms facts: " << (m.discardedArmsTargetEqual ? "target-equal" : "strict") << '\n';
+    out << "discarded-arms gate: " << m.discardedArmsJudge << " CWG2518 " << m.discardedArmsGate
+        << "; checking " << m.discardedArmsChecking << '\n';
+    std::size_t count = 0, bytes = 0, kept = 0;
+    for (const auto& a : m.constexprArms) {
+      if (a.wouldRemove) { ++count; bytes += a.arm.end-a.arm.begin; } else ++kept;
+    }
+    out << "discarded-arms: would-remove=" << count << " bytes=" << bytes << " kept=" << kept << '\n';
+    for (const auto& a : m.constexprArms) {
+      out << "arm " << (a.original ? a.original->file : "flat.cpp") << ':' << (a.original ? a.original->line : 0)
+          << (a.thenArm ? " then: " : " else: ") << (a.wouldRemove ? "would-remove" : "kept")
+          << " (" << a.reason << ")\n";
+    }
+  } else out << "pruning assumption disabled: A16 discarded-arms (--no-assume=discarded-arms)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';
   out << "library member inventory: " << embeddedLibraryData().memberInventoryProvenance << '\n';

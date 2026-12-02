@@ -991,3 +991,49 @@ of the amended §4.7 D3g text; then implementation steps 2–10 of the proposal
 (registry, worker visitor and classifier, target-equal facts, core retention,
 renderer replacements and invariants, pipeline fallback, options/report,
 fixtures, full atl sweep against a same-SHA baseline).
+
+### Implementation notes (D3g part 1)
+
+The worker now records discarded-arm decisions without applying edits. Protocol
+14 carries A16, the judge/checking compiler gate and arm records with physical
+ranges and per-instance values. Reports say `would-remove` and count the candidate
+bytes. Retention reads every original token and AST edge; rendering inserts no
+tripwires. Rendered provenance drops analysis ranges tied to the old buffer.
+The portable-traits registry is generated reproducibly, embeds with its SHA256
+at configure time, and admits only verified rows for the audited dialect.
+
+Conservative implementation choices where written provenance is incomplete:
+
+- An unavailable written argument, default, deduction source, pack expansion or
+  alias form keeps the arm, with a provenance reason; a folded type/value is
+  never a replacement for that evidence. Certification checks the complete
+  enclosing argument lists, so an unrelated tainted argument may also retain an
+  arm whose condition uses only part of that list.
+- Qualified user static-member lookup additionally certifies the qualifier's
+  transitive base lists. The design does not specify how to certify a callee
+  inherited through a target-selected base; that lookup keeps the arm when the
+  base proof is unavailable. Static calls through an evaluated object expression
+  stay outside the integer-only call grammar and keep the arm.
+- Strict `sizeof...` comparisons against small nonnegative integer literals are
+  certified without assuming a width for its language-supplied `size_t` result.
+  Arithmetic on that result still requires stable widths. Unresolved or recursive
+  pure-call and alias proofs retain the arm rather than use evaluation results.
+
+The visitor traverses patterns, instantiations and implicit code, collects system
+use edges across the complete TU, then propagates uncertified patterns before
+making decisions. A non-dependent condition in an uninstantiated pattern does not
+count as an observed instance. Each `if` location has one candidate record; for
+`both values` and `never instantiated`, its then range represents the kept
+location and the reason applies to both arms. Outer would-remove candidates
+subsume nested records before byte accounting. These records affect reports only.
+
+Validation used the SHA256SUMS-verified LLVM 23.1.5 Linux ARM64 SDK with
+Clang 22.1.8, LLD, `-O1` and `-j2`, with hard configure/build/test timeouts
+and VM-local SDK/build directories. The final complete CTest run passed
+113/113 tests, with zero failures (243.41 seconds). The complete unit selection
+passed 381 cases with zero failures and three platform skips; extraction corpus
+cases passed 149/149, extraction model cases 117/117, discarded-arm cases 118/118,
+and real CLI cases 74/74. Registry generation validation and enabled/disabled
+output-byte identity checks passed. The downloaded SDK was removed afterwards;
+the discarded-arm suite passed another 118/118 cases without it. Build artifacts
+and logs remain outside the repository. No commit was made.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/prune_extract.h"
+#include "clang/constexpr_arms.h"
 #include "core/names/names.h"
 #include "core/render/shorten_names.h"
 #include "core/library/library.h"
@@ -1622,6 +1623,7 @@ public:
       e.partitionMembers();
     }
     e.normalizeRanges();
+    analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
     for (auto [d,id] : e.declarations) {

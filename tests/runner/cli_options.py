@@ -492,6 +492,23 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
     with case('matching output bytes'):
         check(len(outputs) == 2 and outputs[0] == outputs[1], outputs)
     (root / 'main.cpp').write_bytes(source)
+    with case('discarded-arms analysis and opt-out preserve published bytes'):
+        saved = (root / 'main.cpp').read_bytes()
+        (root / 'main.cpp').write_text('template<bool B> int chosen(){if constexpr(B)return 1;else return 0;} int main(){return chosen<false>();}\n')
+        variants = []
+        for disabled in (False, True):
+            result = subprocess.run([binary, '--shorten-names', '--report', 'arms.txt',
+                                     *(['--no-assume=discarded-arms'] if disabled else []),
+                                     'g++', '-std=gnu++20', 'main.cpp'], cwd=root,
+                                    capture_output=True, timeout=120)
+            check(result.returncode == 0, result.stderr)
+            variants.append(result.stdout)
+            report = (root / 'arms.txt').read_text()
+            check(('pruning assumption disabled: A16 discarded-arms' if disabled else
+                   'discarded-arms facts: strict') in report, report)
+            (root / 'arms.txt').unlink()
+        check(variants[0] == variants[1], variants)
+        (root / 'main.cpp').write_bytes(saved)
     if os.name != 'nt':
         farm = root / 'symlink-farm'
         farm.mkdir()
