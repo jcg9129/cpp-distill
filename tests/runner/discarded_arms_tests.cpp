@@ -38,13 +38,16 @@ int main(int argc, char** argv) {
       }
       return m;
     };
-    auto test = [&](const std::string& name, const std::string& text, const std::string& expected, bool targetEqual = false, bool cpp23 = false, bool a11 = true) {
+    auto test = [&](const std::string& name, const std::string& text, const std::string& expected, bool targetEqual = false, bool cpp23 = false, bool a11 = true, std::string_view marker = {}) {
       try {
         auto m = input(text,targetEqual,cpp23); m.assumeInstantiationEffects = a11;
         auto disabled = m; disabled.assumeDiscardedArms = false;
         m = take(extractPruning(m,options));
         bool ok = false;
-        for (const auto& a : m.constexprArms) if (expected == "would-remove" ? a.wouldRemove : (!a.wouldRemove && a.reason.find(expected) != a.reason.npos)) ok = true;
+        for (const auto& a : m.constexprArms) {
+          if (!marker.empty() && a.ifOffset != text.find("if constexpr",text.find(marker))) continue;
+          if (expected == "would-remove" ? a.wouldRemove : (!a.wouldRemove && a.reason.find(expected) != a.reason.npos)) ok = true;
+        }
         if (!ok) {
           std::cerr << "FAIL " << name << ": expected " << expected << '\n';
           for (const auto& a : m.constexprArms) std::cerr << "  " << (a.thenArm ? "then" : "else") << " " << a.reason << '\n';
@@ -114,6 +117,39 @@ int main(int argc, char** argv) {
     test("system sort lambda","#include <algorithm>\nint main(){int a[2]={1,2};std::sort(a,a+2,[](auto x,auto y){if constexpr(sizeof(x)==4)return x<y;else return false;});}","system instantiation");
     test("system use after user use","#include <algorithm>\nstruct Compare{template<class T>bool operator()(T a,T b)const{if constexpr(true)return a<b;else return false;}};int main(){Compare c;c(1,2);int a[2]={1,2};std::sort(a,a+2,c);}","system instantiation");
     test("system class template argument","#include <vector>\ntemplate<bool B>struct X{int f(){if constexpr(B)return 1;else return 0;}};int main(){X<false> x;x.f();std::vector<X<false>> v;}","system instantiation");
+    const std::string dormantLeaf = "#include <type_traits>\ntemplate<class T>int leaf(){/*leaf*/if constexpr(std::is_same_v<T,int>)return 1;else return 2;}\n";
+    const std::string systemCallback = "\n# 1 \"system.hpp\" 1 3\nvoid system_use(){callback<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<int>()!=1;}";
+    auto dormant = [&](const std::string& name, const std::string& callback, bool explicitArgument = false) {
+      auto systemUse = systemCallback;
+      if (explicitArgument) systemUse.replace(systemUse.find("callback<int>()"),15,"callback<int>(0)");
+      test(name,dormantLeaf+callback+systemUse,"system instantiation via callback original.hpp:3",false,false,true,"/*leaf*/");
+    };
+    dormant("dormant discarded unresolved lookup","template<class T>void callback(){if constexpr(!std::is_same_v<T,int>)leaf<T>();}");
+    dormant("dormant uninstantiated default argument","template<class T>void callback(int n=leaf<T>()){}",true);
+    // The default is on a redeclaration distinct from the referenced definition.
+    dormant("dormant inherited default argument","template<class T>void callback(int n=leaf<T>());template<class T>void callback(int n){}",true);
+    dormant("dormant default non-type template argument","template<class T,int N=sizeof(leaf<T>())>void callback(){}");
+    test("dormant unused variable template default",dormantLeaf+"template<class T,int N=sizeof(leaf<T>())>inline int value=0;\n# 1 \"system.hpp\" 1 3\nint system_use=value<int,0>;\n# 1 \"original.hpp\" 2\nint main(){return leaf<int>()!=1;}","system instantiation via value original.hpp:3",false,false,true,"/*leaf*/");
+    dormant("dormant dependent qualified name","template<class T>void callback(){if constexpr(false)T::leaf();}");
+    dormant("dormant dependent member name","template<class T>void callback(){if constexpr(false){T t{};t.leaf();}}");
+    test("dormant later dependent name","#include <type_traits>\ntemplate<class T>void callback(){if constexpr(false)T::leaf();}\nnamespace N{template<class T>int leaf(){/*leaf*/if constexpr(std::is_same_v<T,int>)return 1;else return 2;}}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){callback<int>();}\n# 1 \"original.hpp\" 2\nint main(){return N::leaf<int>()!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
+    test("dormant all unresolved lookup candidates","template<class T>int leaf(T){/*leaf*/if constexpr(true)return 1;else return 2;}template<class T>void leaf(T*){}\ntemplate<class T>void callback(){if constexpr(false)leaf(static_cast<T*>(nullptr));}"+systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return leaf(1)!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
+    test("dormant all unresolved member candidates","struct X{template<class T>int leaf(T){/*leaf*/if constexpr(true)return 1;else return 2;}template<class T>void leaf(T*){}};\ntemplate<class T>void callback(){if constexpr(false)X{}.leaf(static_cast<T*>(nullptr));}"+systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return X{}.leaf(1)!=1;}","system instantiation via callback original.hpp:2",false,false,true,"/*leaf*/");
+    const std::string dormantBox = "template<class T>struct Box{int f(){/*box*/if constexpr(true)return 1;else return 2;}};\n";
+    const std::string systemBox = systemCallback.substr(0,systemCallback.find("int main"))+"int main(){return Box<int>{}.f()!=1;}";
+    for (const auto* body : {"if constexpr(false)(void)Box<T>();", "if constexpr(false){Box<T>* p=nullptr;(void)p;}"})
+      test(std::string("dormant dependent construction/type ")+body,dormantBox+"template<class T>void callback(){"+body+"}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
+    test("dormant default type template argument",dormantBox+"template<class T,class U=Box<T>>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
+    test("dormant default template template argument",dormantBox+"template<class T,template<class>class U=Box>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
+    test("dormant default alias template argument",dormantBox+"template<class T>using Alias=Box<T>;template<class T,class U=Alias<T>>void callback(){}"+systemBox,"system instantiation via callback original.hpp:2",false,false,true,"/*box*/");
+    test("dependent system template argument","#include <vector>\n"+dormantBox+"template<class T>void unused(){using V=std::vector<Box<T>>;}int main(){return Box<int>{}.f()!=1;}","system instantiation via Box original.hpp:2",false,false,true,"/*box*/");
+    const std::string dormantAlgorithm = dormantLeaf+"template<class T>void callback(){if constexpr(!std::is_same_v<T,int>)leaf<T>();}\n#include <algorithm>\nstruct Functor{void operator()(int)const{callback<int>();}};int main(){int xs[]={1,2};std::for_each(xs,xs+2,Functor{});return leaf<int>()!=1;}";
+    test("dormant callback reached by algorithm",dormantAlgorithm,"system instantiation via Functor",false,false,true,"/*leaf*/");
+    const std::string reduce = "#include <numeric>\n#include <type_traits>\nstruct Acc{int n;};int number(int n){return n;}int number(Acc a){return a.n;}\ntemplate<class L,class R>Acc combine(L l,R r){/*combine*/if constexpr(std::is_pointer_v<L>)return {*l+*r};else return {number(l)+number(r)};}\ntemplate<class Tag>struct Op{Acc operator()(Acc l,int r)const{return {l.n+r};}template<class L,class R>Acc operator()(L l,R r)const{return combine(l,r);}};\nint main(){auto a=Op<void>{}(Acc{1},Acc{2});int xs[]={1,2,3,4};auto b=std::reduce(xs,xs+4,Acc{0},Op<void>{});return a.n!=3||b.n!=10;}";
+    test("reduce dormant member template",reduce,"system instantiation via Op",false,false,true,"/*combine*/");
+    const std::string bfs = "template<bool B>int leaf(){/*leaf*/if constexpr(B)return 1;else return 2;}\nnamespace N{template<class T>void first(){leaf<true>();}template<class T>void second(){leaf<true>();}}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){N::first<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}";
+    test("system seed first in BFS order",bfs,"system instantiation via N::first original.hpp:2",false,false,true,"/*leaf*/");
+    test("system seed shortest path",bfs.substr(0,bfs.find("# 1"))+"template<class T>void indirect(){N::first<T>();}\n# 1 \"system.hpp\" 1 3\nvoid system_use(){indirect<int>();N::second<int>();}\n# 1 \"original.hpp\" 2\nint main(){return leaf<true>()!=1;}","system instantiation via N::second original.hpp:2",false,false,true,"/*leaf*/");
     test("never instantiated nondependent","template<class T>int f(){if constexpr(false)return 1;return 0;}int main(){}","never instantiated");
     test("member template","struct X{template<bool B>int f(){if constexpr(B)return 1;else return 0;}};int main(){return X{}.f<false>();}","would-remove");
     test("class template member","template<bool B>struct X{int f(){if constexpr(B)return 1;else return 0;}};int main(){return X<false>{}.f();}","would-remove");
@@ -270,8 +306,8 @@ int main(int argc, char** argv) {
     // The original and rendered outputs are compiled and run under both host
     // compilers below, as well as comparing enabled/disabled rendering bytes.
     // Disabling A16 must preserve retention and all rendered bytes.
-    try {
-      auto m = input("int unused(){return 9;}int helper(){return 7;}int main(){if constexpr(false)return helper();return 0;}");
+    for (const auto& fixture : {std::string("int unused(){return 9;}int helper(){return 7;}int main(){if constexpr(false)return helper();return 0;}"),dormantAlgorithm,reduce}) try {
+      auto m = input(fixture);
       auto enabled = take(extractPruning(m,options)); m.assumeDiscardedArms = false;
       auto disabled = take(extractPruning(m,options));
       const auto a = take(computeRetention(enabled)), b = take(computeRetention(disabled));

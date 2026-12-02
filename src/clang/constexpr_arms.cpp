@@ -20,10 +20,15 @@ namespace distill {
 namespace {
 using namespace clang;
 const Decl* pattern(const Decl* d) {
+  // Parameter defaults are visited under the TemplateDecl, outside its body.
+  // They must contribute dependencies to the same entity as body references.
+  if (const auto* t = dyn_cast_or_null<TemplateDecl>(d)) d = t->getTemplatedDecl();
   if (const auto* f = dyn_cast_or_null<FunctionDecl>(d)) {
     if (auto* p = f->getTemplateInstantiationPattern()) d = p;
   } else if (const auto* r = dyn_cast_or_null<CXXRecordDecl>(d)) {
     if (auto* p = r->getTemplateInstantiationPattern()) d = p;
+  } else if (const auto* v = dyn_cast_or_null<VarDecl>(d)) {
+    if (auto* p = v->getTemplateInstantiationPattern()) d = p;
   }
   return d ? d->getCanonicalDecl() : nullptr;
 }
@@ -46,8 +51,11 @@ struct Analysis {
   const std::vector<EditRange>& macros;
   std::map<std::size_t,std::vector<Instance>> groups;
   std::map<const Decl*,std::vector<Site>> sites;
-  std::map<const Decl*,std::set<const Decl*>> edges;
-  std::set<const Decl*> system;
+  std::map<const Decl*,std::vector<const Decl*>> edges;
+  // Null parents are direct system-use seeds. Discovery order is also BFS
+  // order, so ties never depend on declaration pointer ordering.
+  std::map<const Decl*,const Decl*> system;
+  std::vector<const Decl*> systemOrder;
   bool user(clang::SourceLocation l) const { return l.isValid() && sm.isWrittenInMainFile(sm.getExpansionLoc(l)); }
   std::size_t offset(clang::SourceLocation l) const { return sm.getFileOffset(sm.getExpansionLoc(l)); }
   std::optional<EditRange> range(SourceRange r) const {
@@ -76,18 +84,47 @@ struct Analysis {
   }
   void reference(const Decl* target, const std::vector<const Decl*>& contexts, bool fromSystem) {
     if (!target) return;
+    if (const auto* shadow = dyn_cast<UsingShadowDecl>(target)) target = shadow->getTargetDecl();
+    if (const auto* t = dyn_cast<TemplateDecl>(target)) target = t->getTemplatedDecl();
+    const auto* seed = pattern(target);
     for (auto* d = target; d; d = dyn_cast_or_null<Decl>(d->getDeclContext())) {
-      if (!user(d->getLocation()) || !isa<FunctionDecl,CXXRecordDecl>(d)) continue;
+      if (!user(d->getLocation()) || !isa<NamedDecl>(d) || isa<NamespaceDecl>(d)) continue;
       auto* key = pattern(d);
-      if (fromSystem) system.insert(key);
-      for (auto* source : contexts) if (source != target && isa<FunctionDecl,CXXRecordDecl>(source)) edges[pattern(source)].insert(key);
+      if (key == seed && fromSystem && system.emplace(key,nullptr).second) systemOrder.push_back(key);
+      // Reaching a member also uncertifies its enclosing template. Preserve
+      // the member as the seed through which the library reached that pattern.
+      if (key != seed && user(target->getLocation())) {
+        auto& to = edges[seed];
+        if (std::find(to.begin(),to.end(),key) == to.end()) to.push_back(key);
+      }
+      for (auto* source : contexts) if (user(source->getLocation()) && isa<NamedDecl>(source) && !isa<NamespaceDecl>(source)) {
+        auto* from = pattern(source);
+        if (from == key) continue;
+        auto& to = edges[from];
+        if (std::find(to.begin(),to.end(),key) == to.end()) to.push_back(key);
+      }
     }
+  }
+  std::string systemReason(const Decl* d) const {
+    while (system.at(d)) d = system.at(d);
+    const auto* named = cast<NamedDecl>(d);
+    const auto line = sm.getSpellingLineNumber(sm.getExpansionLoc(d->getLocation()));
+    std::string location;
+    if (line && line <= model.lineMap.size() && model.lineMap[line-1]) {
+      const auto& original = *model.lineMap[line-1];
+      location = original.file + ":" + std::to_string(original.line);
+    } else location = sm.getFilename(d->getLocation()).str() + ":" + std::to_string(line);
+    return "system instantiation via " + named->getQualifiedNameAsString() + " " + location;
   }
   void argumentSystem(const TemplateArgument& arg) {
     if (arg.getKind() == TemplateArgument::Type) {
       QualType t = arg.getAsType();
       while (t->isPointerType() || t->isReferenceType() || t->isArrayType()) {
         if (auto* a = ast.getAsArrayType(t)) t = a->getElementType(); else t = t->getPointeeType();
+      }
+      if (const auto* s = dyn_cast<TemplateSpecializationType>(t.getTypePtr())) {
+        reference(s->getTemplateName().getAsTemplateDecl(),{},true);
+        for (const auto& a : s->template_arguments()) argumentSystem(a);
       }
       if (auto* r = t->getAsCXXRecordDecl()) {
         reference(r,{},true);
@@ -107,6 +144,16 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   std::vector<const Decl*> contexts;
   std::set<const IfStmt*> seen;
   std::set<const Expr*> callCallees;
+  std::map<DeclarationName,std::vector<const NamedDecl*>> names;
+  struct DependentReference {
+    DeclarationName name;
+    std::vector<const Decl*> contexts;
+    bool fromSystem;
+  };
+  std::vector<DependentReference> dependentReferences;
+  void dependent(DeclarationName name, clang::SourceLocation location) {
+    dependentReferences.push_back({name,contexts,systemContext(location)});
+  }
   bool systemContext(clang::SourceLocation l) const {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
     for (auto* d : contexts) if (d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) return true;
@@ -156,6 +203,14 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   }
 public:
   explicit ConstexprArms(Analysis& x) : a(x) {}
+  void resolveDependentReferences() {
+    // Rule 5's name-wide fallback also applies to dormant dependent references.
+    // Resolve after the whole TU, so later declarations and ADL candidates count.
+    for (const auto& r : dependentReferences) {
+      const auto found = names.find(r.name);
+      if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,r.fromSystem);
+    }
+  }
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
   bool TraverseDecl(Decl* d) {
@@ -163,6 +218,18 @@ public:
     contexts.push_back(d);
     const bool ok = RecursiveASTVisitor::TraverseDecl(d);
     contexts.pop_back(); return ok;
+  }
+  bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& l) {
+    const auto& arg = l.getArgument();
+    if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
+      a.reference(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl(),contexts,systemContext(l.getLocation()));
+    if (arg.getKind() == TemplateArgument::Declaration)
+      a.reference(arg.getAsDecl(),contexts,systemContext(l.getLocation()));
+    return RecursiveASTVisitor::TraverseTemplateArgumentLoc(l);
+  }
+  bool VisitNamedDecl(NamedDecl* d) {
+    if (a.user(d->getLocation()) && !d->getDeclName().isEmpty()) names[d->getDeclName()].push_back(d);
+    return true;
   }
   bool VisitIfStmt(IfStmt* s) {
     if (!s->isConstexpr() || !a.user(s->getIfLoc()) || !seen.insert(s).second) return true;
@@ -190,6 +257,25 @@ public:
   bool VisitMemberExpr(MemberExpr* e) {
     a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc())); return true;
   }
+  bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
+    for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
+    return true;
+  }
+  bool VisitUnresolvedMemberExpr(UnresolvedMemberExpr* e) {
+    for (const auto* d : e->decls()) a.reference(d,contexts,systemContext(e->getExprLoc()));
+    return true;
+  }
+  bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) {
+    dependent(e->getDeclName(),e->getExprLoc()); return true;
+  }
+  bool VisitCXXDependentScopeMemberExpr(CXXDependentScopeMemberExpr* e) {
+    dependent(e->getMember(),e->getExprLoc()); return true;
+  }
+  bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+    if (const auto* t = e->getTypeAsWritten()->getAs<TemplateSpecializationType>())
+      a.reference(t->getTemplateName().getAsTemplateDecl(),contexts,systemContext(e->getExprLoc()));
+    return true;
+  }
   bool VisitCallExpr(CallExpr* e) {
     callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
     auto* f = e->getDirectCallee();
@@ -204,6 +290,10 @@ public:
   bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) {
     const auto* t = l.getTypePtr();
     auto* td = t->getTemplateName().getAsTemplateDecl();
+    a.reference(td,contexts,systemContext(l.getBeginLoc()));
+    if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
+      if (const auto* identifier = dependentName->getName().getIdentifier())
+        dependent(const_cast<IdentifierInfo*>(identifier),l.getBeginLoc());
     if (!td) return true;
     if (!a.user(td->getLocation())) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
     if (const auto* r = t->getAsCXXRecordDecl()) {
@@ -212,6 +302,18 @@ public:
       for (unsigned i = 0; i < l.getNumArgs(); ++i) s.arguments.push_back(l.getArgLoc(i));
       a.sites[r->getCanonicalDecl()].push_back(std::move(s));
     }
+    return true;
+  }
+  bool VisitTemplateSpecializationType(TemplateSpecializationType* t) {
+    // Some implicit/default argument types have no TypeLoc. Their enclosing
+    // declarations still own the same dependency edges as written types.
+    const auto location = contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation();
+    const auto* td = t->getTemplateName().getAsTemplateDecl();
+    a.reference(td,contexts,systemContext(location));
+    if (td && !a.user(td->getLocation())) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
+      if (const auto* identifier = dependentName->getName().getIdentifier())
+        dependent(const_cast<IdentifierInfo*>(identifier),location);
     return true;
   }
   bool VisitTypeLoc(TypeLoc l) {
@@ -1079,12 +1181,12 @@ bool targetEqual(Analysis& a) {
   return true;
 }
 void decide(Analysis& a) {
-  bool changed;
-  do {
-    changed = false;
-    for (const auto& [from,to] : a.edges) if (a.system.contains(from))
-      for (const auto* target : to) changed |= a.system.insert(target).second;
-  } while (changed);
+  for (std::size_t next = 0; next < a.systemOrder.size(); ++next) {
+    const auto* from = a.systemOrder[next];
+    const auto found = a.edges.find(from);
+    if (found != a.edges.end()) for (const auto* target : found->second)
+      if (a.system.emplace(target,from).second) a.systemOrder.push_back(target);
+  }
   for (const auto& [at,instances] : a.groups) {
     // Prefer the complete source pattern: Clang may replace discarded instance
     // bodies by empty compound statements with the same source endpoints.
@@ -1124,7 +1226,7 @@ void decide(Analysis& a) {
       else if (yes && no) reason = "both values";
       if (reason.empty()) {
         for (const auto& i : instances) for (const auto* d : i.contexts) {
-          if (a.system.contains(pattern(d))) reason = "system instantiation";
+          if (a.system.contains(pattern(d)) && reason.empty()) reason = a.systemReason(pattern(d));
           if (const auto* f = dyn_cast<FunctionDecl>(d)) {
             if (isa_and_nonnull<CoroutineBodyStmt>(f->getBody())) reason = "coroutine";
             if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && m->getParent()->isLambda() &&
@@ -1180,9 +1282,11 @@ void decide(Analysis& a) {
 void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
   model.constexprArms.clear();
   if (!model.assumeDiscardedArms) return;
-  Analysis analysis{model,compiler,compiler.getASTContext(),compiler.getSourceManager(),macros,{},{},{},{}};
+  Analysis analysis{model,compiler,compiler.getASTContext(),compiler.getSourceManager(),macros,{},{},{},{},{}};
   model.discardedArmsTargetEqual = targetEqual(analysis);
-  ConstexprArms(analysis).TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  ConstexprArms visitor(analysis);
+  visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  visitor.resolveDependentReferences();
   decide(analysis);
 }
 } // namespace distill
