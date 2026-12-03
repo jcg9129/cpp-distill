@@ -84,6 +84,15 @@ std::optional<std::filesystem::path> testGcc() {
   if (!r.ok() || r.value().exitCode || r.value().stdoutText.find("clang") != std::string::npos) return {};
   return compiler.value();
 }
+std::optional<std::filesystem::path> testClang() {
+  auto root = std::filesystem::current_path();
+  auto compiler = resolveExecutable(pathFromUtf8(std::getenv("DISTILL_TEST_CLANGXX") ? std::getenv("DISTILL_TEST_CLANGXX") : "clang++"), root);
+  if (!compiler.ok()) return {};
+  ProcessSpec spec; spec.cwd = root; spec.argv = {pathToUtf8(compiler.value()), "--version"};
+  auto r = runProcess(spec);
+  if (!r.ok() || r.value().exitCode || r.value().stdoutText.find("clang") == std::string::npos) return {};
+  return compiler.value();
+}
 namespace {
 #ifdef DISTILL_HAS_CLANG
 class Differential final : public ConditionEvaluator {

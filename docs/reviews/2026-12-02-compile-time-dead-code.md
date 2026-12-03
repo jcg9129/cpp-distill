@@ -885,3 +885,42 @@ largest single gain), stays tainted even with the pure-function tier:
 library dispatch condition written as plain arithmetic
 (`(Z::mod() - 1) % (std::size_t{1} << 19) != 0`) qualifies under target-equal
 facts.
+
+### B.1 System-use findings (2026-12-03)
+
+After the R/S1–S4 system-use rule (design.md §4.7 "*System use.*") and an
+upper-bound measurement of exempting standard traits named in user code
+(A17, dropped; see the `-codex.md` review), atl's top-tree and
+series-composition examples still remove nothing. What keeps them, and how a
+library can be written so that dispatch survives the analysis:
+
+- **Arms in member templates of library-visible classes are always kept.** A
+  class joins R when standard library code references it in any way: as a
+  `std::vector`/`std::array` element (vector destruction evaluates
+  `is_trivially_destructible<T>`), as a callable passed to an algorithm, or as
+  an argument of an expression-testing standard concept or trait, including
+  one the library's *own* requires-clause names
+  (`requires std::constructible_from<top_tree_impl, Args...>`). Every member
+  template of a class in R (constructor templates, `has_tags`,
+  `mod_int::unchecked`) is then a seed, and its arms are kept. Put dispatch in
+  one of these places instead:
+  - a free function template or a class template that the standard library
+    never sees (an implementation-detail engine owned by value, not stored in
+    containers, not passed to algorithms);
+  - a non-template member of such a class whose specializations the program
+    instantiates (already-instantiated non-template members are not seeds);
+  - for value types such as `mod_int`, which necessarily live in vectors:
+    namespace-scope helpers that take the modulus as a template argument,
+    not member templates of the value type.
+- **Use user concepts, not expression-testing standard concepts, on the
+  constructors of engine classes.** `std::constructible_from`,
+  `std::invocable`, `is_nothrow_*` and the ranges concepts put their arguments
+  in R. Category concepts (`same_as`, `derived_from`, `integral`,
+  `floating_point`) do not.
+- **Even with R cleared, top-tree's conditions are not portable.** In the
+  best case the arms were kept for builtin integer type identity (14; this
+  needs target-equal facts, i.e. an x86_64 build against the judge profile),
+  unavailable type provenance (18), dependent member access into argument
+  types (3), requires-expressions (2) and library traits (4). Dispatch on
+  `bool`/enum non-type template parameters or user tag types passed
+  explicitly, not on `Value`'s identity or `T::member`.

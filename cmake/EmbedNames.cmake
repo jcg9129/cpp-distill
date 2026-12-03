@@ -74,13 +74,15 @@ string(APPEND names_source "default: return 0;\n}\n}\n}\n")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/embedded_names.cpp" "${names_source}")
 
 # A6 and extension eligibility are immutable build-time policy data.
-foreach(kind adl extension-coverage)
+foreach(kind adl extension-coverage portable-traits)
   set(input "${CMAKE_CURRENT_SOURCE_DIR}/data/names/${kind}.txt")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
   file(READ "${input}" content)
   file(SHA256 "${input}" digest)
   if(kind STREQUAL "adl")
     set(symbol adl)
+  elseif(kind STREQUAL "portable-traits")
+    set(symbol portableTraits)
   else()
     set(symbol extensionCoverage)
   endif()
@@ -91,3 +93,6 @@ foreach(kind adl extension-coverage)
       "namespace distill::embedded { extern const std::string_view adlDigest = \"sha256:${digest}\"; }\n")
   endif()
 endforeach()
+
+file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/embedded_names.cpp"
+  "namespace distill::embedded { extern const std::string_view portableTraitsDigest = \"sha256:${digest}\"; }\n")

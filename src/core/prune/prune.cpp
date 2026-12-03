@@ -175,6 +175,27 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   if (m.text.size() > 128 * 1024 * 1024) return invalid("pruning model limit","model.text");
   if (n > 1000000) return invalid("pruning model limit","model.families");
   auto valid = [&](EditRange r) { return r.begin < r.end && r.end <= m.text.size(); };
+  if (m.discardedArmsGate != "applied" && m.discardedArmsGate != "not listed" && m.discardedArmsGate != "unverified")
+    return invalid("invalid discarded-arm gate","model.discardedArmsGate");
+  if (!m.assumeDiscardedArms && !m.constexprArms.empty()) return invalid("discarded-arm opt-out has decisions","model.constexprArms");
+  std::set<std::size_t> armLocations;
+  std::vector<EditRange> decidedArms;
+  for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {
+    const auto& a = m.constexprArms[i];
+    const auto field = "model.constexprArms[" + std::to_string(i) + "]";
+    if (!armLocations.insert(a.ifOffset).second) return invalid("duplicate arm location",field+".ifOffset");
+    if (a.wouldRemove) {
+      if (m.discardedArmsGate != "applied") return invalid("discarded arm without compiler gate",field+".wouldRemove");
+      decidedArms.push_back(a.arm);
+    }
+    if (!valid(a.arm) || !valid(a.condition) || a.ifOffset >= m.text.size()) return invalid("invalid arm range",field+".arm");
+    if (a.reason.empty() || a.instanceCount != static_cast<std::size_t>(std::count_if(a.instances.begin(),a.instances.end(),[](int v) { return v >= 0; })) ||
+        std::any_of(a.instances.begin(),a.instances.end(),[](int v) { return v < -1 || v > 1; }) ||
+        (a.wouldRemove && (!a.instanceCount || std::any_of(a.instances.begin(),a.instances.end(),[&](int v) { return v == (a.thenArm ? 1 : 0); }))))
+      return invalid("invalid arm decision",field+".instances");
+  }
+  std::sort(decidedArms.begin(),decidedArms.end(),[](auto x,auto y) { return x.begin < y.begin; });
+  for (std::size_t i = 1; i < decidedArms.size(); ++i) if (intersects(decidedArms[i-1],decidedArms[i])) return invalid("overlapping discarded arms","model.constexprArms");
   std::vector<EditRange> ranges;
   for (std::size_t i = 0; i < n; ++i) {
     const auto& f = m.families[i];
@@ -545,6 +566,7 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
   // plus destruction of never-reached block storage, even in empty-shell rendering.
   if (out.disabledReasons.empty()) {
     out.assumptions.insert("A7");
+    if (m.assumeDiscardedArms) out.assumptions.insert("A16");
     if (m.assumeUnspelledFunctions) out.assumptions.insert("D3f");
     if (m.assumeInstantiationEffects) out.assumptions.insert("A11");
     if (m.assumeUnobservedGuardMacros) out.assumptions.insert("A14");

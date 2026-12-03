@@ -11,6 +11,8 @@ inline constexpr std::string_view pruningResourceDirectory = "/__cpp_distill_res
 Result<PruningModel> preparePruning(const Configuration&, const InlineResult&, const ResolveResult&,
                                   const Profile* judge = nullptr,
                                   const std::vector<std::string>& keep = {});
+// Compare the audited target facts; type macros use specifier multisets.
+bool discardedArmsTargetEqual(const PruningModel&, std::string_view predefines);
 struct PruneWorkerOptions {
   std::filesystem::path executable, temporaryRoot;
   std::chrono::milliseconds timeout{30000};

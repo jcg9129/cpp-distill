@@ -1,0 +1,1940 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "clang/constexpr_arms.h"
+#include "core/prune/extract.h"
+#include "core/names/adl.h"
+#include "core/names/portable_traits.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/ExprConcepts.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/DeclFriend.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/TypeLoc.h"
+#include "clang/Frontend/CompilerInstance.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Lex/Preprocessor.h"
+#include "llvm/Support/raw_ostream.h"
+#include <algorithm>
+#include <compare>
+#include <cstdlib>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <sstream>
+#include <tuple>
+
+namespace distill {
+namespace {
+using namespace clang;
+const Decl* pattern(const Decl* d) {
+  // Parameter defaults can be visited under a TemplateDecl, outside its body.
+  // Keep their nodes tied to the written owning declaration.
+  if (const auto* t = dyn_cast_or_null<FunctionTemplateDecl>(d)) {
+    while (const auto* written = t->getInstantiatedFromMemberTemplate()) t = written;
+    d = t->getTemplatedDecl();
+  } else if (const auto* t = dyn_cast_or_null<TemplateDecl>(d)) d = t->getTemplatedDecl();
+  if (const auto* parameter = dyn_cast_or_null<ParmVarDecl>(d)) {
+    if (const auto* owner = dyn_cast<FunctionDecl>(parameter->getDeclContext())) {
+      const auto* written = cast<FunctionDecl>(pattern(owner));
+      if (parameter->getFunctionScopeIndex() < written->getNumParams())
+        d = written->getParamDecl(parameter->getFunctionScopeIndex());
+    }
+  } else if (const auto* field = dyn_cast_or_null<FieldDecl>(d)) {
+    const auto* owner = field->getParent();
+    const auto* written = cast<CXXRecordDecl>(pattern(owner))->getDefinition();
+    if (written && written->getCanonicalDecl() != owner->getCanonicalDecl()) {
+      // Instantiated fields have no getTemplateInstantiationPattern API.
+      // Their order, including unnamed variant fields, is fixed by the pattern.
+      unsigned index = 0;
+      for (const auto* f : owner->fields()) { if (f == field) break; ++index; }
+      for (const auto* f : written->fields()) if (index-- == 0) { d = f; break; }
+    }
+  }
+  if (const auto* f = dyn_cast_or_null<FunctionDecl>(d)) {
+    if (auto* p = f->getTemplateInstantiationPattern()) d = p;
+    if (const auto* t = cast<FunctionDecl>(d)->getDescribedFunctionTemplate()) {
+      while (const auto* written = t->getInstantiatedFromMemberTemplate()) t = written;
+      d = t->getTemplatedDecl();
+    }
+  } else if (const auto* r = dyn_cast_or_null<CXXRecordDecl>(d)) {
+    if (auto* p = r->getTemplateInstantiationPattern()) d = p;
+  } else if (const auto* v = dyn_cast_or_null<VarDecl>(d)) {
+    if (auto* p = v->getTemplateInstantiationPattern()) d = p;
+  }
+  return d ? d->getCanonicalDecl() : nullptr;
+}
+struct Instance {
+  IfStmt* stmt;
+  std::vector<const Decl*> contexts;
+  int value = -1;
+};
+struct Site {
+  std::vector<TemplateArgumentLoc> arguments;
+  std::map<unsigned,std::vector<const Expr*>> deduced;
+  std::vector<const Decl*> contexts;
+  bool deductionUnavailable = false;
+};
+// Function specifications are independent of the body: a later call can use
+// a previously unused default or exception/constraint specification.
+struct Node {
+  const Decl* decl = nullptr;
+  bool specification = false;
+  auto operator<=>(const Node&) const = default;
+};
+struct Analysis;
+bool opaqueTrait(const Analysis&, const Decl*);
+struct Analysis {
+  PruningModel& model;
+  ASTContext& ast;
+  SourceManager& sm;
+  const std::vector<EditRange>& macros;
+  std::map<std::size_t,std::vector<Instance>> groups;
+  std::map<const Decl*,std::vector<Site>> sites;
+  std::map<Node,std::vector<Node>> edges;
+  std::set<const FunctionDecl*> activeBodies;
+  unsigned statementDepth = 0;
+  std::map<const FunctionDecl*,unsigned> functionStatementDepth;
+  std::multiset<const CXXRecordDecl*> fixedQualifiers;
+  // Null parents are direct system-use seeds. Discovery order is also BFS
+  // order, so ties never depend on declaration pointer ordering.
+  std::map<Node,Node> system;
+  std::vector<Node> systemOrder;
+  std::set<const CXXRecordDecl*> records;
+  std::vector<const CXXRecordDecl*> recordOrder;
+  std::set<const Type*> recordTypes;
+  std::set<const CXXRecordDecl*> associatedRecords;
+  std::vector<const CXXRecordDecl*> associatedOrder;
+  std::vector<const FunctionDecl*> functions;
+  std::set<const DeclContext*> associatedNamespaces;
+  const std::set<std::string,std::less<>> adlNames;
+  std::set<std::string,std::less<>> opaqueTraitNames;
+  mutable std::map<const Decl*,bool> opaqueTraits;
+  // Diagnostic state is deliberately separate from every discovery set/cache.
+  struct TraceOrigin {
+    const Decl* declaration = nullptr;
+    clang::SourceLocation location;
+    std::string kind = "element type";
+    const CXXRecordDecl* from = nullptr;
+    const char* seedRelation = "member";
+    const Decl* target = nullptr;
+  } traceOrigin;
+  bool tracing = false;
+  bool opaqueSystemUse = false;
+  std::map<const CXXRecordDecl*,std::size_t> traceRecords;
+  std::map<const CXXRecordDecl*,TraceOrigin> traceReasons;
+  std::map<const CXXRecordDecl*,const CXXRecordDecl*> traceAssociated;
+  std::map<const DeclContext*,const CXXRecordDecl*> traceNamespaces;
+  struct TraceScope {
+    Analysis& a;
+    TraceOrigin saved;
+    TraceScope(Analysis& analysis, TraceOrigin origin) : a(analysis), saved(a.traceOrigin) {
+      if (a.tracing) a.traceOrigin = std::move(origin);
+    }
+    ~TraceScope() { if (a.tracing) a.traceOrigin = std::move(saved); }
+  };
+  std::string traceLocation(clang::SourceLocation l) const {
+    if (l.isInvalid()) return "<implicit>:0";
+    l = sm.getExpansionLoc(l);
+    const auto line = sm.getSpellingLineNumber(l);
+    if (user(l) && !sm.isInSystemHeader(l) && line && line <= model.lineMap.size() && model.lineMap[line-1]) {
+      const auto& original = *model.lineMap[line-1];
+      return original.file + ":" + std::to_string(original.line);
+    }
+    const auto presumed = sm.getPresumedLoc(l);
+    return presumed.isValid() ? std::string(presumed.getFilename()) + ":" + std::to_string(presumed.getLine()) : "<implicit>:0";
+  }
+  std::string traceName(const Decl* d) const {
+    if (const auto* named = dyn_cast_or_null<NamedDecl>(d)) {
+      PrintingPolicy policy(ast.getLangOpts());
+      std::string name;
+      llvm::raw_string_ostream out(name);
+      named->getNameForDiagnostic(out,policy,true);
+      return name;
+    }
+    return d ? d->getDeclKindName() : "<no declaration>";
+  }
+  std::string traceNode(Node n) const {
+    return traceName(n.decl) + " " + traceLocation(n.decl->getLocation()) + (n.specification ? " [specification]" : " [body/initializer]");
+  }
+  void traceSeed(Node key, const Decl* concrete) {
+    if (!tracing) return;
+    std::ostringstream out;
+    out << "seed " << std::quoted(traceNode(key));
+    auto* from = traceOrigin.from;
+    // Direct system references can seed a member before closeRecords visits R.
+    if (!from) for (auto* d = concrete; d; d = dyn_cast_or_null<Decl>(d->getDeclContext()))
+      if (const auto* r = dyn_cast<CXXRecordDecl>(d); r && traceRecords.contains(r->getCanonicalDecl())) {
+        from = r->getCanonicalDecl(); break;
+      }
+    if (from) out << " R=" << traceRecords.at(from) << " class=" << std::quoted(traceName(from))
+                  << " via=" << std::quoted(traceOrigin.from ? traceOrigin.seedRelation : "direct system reference");
+    if (!traceOrigin.from) out << " direct=" << std::quoted(traceName(traceOrigin.declaration)) << " at=" << std::quoted(traceLocation(traceOrigin.location));
+    model.discardedArmsTrace.push_back(out.str());
+  }
+  static const DeclContext* enclosingNamespace(const DeclContext* context) {
+    while (context && (!context->isFileContext() || context->isInlineNamespace())) context = context->getParent();
+    return context ? context->getPrimaryContext() : nullptr;
+  }
+  void associate(const DeclContext* context) {
+    if (const auto* ns = enclosingNamespace(context)) {
+      associatedNamespaces.insert(ns);
+      if (tracing && traceOrigin.from) traceNamespaces.emplace(ns,traceOrigin.from);
+    }
+  }
+  Analysis(PruningModel& m, CompilerInstance& c, const std::vector<EditRange>& invocations)
+    : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations),
+      adlNames(embeddedAdlRegistry().names(m.dialect)) {
+    const auto dialect = m.dialect.starts_with("gnu++") ? "c++" + m.dialect.substr(5) : m.dialect;
+    for (const auto& row : embeddedPortableTraits().entries)
+      if (row.dialect == dialect && row.verification == "verified" &&
+          (row.classifier == "category" || row.classifier == "identity" || row.classifier == "base" ||
+           row.classifier == "transform" || row.classifier == "opaque")) opaqueTraitNames.insert(row.name);
+    const auto* value = std::getenv("DISTILL_D3G_TRACE");
+    tracing = value && std::string_view(value) == "1";
+  }
+  void seed(const Decl* d, bool specification = false) {
+    if (d && user(d->getLocation())) {
+      Node key{pattern(d),specification};
+      if (system.emplace(key,Node{}).second) { systemOrder.push_back(key); traceSeed(key,d); }
+    }
+  }
+  void record(const CXXRecordDecl* d) {
+    if (opaqueSystemUse) return;
+    if (d && user(d->getLocation())) {
+      // A dependent closure in a function pattern is not a concrete object
+      // exposed to the library. Its instantiated closure is visited separately.
+      if (d->isLambda() && d->isDependentContext()) return;
+      d = d->getCanonicalDecl();
+      if (records.insert(d).second) {
+        recordOrder.push_back(d);
+        if (tracing) {
+          const auto id = recordOrder.size()-1;
+          traceRecords.emplace(d,id);
+          auto root = traceOrigin;
+          if (root.from) root = traceReasons.at(root.from);
+          traceReasons.emplace(d,root);
+          std::ostringstream out;
+          out << "R " << id << " class=" << std::quoted(traceName(d)) << " at=" << std::quoted(traceLocation(d->getLocation()))
+              << " kind=" << std::quoted(traceOrigin.kind);
+          if (traceOrigin.from) out << " from=" << traceRecords.at(traceOrigin.from) << " from-class=" << std::quoted(traceName(traceOrigin.from));
+          out << " declaration=" << std::quoted(traceName(traceOrigin.declaration)) << " reference=" << std::quoted(traceLocation(traceOrigin.location))
+              << " system=" << std::quoted(traceName(root.declaration)) << " system-reference=" << std::quoted(traceLocation(root.location));
+          if (traceOrigin.target) out << " target=" << std::quoted(traceName(traceOrigin.target)) << " target-at=" << std::quoted(traceLocation(traceOrigin.target->getLocation()));
+          model.discardedArmsTrace.push_back(out.str());
+        }
+      }
+    }
+  }
+  bool functionTemplate(const FunctionDecl* f) const {
+    return f->getPrimaryTemplate() || f->getDescribedFunctionTemplate() ||
+      cast<FunctionDecl>(pattern(f))->getDescribedFunctionTemplate();
+  }
+  bool adlSeed(const FunctionDecl* f) const {
+    // A6 bounds library ADL hooks, independently of member-template seeds.
+    return f->isOverloadedOperator() || adlNames.contains(f->getNameAsString());
+  }
+  void systemReference(const Decl* d) {
+    if (!d || opaqueSystemUse) return;
+    auto source = traceOrigin; source.target = d;
+    TraceScope origin(*this,std::move(source));
+    // Expression types can expose a class even when no written TypeLoc does
+    // (for example the return type of a non-template callback).
+    if (const auto* value = dyn_cast<ValueDecl>(d)) typeRecords(value->getType());
+    // R is a set of concrete classes, separate from the template-level seeds.
+    for (auto* owner = d; owner; owner = dyn_cast_or_null<Decl>(owner->getDeclContext()))
+      if (const auto* r = dyn_cast<CXXRecordDecl>(owner)) { record(r); break; }
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      seed(f,true);
+      if (functionTemplate(f)) seed(f); // S1; an instantiated non-template is fixed.
+    } else if (isa<ClassTemplateDecl,VarTemplateDecl,VarTemplateSpecializationDecl>(d)) seed(d); // S3
+  }
+  bool user(clang::SourceLocation l) const { return l.isValid() && sm.isWrittenInMainFile(sm.getExpansionLoc(l)); }
+  std::size_t offset(clang::SourceLocation l) const { return sm.getFileOffset(sm.getExpansionLoc(l)); }
+  std::optional<EditRange> range(SourceRange r) const {
+    if (!user(r.getBegin()) || !user(r.getEnd())) return {};
+    auto end = Lexer::getLocForEndOfToken(sm.getExpansionLoc(r.getEnd()),0,sm,ast.getLangOpts());
+    if (!end.isValid()) return {};
+    const EditRange result{offset(r.getBegin()),offset(end)};
+    if (result.begin >= result.end || result.end > model.text.size()) return {};
+    return result;
+  }
+  bool macro(clang::SourceLocation l) const {
+    // Clang represents the split closing tokens in A<B<C>> as expansion
+    // locations too. Only a real macro expansion taints written provenance.
+    for (unsigned i = 0; l.isMacroID() && i < 64; ++i) {
+      const auto r = sm.getImmediateExpansionRange(l);
+      if (r.isTokenRange()) return true;
+      l = r.getBegin();
+    }
+    return l.isMacroID();
+  }
+  bool macro(SourceRange r) const { return macro(r.getBegin()) || macro(r.getEnd()); }
+  bool crosses(EditRange r) const {
+    for (const auto& ranges : {macros,model.sourceDirectives})
+      for (auto x : ranges) if (r.begin < x.end && x.begin < r.end) return true;
+    return false;
+  }
+  void edge(Node from, Node to) {
+    if (from == to) return;
+    auto& targets = edges[from];
+    if (std::find(targets.begin(),targets.end(),to) == targets.end()) targets.push_back(to);
+  }
+  bool completedBody(const FunctionDecl* f) const {
+    if (functionTemplate(f) || f->isDependentContext()) return false;
+    // getBody/hasBody alone can expose a pattern. isDefined's default excludes
+    // pending friend definitions; require a body on the actual definition too.
+    const auto* definition = f->getDefinition();
+    return definition && !definition->isDependentContext() &&
+      !definition->instantiationIsPending() && !definition->willHaveBody() &&
+      !definition->isLateTemplateParsed() && definition->doesThisDeclarationHaveABody();
+  }
+  void reference(const Decl* target, const std::vector<const Decl*>& contexts, bool fromSystem, bool typeReference = false, bool exact = false) {
+    if (!target) return;
+    if (const auto* shadow = dyn_cast<UsingShadowDecl>(target)) target = shadow->getTargetDecl();
+    if (fromSystem) systemReference(target);
+    if (const auto* t = dyn_cast<TemplateDecl>(target)) target = t->getTemplatedDecl();
+    if (!target || !user(target->getLocation()) || !isa<NamedDecl>(target) || isa<NamespaceDecl>(target)) return;
+    // A non-template member's self type has already been formed. In
+    // particular an implicit copy/move signature must not turn its S2 seed
+    // into a seed for every body of the enclosing class template. A different
+    // specialization still has a different concrete record and keeps its edge.
+    if (typeReference) if (const auto* r = dyn_cast<CXXRecordDecl>(target)) {
+      // A qualifier naming the completed callee's concrete class must not
+      // bypass the body cutoff by reaching that class's whole pattern.
+      if (fixedQualifiers.contains(r->getCanonicalDecl())) return;
+      for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+        if (const auto* f = dyn_cast<FunctionDecl>(*it)) {
+          if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && !functionTemplate(m) &&
+              r->getCanonicalDecl() == m->getParent()->getCanonicalDecl()) return;
+          break;
+        }
+    }
+    const auto* key = pattern(target);
+    const auto* function = dyn_cast<FunctionDecl>(target);
+    const bool cutoff = exact && function && completedBody(function);
+    // Do not promote a reached member to its class. A class reference from a
+    // seed still reaches the whole class, including all its dormant edges.
+    for (auto* source : contexts) if (user(source->getLocation()) && isa<NamedDecl>(source) && !isa<NamespaceDecl>(source)) {
+      const auto* f = dyn_cast<FunctionDecl>(source);
+      const bool specification = f && !activeBodies.contains(f);
+      // Signature types close R, but do not expose all bodies of those types
+      // through an otherwise completed function. Types inside default/spec
+      // expressions still contribute their ordinary reference edges.
+      if (typeReference && specification && statementDepth == functionStatementDepth[f]) continue;
+      Node from{pattern(source),specification};
+      if (function) edge(from,{key,true});
+      if (!cutoff) edge(from,{key});
+    }
+  }
+
+  std::string systemReason(const Decl* d) const {
+    Node node{d};
+    while (system.at(node).decl) node = system.at(node);
+    d = node.decl;
+    const auto* named = cast<NamedDecl>(d);
+    const auto line = sm.getSpellingLineNumber(sm.getExpansionLoc(d->getLocation()));
+    std::string location;
+    if (line && line <= model.lineMap.size() && model.lineMap[line-1]) {
+      const auto& original = *model.lineMap[line-1];
+      location = original.file + ":" + std::to_string(original.line);
+    } else location = sm.getFilename(d->getLocation()).str() + ":" + std::to_string(line);
+    return "system instantiation via " + named->getQualifiedNameAsString() + " " + location;
+  }
+  void typeRecords(QualType t) {
+    if (t.isNull() || !recordTypes.insert(t.getTypePtr()).second) return;
+    if (const auto* a = ast.getAsArrayType(t)) typeRecords(a->getElementType());
+    if (t->isPointerType() || t->isReferenceType()) typeRecords(t->getPointeeType());
+    if (const auto* m = t->getAs<MemberPointerType>()) {
+      record(m->getMostRecentCXXRecordDecl()); typeRecords(m->getPointeeType());
+    }
+    if (const auto* f = t->getAs<FunctionProtoType>()) {
+      typeRecords(f->getReturnType()); for (auto p : f->param_types()) typeRecords(p);
+    }
+    if (const auto* spec = t->getAs<TemplateSpecializationType>()) {
+      if (const auto* td = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
+        if (!t->getAsCXXRecordDecl()) record(td->getTemplatedDecl());
+      }
+      const auto* td = spec->getTemplateName().getAsTemplateDecl();
+      if (td && !user(td->getLocation()) && !opaqueTrait(*this,td))
+        for (const auto& arg : spec->template_arguments()) argumentSystem(arg);
+    }
+    if (const auto* r = t->getAsCXXRecordDecl()) {
+      record(r);
+      // Canonical library wrapper types have no TemplateSpecializationType
+      // sugar. Their element/argument classes still belong to R.
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+          spec && !user(spec->getSpecializedTemplate()->getLocation()) && !opaqueTrait(*this,spec))
+        for (const auto& arg : spec->getTemplateArgs().asArray()) argumentSystem(arg);
+    }
+    if (const auto* e = t->getAs<EnumType>()) {
+      associate(e->getDecl()->getDeclContext());
+      if (const auto* owner = dyn_cast<CXXRecordDecl>(e->getDecl()->getDeclContext())) associatedRecord(owner);
+    }
+    auto canonical = ast.getCanonicalType(t);
+    if (canonical != t) typeRecords(canonical);
+  }
+  void argumentSystem(const TemplateArgument& arg) {
+    if (opaqueSystemUse) return;
+    if (arg.getKind() == TemplateArgument::Type) typeRecords(arg.getAsType());
+    else if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion) {
+      const auto* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl();
+      seed(td); systemReference(td); // S3, including an associated enclosing class.
+      if (td) associate(td->getDeclContext());
+    }
+    else if (arg.getKind() == TemplateArgument::Declaration) systemReference(arg.getAsDecl());
+    else if (arg.getKind() == TemplateArgument::Pack) for (const auto& a : arg.pack_elements()) argumentSystem(a);
+  }
+  void memberSeed(const FunctionDecl* f, bool unformed) {
+    if (!user(f->getLocation())) return;
+    seed(f,true);
+    if (functionTemplate(f) || unformed || (!completedBody(f) && !f->isDeleted())) seed(f); // S1/S2
+    // Clang does not retain a complete per-use certificate for defaults. Keep
+    // their dormant edges even when this function's body has been instantiated.
+    for (unsigned i = 0; i < f->getNumParams(); ++i) {
+      const auto* p = f->getParamDecl(i);
+      if (p->hasDefaultArg() || p->hasUninstantiatedDefaultArg()) {
+        seed(p);
+        const auto* written = cast<FunctionDecl>(pattern(f));
+        if (i < written->getNumParams()) seed(written->getParamDecl(i));
+      }
+    }
+  }
+  bool associatedArgument(const TemplateArgument& arg, unsigned depth) const {
+    if (arg.getKind() == TemplateArgument::Type) return associatedParameter(arg.getAsType(),depth);
+    if (arg.getKind() == TemplateArgument::Pack)
+      for (const auto& item : arg.pack_elements()) if (associatedArgument(item,depth+1)) return true;
+    if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
+      if (const auto* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl())
+        return associatedNamespaces.contains(enclosingNamespace(td->getDeclContext()));
+    return depth > 64;
+  }
+  bool associatedParameter(QualType t, unsigned depth = 0) const {
+    if (t.isNull()) return false;
+    if (depth > 64 || t->isDependentType() || t->isEnumeralType()) return true;
+    if (t->isPointerType() || t->isReferenceType()) return associatedParameter(t->getPointeeType(),depth+1);
+    if (const auto* array = ast.getAsArrayType(t)) return associatedParameter(array->getElementType(),depth+1);
+    if (const auto* member = t->getAs<MemberPointerType>()) {
+      if (const auto* r = member->getMostRecentCXXRecordDecl(); r && associatedRecords.contains(r->getCanonicalDecl())) return true;
+      if (associatedParameter(member->getPointeeType(),depth+1)) return true;
+    }
+    if (const auto* function = t->getAs<FunctionProtoType>()) {
+      if (associatedParameter(function->getReturnType(),depth+1)) return true;
+      for (auto p : function->param_types()) if (associatedParameter(p,depth+1)) return true;
+    }
+    if (const auto* r = t->getAsCXXRecordDecl()) {
+      if (associatedRecords.contains(r->getCanonicalDecl())) return true;
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+        for (const auto& arg : spec->getTemplateArgs().asArray())
+          if (associatedArgument(arg,depth+1)) return true;
+    }
+    return false;
+  }
+  void associatedRecord(const CXXRecordDecl* r) {
+    if (!r) return;
+    if (associatedRecords.insert(r->getCanonicalDecl()).second) associatedOrder.push_back(r->getCanonicalDecl());
+    if (tracing && traceOrigin.from) traceAssociated.emplace(r->getCanonicalDecl(),traceOrigin.from);
+  }
+  void associatedType(QualType t) {
+    if (t.isNull()) return;
+    if (t->isPointerType() || t->isReferenceType()) associatedType(t->getPointeeType());
+    else if (const auto* array = ast.getAsArrayType(t)) associatedType(array->getElementType());
+    else if (const auto* r = t->getAsCXXRecordDecl()) associatedRecord(r);
+    else if (const auto* e = t->getAs<EnumType>()) {
+      associate(e->getDecl()->getDeclContext());
+      if (const auto* r = dyn_cast<CXXRecordDecl>(e->getDecl()->getDeclContext())) associatedRecord(r);
+    } else if (const auto* f = t->getAs<FunctionProtoType>()) {
+      associatedType(f->getReturnType());
+      for (auto p : f->param_types()) associatedType(p);
+    } else if (const auto* m = t->getAs<MemberPointerType>()) {
+      associatedRecord(m->getMostRecentCXXRecordDecl()); associatedType(m->getPointeeType());
+    }
+  }
+  void associatedTypeArgument(const TemplateArgument& arg) {
+    if (arg.getKind() == TemplateArgument::Type) associatedType(arg.getAsType());
+    else if (arg.getKind() == TemplateArgument::Pack) {
+      for (const auto& item : arg.pack_elements()) associatedTypeArgument(item);
+    } else if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
+      if (const auto* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl()) {
+        associate(td->getDeclContext());
+        if (const auto* r = dyn_cast<CXXRecordDecl>(td->getDeclContext())) associatedRecord(r);
+      }
+  }
+  void closeRecords() {
+    for (std::size_t next = 0; next < recordOrder.size(); ++next) {
+      const auto* concrete = recordOrder[next];
+      TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",concrete});
+      associate(concrete->getDeclContext());
+      associatedRecord(concrete);
+      const auto* r = concrete->getDefinition();
+      bool unformed = !r;
+      if (!r) r = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
+      if (!r) continue;
+      unformed |= r->isDependentContext();
+      for (const auto& base : r->bases()) {
+        TraceScope origin(*this,{r,base.getBeginLoc(),"closure over a base, member or signature",concrete});
+        typeRecords(base.getType());
+      }
+      for (const auto* d : r->decls()) {
+        TraceScope origin(*this,{d,d->getLocation(),"closure over a base, member or signature",concrete});
+        if (const auto* f = dyn_cast<FunctionDecl>(d)) { typeRecords(f->getType()); memberSeed(f,unformed); }
+        else if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) { seed(t); typeRecords(t->getTemplatedDecl()->getType()); }
+        else if (const auto* field = dyn_cast<FieldDecl>(d)) {
+          typeRecords(field->getType()); if (field->hasInClassInitializer()) seed(field);
+        } else if (const auto* v = dyn_cast<VarDecl>(d)) {
+          typeRecords(v->getType()); if (v->isStaticDataMember()) seed(v);
+        } else if (const auto* alias = dyn_cast<TypedefNameDecl>(d)) typeRecords(alias->getUnderlyingType());
+        else if (const auto* indirect = dyn_cast<IndirectFieldDecl>(d)) typeRecords(indirect->getType());
+      }
+    }
+    // ADL-associated classes expose friends, never their other members to R.
+    for (std::size_t next = 0; next < associatedOrder.size(); ++next) {
+      const auto* concrete = associatedOrder[next];
+      const auto found = traceAssociated.find(concrete);
+      TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",
+        found == traceAssociated.end() ? nullptr : found->second});
+      associate(concrete->getDeclContext());
+      if (const auto* enclosing = dyn_cast<CXXRecordDecl>(concrete->getDeclContext())) associatedRecord(enclosing);
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete))
+        for (const auto& arg : spec->getTemplateArgs().asArray()) associatedTypeArgument(arg);
+      const auto* r = concrete->getDefinition();
+      bool unformed = !r;
+      if (!r) r = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
+      if (!r) continue;
+      unformed |= r->isDependentContext();
+      for (const auto& base : r->bases()) associatedType(base.getType());
+      for (const auto* fr : r->friends()) if (auto* d = fr->getFriendDecl()) {
+        auto friendOrigin = traceOrigin; friendOrigin.seedRelation = "ADL-associated friend";
+        TraceScope origin(*this,std::move(friendOrigin));
+        if (const auto* f = dyn_cast<FunctionDecl>(d); f && adlSeed(f)) memberSeed(f,unformed);
+        if (const auto* t = dyn_cast<FunctionTemplateDecl>(d); t && adlSeed(t->getTemplatedDecl())) seed(t);
+      }
+    }
+    // The ADL closure reads existing definitions and patterns only.
+    // Do not call Sema::FindAssociatedClassesAndNamespaces: its completeness
+    // checks can instantiate an unseen specialization while certifying it.
+    for (const auto* f : functions) {
+      if (!functionTemplate(f) || isa<CXXMethodDecl>(f) || !adlSeed(f) ||
+          !associatedNamespaces.contains(enclosingNamespace(f->getDeclContext()))) continue;
+      // Keep namespace templates that can accept an associated object. No
+      // overload viability or dependent-parameter deduction is assumed here.
+      bool candidate = false;
+      for (auto* p : f->parameters()) candidate |= associatedParameter(p->getType());
+      if (candidate) {
+        const auto found = traceNamespaces.find(enclosingNamespace(f->getDeclContext()));
+        TraceScope origin(*this,{f,f->getLocation(),"closure over a base, member or signature",
+          found == traceNamespaces.end() ? nullptr : found->second,"ADL-associated namespace template"});
+        seed(f);
+      }
+    }
+  }
+};
+// The outermost name below std (allowing ABI inline namespaces) identifies a
+// standard trait. A nested name or a same-named user template is not a trait.
+const NamedDecl* standardOwner(const Decl* d) {
+  const NamedDecl* outer = dyn_cast_or_null<NamedDecl>(d);
+  for (auto* c = d ? d->getDeclContext() : nullptr; c; c = c->getParent()) {
+    if (const auto* ns = dyn_cast<NamespaceDecl>(c)) {
+      if (ns->getName() == "std" && ns->getParent()->getRedeclContext()->isTranslationUnit()) return outer;
+      if (!ns->isInline()) return nullptr;
+    } else if (const auto* named = dyn_cast<NamedDecl>(c)) outer = named;
+    else return nullptr;
+  }
+  return nullptr;
+}
+bool opaqueTrait(const Analysis& a, const Decl* d) {
+  if (!d) return false;
+  if (const auto found = a.opaqueTraits.find(d); found != a.opaqueTraits.end()) return found->second;
+  const auto* name = standardOwner(d);
+  const bool opaque = name && !a.user(name->getLocation()) && a.opaqueTraitNames.contains(name->getNameAsString());
+  a.opaqueTraits.emplace(d,opaque);
+  return opaque;
+}
+// Instantiations live under their namespace, not under the expression that
+// requested them. Build their use graph before collecting R, so a helper used
+// only by opaque traits is excluded too. Keep concrete specializations separate
+// and consider every use: a shared helper can also evaluate a non-opaque trait.
+class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
+  Analysis& a;
+  // Alias templates have no specialization declarations. Keep their substituted
+  // Types as distinct nodes rather than merging every use of the alias primary.
+  using Key = std::pair<const Decl*,const Type*>;
+  Key current{};
+  std::map<Key,std::set<Key>> edges;
+  std::set<Key> opaque, exposed;
+  std::set<const Type*> aliases;
+  struct Written { unsigned end; Key owner; };
+  std::map<FileID,std::map<unsigned,Written>> written;
+  std::vector<std::pair<clang::SourceLocation,Key>> instantiations;
+  const Decl* owner(const Decl* d) const {
+    const Decl* result = nullptr;
+    for (; d; d = dyn_cast_or_null<Decl>(d->getDeclContext())) {
+      if (isa<NamespaceDecl,TranslationUnitDecl>(d)) break;
+      if (isa<NamedDecl>(d)) result = d;
+    }
+    if (!result || a.user(result->getLocation())) return nullptr;
+    if (const auto* f = dyn_cast<FunctionDecl>(result); f && f->getDescribedFunctionTemplate()) result = f->getDescribedFunctionTemplate();
+    if (const auto* r = dyn_cast<CXXRecordDecl>(result); r && r->getDescribedClassTemplate()) result = r->getDescribedClassTemplate();
+    if (const auto* v = dyn_cast<VarDecl>(result); v && v->getDescribedVarTemplate()) result = v->getDescribedVarTemplate();
+    if (const auto* t = dyn_cast<TypeAliasDecl>(result); t && t->getDescribedAliasTemplate()) result = t->getDescribedAliasTemplate();
+    return result->getCanonicalDecl();
+  }
+  void use(Key target) {
+    if (!target.first) return;
+    if (opaqueTrait(a,target.first)) opaque.insert(target);
+    if (current.first) edges[current].insert(target);
+    else if (!opaqueTrait(a,target.first)) exposed.insert(target);
+  }
+  void use(const Decl* d) { use({owner(d),nullptr}); }
+  void type(QualType t) {
+    if (t.isNull()) return;
+    if (const auto* spec = dyn_cast<TemplateSpecializationType>(t.getTypePtr())) {
+      if (spec->isTypeAlias()) {
+        const Key alias{owner(spec->getTemplateName().getAsTemplateDecl()),spec};
+        use(alias);
+        // Traverse the substituted sugar, including qualified member aliases;
+        // desugaring straight to a record loses the helper specialization.
+        if (alias.first && aliases.insert(spec).second) {
+          const auto saved = current;
+          current = alias;
+          TraverseType(spec->getAliasedType());
+          current = saved;
+        }
+      } else {
+        use(spec->getTemplateName().getAsTemplateDecl());
+        if (const auto* r = spec->getAsCXXRecordDecl()) use(r);
+      }
+    } else if (const auto* r = t->getAsCXXRecordDecl()) use(r);
+  }
+  void close(std::set<Key>& nodes, bool stopAtOpaque = false) const {
+    std::vector<Key> pending(nodes.begin(),nodes.end());
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if (stopAtOpaque && opaqueTrait(a,pending[i].first)) continue;
+      const auto found = edges.find(pending[i]);
+      if (found != edges.end()) for (auto d : found->second)
+        if (nodes.insert(d).second) pending.push_back(d);
+    }
+  }
+public:
+  explicit SystemEvaluations(Analysis& analysis) : a(analysis) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  // VisitTypeLoc already records these types and alias substitutions. Walking
+  // their underlying Types again adds duplicate edges on large library ASTs.
+  bool shouldWalkTypesOfTypeLocs() const { return false; }
+  bool TraverseDecl(Decl* d) {
+    if (!d) return true;
+    const auto saved = current;
+    current = {owner(d),nullptr};
+    if (current.first && opaqueTrait(a,current.first)) opaque.insert(current);
+    clang::SourceLocation poi;
+    if (const auto* c = dyn_cast<ClassTemplateSpecializationDecl>(d)) poi = c->getPointOfInstantiation();
+    if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(d)) poi = v->getPointOfInstantiation();
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) poi = f->getPointOfInstantiation();
+    if (current.first && poi.isValid()) instantiations.emplace_back(poi,current);
+    if (current.first && isa<ConceptDecl>(d)) {
+      const auto begin = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(d->getBeginLoc()));
+      const auto end = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(d->getEndLoc()));
+      if (begin.first.isValid() && begin.first == end.first)
+        written[begin.first].insert_or_assign(begin.second,Written{end.second,current});
+    }
+    const bool ok = RecursiveASTVisitor::TraverseDecl(d);
+    current = saved;
+    return ok;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) { use(e->getDecl()); return true; }
+  bool VisitMemberExpr(MemberExpr* e) { use(e->getMemberDecl()); return true; }
+  bool VisitCallExpr(CallExpr* e) { use(e->getDirectCallee()); return true; }
+  bool VisitTypeLoc(TypeLoc l) { type(l.getType()); return true; }
+  bool VisitTemplateSpecializationType(TemplateSpecializationType* t) { type(QualType(t,0)); return true; }
+  bool TraverseConceptReference(ConceptReference* r) {
+    use(r->getNamedConcept());
+    return RecursiveASTVisitor::TraverseConceptReference(r);
+  }
+  void finish() {
+    // Successful concept satisfaction need not retain its evaluated expression.
+    // Only concepts need POI edges: using a class/function/alias primary's source
+    // range would mix helpers belonging to distinct concrete specializations.
+    for (const auto& [location,target] : instantiations) {
+      const auto point = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(location));
+      const auto file = written.find(point.first);
+      if (file == written.end()) continue;
+      auto it = file->second.upper_bound(point.second);
+      while (it != file->second.begin()) {
+        --it;
+        if (point.second <= it->second.end) { edges[it->second.owner].insert(target); break; }
+      }
+    }
+    close(opaque); close(exposed,true);
+  }
+  bool onlyOpaque(const Decl* d) const {
+    const Key key{owner(d),nullptr};
+    return key.first && (opaqueTrait(a,key.first) || (opaque.contains(key) && !exposed.contains(key)));
+  }
+};
+// Walk the entire TU, including instantiated system bodies. POIs alone miss a
+// specialization first instantiated by user code and subsequently used by a library.
+class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
+  Analysis& a;
+  const SystemEvaluations& evaluations;
+  std::vector<const Decl*> contexts;
+  std::set<const IfStmt*> seen;
+  std::set<const Expr*> callCallees;
+  std::map<DeclarationName,std::vector<const NamedDecl*>> names;
+  struct DependentReference {
+    DeclarationName name;
+    std::vector<const Decl*> contexts;
+    std::set<const FunctionDecl*> bodies;
+    Analysis::TraceOrigin origin;
+  };
+  std::vector<DependentReference> dependentReferences;
+  void dependent(DeclarationName name, clang::SourceLocation location) {
+    // System patterns cannot reach arbitrary user declarations by spelling.
+    // Their concrete instantiations are traversed, and R/S1-S4 bound new uses.
+    if (!systemContext(location))
+      dependentReferences.push_back({name,contexts,a.activeBodies,a.traceOrigin});
+  }
+  bool systemContext(clang::SourceLocation l) const {
+    if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
+    for (auto* d : contexts) if (d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) return true;
+    return false;
+  }
+  Analysis::TraceScope trace(std::string kind, clang::SourceLocation location, const Decl* declaration = nullptr) {
+    if (!a.tracing) return Analysis::TraceScope(a,{});
+    auto origin = a.traceOrigin;
+    if (origin.kind != "concept satisfaction check" && origin.kind != "type trait instantiation") origin.kind = std::move(kind);
+    origin.location = location;
+    if (declaration) {
+      origin.declaration = declaration;
+      // A system template can be written in user code; its own declaration
+      // supplies the system location in that case.
+      if (a.user(location) && !a.sm.isInSystemHeader(location)) origin.location = declaration->getLocation();
+    }
+    if (const auto* source = origin.declaration) {
+      const auto name = a.traceName(source);
+      const auto file = a.sm.getFilename(source->getLocation());
+      if (isa<ConceptDecl>(source)) origin.kind = "concept satisfaction check";
+      else if (file.contains("type_traits") || name.starts_with("std::is_") || name.starts_with("std::__is_")) origin.kind = "type trait instantiation";
+    }
+    return Analysis::TraceScope(a,std::move(origin));
+  }
+  void site(const FunctionDecl* f, const Expr* callee, const CallExpr* call = nullptr) {
+    if (!f || !a.user(f->getLocation())) return;
+    Site s; s.contexts = contexts;
+    if (callee) {
+      callee = callee->IgnoreParenImpCasts();
+      if (auto* r = dyn_cast<DeclRefExpr>(callee); r && r->hasExplicitTemplateArgs())
+        s.arguments.assign(r->template_arguments().begin(),r->template_arguments().end());
+      if (auto* r = dyn_cast<MemberExpr>(callee); r && r->hasExplicitTemplateArgs())
+        s.arguments.assign(r->template_arguments().begin(),r->template_arguments().end());
+    }
+    // Only a parameter occurring in a deducible position owns this source.
+    // In particular f(int) supplies no evidence for f's template defaults.
+    if (call) if (const auto* primary = f->getPrimaryTemplate()) {
+      const auto* params = primary->getTemplateParameters();
+      auto collect = [&](auto&& self, QualType t, const Expr* arg, unsigned depth) -> void {
+        if (t.isNull() || depth > 32) { s.deductionUnavailable = true; return; }
+        const auto* raw = t.getTypePtr();
+        if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
+          for (unsigned i = 0; i < params->size(); ++i)
+            if (params->getParam(i) == p->getDecl()) s.deduced[i].push_back(arg);
+        } else if (const auto* r = dyn_cast<ReferenceType>(raw)) self(self,r->getPointeeType(),arg,depth+1);
+        else if (const auto* p = dyn_cast<PointerType>(raw)) self(self,p->getPointeeType(),arg,depth+1);
+        else if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
+          // Alias templates and qualified dependent names can be non-deduced.
+          if (!isa_and_nonnull<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
+            s.deductionUnavailable |= t->isDependentType(); return;
+          }
+          for (const auto& x : spec->template_arguments()) {
+            if (x.getKind() == TemplateArgument::Type) self(self,x.getAsType(),arg,depth+1);
+            if (x.getKind() == TemplateArgument::Expression)
+              if (const auto* ref = dyn_cast<DeclRefExpr>(x.getAsExpr()->IgnoreParenImpCasts()))
+                for (unsigned i = 0; i < params->size(); ++i)
+                  if (params->getParam(i) == ref->getDecl()) s.deduced[i].push_back(arg);
+          }
+        } else s.deductionUnavailable |= t->isDependentType();
+      };
+      const auto* written = primary->getTemplatedDecl();
+      for (unsigned i = 0; i < std::min(written->getNumParams(),call->getNumArgs()); ++i)
+        collect(collect,written->getParamDecl(i)->getType(),call->getArg(i),0);
+    }
+    a.sites[f->getCanonicalDecl()].push_back(std::move(s));
+  }
+public:
+  ConstexprArms(Analysis& x, const SystemEvaluations& uses) : a(x), evaluations(uses) {}
+  void resolveDependentReferences() {
+    // Rule 5's name-wide fallback applies to dormant user template references.
+    // Resolve after the whole TU, so later declarations and ADL candidates count.
+    for (const auto& r : dependentReferences) {
+      const auto found = names.find(r.name);
+      a.activeBodies = r.bodies;
+      Analysis::TraceScope origin(a,r.origin);
+      if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,false);
+    }
+    a.activeBodies.clear();
+  }
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool TraverseDecl(Decl* d) {
+    if (!d) return true;
+    const bool savedOpaque = a.opaqueSystemUse;
+    a.opaqueSystemUse = evaluations.onlyOpaque(d);
+    contexts.push_back(d);
+    auto source = a.traceOrigin;
+    if (isa<NamedDecl>(d) && !cast<NamedDecl>(d)->getDeclName().isEmpty() && !isa<ParmVarDecl>(d) && d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) {
+      source.declaration = d; source.location = d->getLocation();
+    }
+    Analysis::TraceScope origin(a,std::move(source));
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      const auto* key = pattern(f);
+      a.edge({key},{key,true});
+      a.functionStatementDepth[f] = a.statementDepth;
+      for (const auto* p : f->parameters())
+        if (p->hasDefaultArg() || p->hasUninstantiatedDefaultArg()) a.edge({key,true},{pattern(p)});
+      if (const auto* m = dyn_cast<CXXMethodDecl>(f)) {
+        const auto* r = m->getParent()->getDefinition();
+        if (!r) r = cast<CXXRecordDecl>(pattern(m->getParent()))->getDefinition();
+        if (r) for (const auto* member : r->decls())
+          if ((isa<FieldDecl>(member) && cast<FieldDecl>(member)->hasInClassInitializer()) ||
+              (isa<VarDecl>(member) && cast<VarDecl>(member)->isStaticDataMember() &&
+               (cast<VarDecl>(member)->hasInit() || cast<VarDecl>(pattern(member))->hasInit())))
+            a.edge({key,true},{pattern(member)});
+      }
+    }
+    const bool ok = RecursiveASTVisitor::TraverseDecl(d);
+    contexts.pop_back(); a.opaqueSystemUse = savedOpaque; return ok;
+  }
+  const CXXRecordDecl* fixedQualifier(Stmt* s) const {
+    const FunctionDecl* f = nullptr;
+    const auto* e = dyn_cast<Expr>(s);
+    if (!e || e->isInstantiationDependent()) return nullptr;
+    if (const auto* ref = dyn_cast<DeclRefExpr>(e)) f = dyn_cast<FunctionDecl>(ref->getDecl());
+    if (const auto* member = dyn_cast<MemberExpr>(e)) f = dyn_cast<FunctionDecl>(member->getMemberDecl());
+    const auto* method = dyn_cast_or_null<CXXMethodDecl>(f);
+    return method && a.completedBody(method) ? method->getParent()->getCanonicalDecl() : nullptr;
+  }
+  bool dataTraverseStmtPre(Stmt* s) {
+    ++a.statementDepth;
+    if (const auto* r = fixedQualifier(s)) a.fixedQualifiers.insert(r);
+    for (const auto* d : contexts)
+      if (const auto* f = dyn_cast<FunctionDecl>(d); f && f->doesThisDeclarationHaveABody() && f->getBody() == s)
+        a.activeBodies.insert(f);
+    return true;
+  }
+  bool dataTraverseStmtPost(Stmt* s) {
+    if (const auto* r = fixedQualifier(s)) a.fixedQualifiers.erase(a.fixedQualifiers.find(r));
+    for (const auto* d : contexts)
+      if (const auto* f = dyn_cast<FunctionDecl>(d); f && f->doesThisDeclarationHaveABody() && f->getBody() == s)
+        a.activeBodies.erase(f);
+    --a.statementDepth;
+    return true;
+  }
+  bool TraverseConceptReference(ConceptReference* reference) {
+    auto origin = trace("concept satisfaction check",reference->getBeginLoc(),reference->getNamedConcept());
+    const bool savedOpaque = a.opaqueSystemUse;
+    a.opaqueSystemUse |= opaqueTrait(a,reference->getNamedConcept());
+    if (!a.user(reference->getNamedConcept()->getLocation()))
+      if (const auto* args = reference->getTemplateArgsAsWritten())
+        for (const auto& arg : args->arguments()) a.argumentSystem(arg.getArgument());
+    const bool ok = RecursiveASTVisitor::TraverseConceptReference(reference);
+    a.opaqueSystemUse = savedOpaque;
+    return ok;
+  }
+  bool TraverseTypeTraitExpr(TypeTraitExpr* expression, DataRecursionQueue* queue = nullptr) {
+    auto origin = trace("type trait instantiation",expression->getExprLoc());
+    return RecursiveASTVisitor::TraverseTypeTraitExpr(expression,queue);
+  }
+  bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& l) {
+    auto origin = trace("template argument of a system template",l.getLocation());
+    const auto& arg = l.getArgument();
+    if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
+      a.reference(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl(),contexts,systemContext(l.getLocation()));
+    if (arg.getKind() == TemplateArgument::Declaration)
+      a.reference(arg.getAsDecl(),contexts,systemContext(l.getLocation()));
+    return RecursiveASTVisitor::TraverseTemplateArgumentLoc(l);
+  }
+  bool VisitNamedDecl(NamedDecl* d) {
+    if (a.user(d->getLocation()) && !d->getDeclName().isEmpty()) names[d->getDeclName()].push_back(d);
+    if (auto* f = dyn_cast<FunctionDecl>(d); f && a.user(f->getLocation())) a.functions.push_back(f);
+    return true;
+  }
+  bool VisitIfStmt(IfStmt* s) {
+    if (!s->isConstexpr() || !a.user(s->getIfLoc()) || !seen.insert(s).second) return true;
+    int value = -1;
+    bool patternOnly = false;
+    for (auto* d : contexts) {
+      if (const auto* f = dyn_cast<FunctionDecl>(d))
+        patternOnly |= f->getDescribedFunctionTemplate() != nullptr && !f->isFunctionTemplateSpecialization();
+      if (const auto* c = dyn_cast<CXXRecordDecl>(d)) patternOnly |= c->getDescribedClassTemplate() != nullptr;
+    }
+    if (!patternOnly && !s->getCond()->isValueDependent()) {
+      auto live = s->getNondiscardedCase(a.ast);
+      if (live) value = *live == s->getThen() ? 1 : 0;
+    }
+    a.groups[a.offset(s->getIfLoc())].push_back({s,contexts,value}); return true;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
+    a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent());
+    // Calls record their complete source in VisitCallExpr. An address use has
+    // no deduction source; keep it conservatively if arguments are omitted.
+    if (auto* f = dyn_cast<FunctionDecl>(e->getDecl()); f && e->hasExplicitTemplateArgs() &&
+        !callCallees.contains(e)) site(f,e);
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
+    a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
+  }
+  bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
+    auto origin = trace("call",e->getExprLoc());
+    if (!systemContext(e->getExprLoc())) {
+      for (const auto* d : e->decls()) a.reference(d,contexts,false);
+      dependent(e->getName(),e->getExprLoc());
+    }
+    return true;
+  }
+  bool VisitUnresolvedMemberExpr(UnresolvedMemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
+    if (!systemContext(e->getExprLoc())) {
+      for (const auto* d : e->decls()) a.reference(d,contexts,false);
+      dependent(e->getMemberName(),e->getExprLoc());
+    }
+    return true;
+  }
+  bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
+    dependent(e->getDeclName(),e->getExprLoc()); return true;
+  }
+  bool VisitCXXDependentScopeMemberExpr(CXXDependentScopeMemberExpr* e) {
+    auto origin = trace("member access",e->getExprLoc());
+    dependent(e->getMember(),e->getExprLoc()); return true;
+  }
+  bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+    auto origin = trace("construction or destruction",e->getExprLoc());
+    if (const auto* t = e->getTypeAsWritten()->getAs<TemplateSpecializationType>())
+      a.reference(t->getTemplateName().getAsTemplateDecl(),contexts,systemContext(e->getExprLoc()));
+    return true;
+  }
+  bool VisitCallExpr(CallExpr* e) {
+    auto origin = trace(e->getDirectCallee() && e->getDirectCallee()->isImplicit() ? "implicit special member" : "call",e->getExprLoc());
+    callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
+    auto* f = e->getDirectCallee();
+    a.reference(f,contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); site(f,e->getCallee(),e); return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    auto origin = trace(e->getConstructor()->isImplicit() ? "implicit special member" : "construction or destruction",e->getExprLoc());
+    a.reference(e->getConstructor(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
+  }
+  bool VisitRecordTypeLoc(RecordTypeLoc l) {
+    auto origin = trace("element type",l.getBeginLoc());
+    a.reference(l.getDecl(),contexts,systemContext(l.getBeginLoc()),true); return true;
+  }
+  bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) {
+    const auto* t = l.getTypePtr();
+    auto* td = t->getTemplateName().getAsTemplateDecl();
+    auto origin = trace("template argument of a system template",l.getBeginLoc(),td && !a.user(td->getLocation()) ? td : nullptr);
+    const auto* record = t->getAsCXXRecordDecl();
+    a.reference(record ? static_cast<const Decl*>(record) : td,contexts,systemContext(l.getBeginLoc()),true);
+    // Written system references to a user template may compute new arguments.
+    if (systemContext(l.getBeginLoc()) && td && a.user(td->getLocation())) a.seed(td);
+    if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
+      if (const auto* identifier = dependentName->getName().getIdentifier())
+        dependent(const_cast<IdentifierInfo*>(identifier),l.getBeginLoc());
+    if (!td) return true;
+    if (!a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    if (const auto* r = t->getAsCXXRecordDecl()) {
+      a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
+      Site s; s.contexts = contexts;
+      for (unsigned i = 0; i < l.getNumArgs(); ++i) s.arguments.push_back(l.getArgLoc(i));
+      a.sites[r->getCanonicalDecl()].push_back(std::move(s));
+    }
+    return true;
+  }
+  bool VisitTemplateSpecializationType(TemplateSpecializationType* t) {
+    // Some implicit/default argument types have no TypeLoc. Their enclosing
+    // declarations still own the same dependency edges as written types.
+    const auto location = contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation();
+    const auto* td = t->getTemplateName().getAsTemplateDecl();
+    auto origin = trace("template argument of a system template",location,td && !a.user(td->getLocation()) ? td : nullptr);
+    // A substituted Type without written arguments only adds R. S3 requires
+    // a named template, as recorded by its TypeLoc or dependent-name edge.
+    a.reference(t->getAsCXXRecordDecl() ? static_cast<const Decl*>(t->getAsCXXRecordDecl()) : td,contexts,false,true);
+    if (systemContext(location)) a.record(t->getAsCXXRecordDecl());
+    if (td && !a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
+      if (const auto* identifier = dependentName->getName().getIdentifier())
+        dependent(const_cast<IdentifierInfo*>(identifier),location);
+    return true;
+  }
+  bool VisitDependentNameType(DependentNameType* t) {
+    auto origin = trace("element type",contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation());
+    if (const auto* identifier = t->getIdentifier())
+      dependent(const_cast<IdentifierInfo*>(identifier),contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation());
+    return true;
+  }
+  bool VisitTypeLoc(TypeLoc l) {
+    auto origin = trace("element type",l.getBeginLoc());
+    // Covers elaborated, typedef and injected-class-name spellings as well.
+    if (const auto* r = l.getType()->getAsCXXRecordDecl())
+      a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
+    return true;
+  }
+  bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
+    auto origin = trace("template argument of a system template",d->getLocation(),d->getSpecializedTemplate());
+    if (!a.user(d->getSpecializedTemplate()->getLocation())) {
+      if (!opaqueTrait(a,d)) for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
+      if (a.user(d->getLocation())) { a.record(d); a.seed(d); } // S4, including unused specializations.
+    }
+    return true;
+  }
+  bool VisitVarTemplateSpecializationDecl(VarTemplateSpecializationDecl* d) {
+    if (a.user(d->getLocation()) && !a.user(d->getSpecializedTemplate()->getLocation())) a.seed(d); // S4
+    return true;
+  }
+};
+struct Portable {
+  Analysis& a;
+  bool category = false, pure = false, categoryOnly = true, arithmetic = false, sizeOperand = false, opaque = false;
+  std::string reason;
+  std::set<const Decl*> locals, parameters;
+  explicit Portable(Analysis& x) : a(x) {}
+  bool fail(std::string s) { if (reason.empty()) reason = "not portable: " + std::move(s); return false; }
+  // Successful declaration proofs retain their parameter dependencies in this
+  // classifier. Context is part of the key; no folded value is cached.
+  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool>;
+  std::set<Proof> active, completed;
+  unsigned nodes = 0, depth = 0;
+  struct Budget {
+    Portable& p;
+    bool ok;
+    explicit Budget(Portable& x) : p(x), ok(++p.nodes <= 16384 && p.depth < 192) {
+      ++p.depth;
+      if (!ok) p.reason = "not portable: analysis budget";
+    }
+    ~Budget() { --p.depth; }
+    explicit operator bool() const { return ok; }
+  };
+  template<class F> bool proof(const Decl* d, unsigned kind, F check) {
+    Budget budget(*this); if (!budget) return false;
+    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque};
+    if (completed.contains(key)) return true;
+    if (!active.insert(key).second) return fail("certification cycle");
+    const bool ok = check();
+    active.erase(key);
+    if (ok) completed.insert(key);
+    return ok;
+  }
+  bool integer(QualType t) {
+    const bool saved = arithmetic; arithmetic = true;
+    const bool ok = type(t);
+    arithmetic = saved;
+    if (!ok) return false;
+    if (t->isDependentType()) return true;
+    return resolvedInteger(t);
+  }
+  bool sourceInteger(const TypeSourceInfo* info) {
+    const bool saved = arithmetic; arithmetic = true;
+    const bool ok = sourceType(info);
+    arithmetic = saved;
+    return ok && integer(info->getType().getNonReferenceType());
+  }
+  bool resolvedInteger(QualType t) {
+    if (t.isNull()) return fail("type");
+    const auto* b = t->getAs<BuiltinType>();
+    if (!b || !b->isInteger()) return fail("integer type");
+    switch (b->getKind()) {
+    case BuiltinType::Bool: case BuiltinType::Int: case BuiltinType::UInt:
+    case BuiltinType::LongLong: case BuiltinType::ULongLong:
+    case BuiltinType::Char8: case BuiltinType::Char16: case BuiltinType::Char32: return true;
+    case BuiltinType::Short: case BuiltinType::UShort: case BuiltinType::Long: case BuiltinType::ULong:
+    case BuiltinType::SChar: case BuiltinType::UChar:
+      return a.model.discardedArmsTargetEqual || fail("integer width");
+    default: return fail("extended or character type");
+    }
+  }
+  bool argument(const TemplateArgument& arg) {
+    switch (arg.getKind()) {
+    case TemplateArgument::Type: {
+      const bool savedArithmetic = arithmetic, savedSize = sizeOperand;
+      arithmetic = sizeOperand = false;
+      const bool ok = type(arg.getAsType());
+      arithmetic = savedArithmetic; sizeOperand = savedSize; return ok;
+    }
+    case TemplateArgument::Expression: return expr(arg.getAsExpr());
+    case TemplateArgument::Integral: return arg.getIntegralType()->isEnumeralType() ? type(arg.getIntegralType()) : integer(arg.getIntegralType());
+    case TemplateArgument::NullPtr: return true;
+    case TemplateArgument::Pack:
+      for (const auto& x : arg.pack_elements()) if (!argument(x)) return false;
+      return true;
+    default: return fail("template argument");
+    }
+  }
+  bool sourceType(const TypeSourceInfo* info) {
+    Budget budget(*this); if (!budget) return false;
+    if (!info) return fail("type provenance unavailable");
+    return sourceLoc(info->getTypeLoc());
+  }
+  bool sourceLoc(TypeLoc first) {
+    Budget budget(*this); if (!budget) return false;
+    if (first.isNull() || first.getBeginLoc().isInvalid()) return fail("type provenance unavailable");
+    for (auto loc = first; !loc.isNull(); loc = loc.getNextTypeLoc()) {
+      if (++nodes > 16384) { reason = "not portable: analysis budget"; return false; }
+      if (a.macro(loc.getSourceRange())) return fail("macro");
+      if (const auto r = a.range(loc.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+      NestedNameSpecifierLoc qualifier;
+      bool valueType = false;
+      if (auto l = loc.getAs<TypedefTypeLoc>(); !l.isNull()) { qualifier = l.getQualifierLoc(); valueType = l.getDecl()->getName() == "value_type"; }
+      else if (auto l = loc.getAs<UsingTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      else if (auto l = loc.getAs<TagTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      else if (auto l = loc.getAs<DependentNameTypeLoc>(); !l.isNull()) { qualifier = l.getQualifierLoc(); valueType = l.getTypePtr()->getIdentifier()->getName() == "value_type"; }
+      else if (auto l = loc.getAs<TemplateSpecializationTypeLoc>(); !l.isNull()) qualifier = l.getQualifierLoc();
+      if (qualifier) {
+        const bool saved = opaque; if (valueType) opaque = true;
+        const bool ok = sourceQualifier(qualifier) && (!valueType || elementInput(qualifier.getAsTypeLoc().getType()));
+        opaque = saved; if (!ok) return false;
+      }
+      if (auto spec = loc.getAs<TemplateSpecializationTypeLoc>(); !spec.isNull()) {
+        const auto* td = spec.getTypePtr()->getTemplateName().getAsTemplateDecl();
+        const auto* row = registry(td);
+        if (td && !a.user(td->getLocation()) && !row) return fail("library trait " + td->getNameAsString());
+        const bool saved = category; if (row) category = row->classifier == "category";
+        const bool savedOpaque = opaque;
+        if (row && row->classifier != "container") opaque = row->classifier == "element";
+        if (const auto* alias = dyn_cast_or_null<TypeAliasTemplateDecl>(td); alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
+        bool ok = true;
+        for (unsigned i = 0; i < spec.getNumArgs(); ++i) {
+          auto arg = spec.getArgLoc(i);
+          if (row && row->classifier == "container" && i == 1 &&
+              (row->name == "vector" || row->name == "deque")) {
+            const auto* info = arg.getTypeSourceInfo();
+            auto allocator = info ? info->getTypeLoc().getAs<TemplateSpecializationTypeLoc>() : TemplateSpecializationTypeLoc{};
+            if (allocator.isNull() || allocator.getNumArgs() != 1 || !written(allocator.getArgLoc(0)) ||
+                a.macro(allocator.getSourceRange())) ok = fail("container allocator provenance");
+          } else if (row && row->name == "iter_value_t") {
+            const auto* info = arg.getTypeSourceInfo();
+            auto iterator = info ? info->getTypeLoc().getAs<TemplateSpecializationTypeLoc>() : TemplateSpecializationTypeLoc{};
+            if (iterator.isNull() || iterator.getNumArgs() != 1 || !written(iterator.getArgLoc(0)) ||
+                a.macro(iterator.getSourceRange())) ok = fail("element iterator provenance");
+          } else if (row && row->classifier == "container" && i == 1 && (row->name == "array" || row->name == "span")) {
+            const Expr* extent = arg.getArgument().getKind() == TemplateArgument::Integral ? arg.getSourceIntegralExpression() : arg.getSourceExpression();
+            if (!extentExpression(extent)) ok = false;
+          } else if (!written(arg)) ok = false;
+          if (!ok) break;
+        }
+        if (ok && td && a.user(td->getLocation())) ok = defaults(td,spec.getNumArgs());
+        category = saved; opaque = savedOpaque; if (!ok) return false;
+      }
+      if (auto array = loc.getAs<ArrayTypeLoc>(); !array.isNull() && array.getSizeExpr() && !expr(array.getSizeExpr())) return false;
+    }
+    return type(first.getType());
+  }
+  bool defaults(const TemplateDecl* td, unsigned supplied) {
+    Budget budget(*this); if (!budget) return false;
+    const auto* params = td->getTemplateParameters();
+    for (unsigned i = supplied; i < params->size(); ++i) {
+      const auto* p = params->getParam(i);
+      if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) {
+        if (!written(t->getDefaultArgument())) return false;
+      } else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) {
+        if (!written(n->getDefaultArgument())) return false;
+      } else return fail("argument provenance unavailable");
+    }
+    return true;
+  }
+  bool written(const TemplateArgumentLoc& arg) {
+    Budget budget(*this); if (!budget) return false;
+    if (a.macro(arg.getSourceRange())) return fail("macro");
+    if (auto r = a.range(arg.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    if (arg.getArgument().getKind() == TemplateArgument::Type) {
+      const bool savedArithmetic = arithmetic, savedSize = sizeOperand;
+      arithmetic = sizeOperand = false;
+      const bool ok = sourceType(arg.getTypeSourceInfo());
+      arithmetic = savedArithmetic; sizeOperand = savedSize; return ok;
+    }
+    if (arg.getArgument().getKind() == TemplateArgument::Expression) return expr(arg.getSourceExpression());
+    if (arg.getArgument().getKind() == TemplateArgument::Integral) return expr(arg.getSourceIntegralExpression());
+    if (arg.getArgument().getKind() == TemplateArgument::NullPtr) return expr(arg.getSourceNullPtrExpression());
+    return fail("argument provenance unavailable");
+  }
+  const PortableTrait* registry(const NamedDecl* d) const {
+    if (!d || a.user(d->getLocation())) return nullptr;
+    const DeclContext* c = d->getDeclContext();
+    std::string prefix;
+    while (c && !c->isTranslationUnit()) {
+      const auto* n = dyn_cast<NamespaceDecl>(c);
+      if (!n) return nullptr;
+      if (n->getName() == "std") {
+        const auto* row = embeddedPortableTraits().find(a.model.dialect,prefix + d->getNameAsString(),a.model.discardedArmsTargetEqual);
+        return row && row->classifier != "opaque" ? row : nullptr;
+      }
+      if (n->getName() == "ranges" && prefix.empty()) prefix = "ranges::";
+      else if (!n->isInline()) return nullptr;
+      c = c->getParent();
+    }
+    return nullptr;
+  }
+  bool traitSpelling(const NamedDecl* d, llvm::ArrayRef<TemplateArgumentLoc> args) {
+    const auto* row = registry(d);
+    if (!row) return fail("library trait " + d->getNameAsString());
+    const bool saved = category; category = row->classifier == "category";
+    const bool savedOpaque = opaque; opaque = false;
+    bool ok = true;
+    for (const auto& arg : args) if (!written(arg)) { ok = false; break; }
+    category = saved; opaque = savedOpaque; return ok;
+  }
+  bool projectsElement(QualType t) {
+    Budget budget(*this); if (!budget) return false;
+    const auto* spec = dyn_cast<TemplateSpecializationType>(t.getTypePtr());
+    const auto* td = spec ? spec->getTemplateName().getAsTemplateDecl() : nullptr;
+    if (const auto* row = registry(td)) return row->classifier == "element";
+    if (const auto* alias = dyn_cast_or_null<TypeAliasTemplateDecl>(td))
+      return projectsElement(alias->getTemplatedDecl()->getUnderlyingType());
+    return false;
+  }
+  bool extentExpression(const Expr* e) {
+    // The registry certifies the library primary's conversion to size_t.
+    // Inspect its original expression, retaining explicit casts and sizeof.
+    while (e) {
+      if (const auto* c = dyn_cast<ConstantExpr>(e)) e = c->getSubExpr();
+      else if (const auto* c = dyn_cast<ImplicitCastExpr>(e)) e = c->getSubExpr();
+      else break;
+    }
+    return expr(e);
+  }
+  bool container(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
+    if (!opaque) return fail("opaque container property");
+    if (args.empty() || args[0].getKind() != TemplateArgument::Type || !argument(args[0])) return false;
+    if (d->getName() == "vector" || d->getName() == "deque") {
+      if (args.size() == 1) return true; // The registered primary's default allocator.
+      if (args.size() != 2 || args[1].getKind() != TemplateArgument::Type) return fail("container allocator");
+      const auto* alloc = args[1].getAsType()->getAs<TemplateSpecializationType>();
+      const auto* record = args[1].getAsType()->getAsCXXRecordDecl();
+      const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+      const auto* allocator = alloc ? alloc->getTemplateName().getAsTemplateDecl() : spec ? spec->getSpecializedTemplate() : nullptr;
+      const auto* ns = allocator ? dyn_cast<NamespaceDecl>(allocator->getDeclContext()) : nullptr;
+      const auto aa = alloc ? alloc->template_arguments() : spec ? spec->getTemplateArgs().asArray() : llvm::ArrayRef<TemplateArgument>{};
+      if (!allocator || a.user(allocator->getLocation()) || allocator->getName() != "allocator" || !ns || ns->getName() != "std" ||
+          aa.size() != 1 || aa[0].getKind() != TemplateArgument::Type || !a.ast.hasSameType(aa[0].getAsType(),args[0].getAsType()))
+        return fail("container allocator");
+      // Written allocator arguments are checked by sourceType, never its body.
+      return argument(aa[0]);
+    }
+    // Extents are certified as written expressions by sourceLoc; their
+    // language conversion to size_t is not an identity/width observation.
+    for (unsigned i = 1; i < args.size(); ++i)
+      if (args[i].getKind() == TemplateArgument::Expression) {
+        if (!extentExpression(args[i].getAsExpr())) return false;
+      } else if (args[i].getKind() != TemplateArgument::Integral) return fail("container extent");
+    return true;
+  }
+  bool element(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
+    if (args.size() != 1 || args[0].getKind() != TemplateArgument::Type) return fail("element provenance");
+    QualType input = args[0].getAsType();
+    if (d->getName() == "iter_value_t") {
+      const auto* spec = dyn_cast<TemplateSpecializationType>(input.getTypePtr());
+      const auto* td = spec ? spec->getTemplateName().getAsTemplateDecl() : nullptr;
+      if (!td || a.user(td->getLocation()) || td->getQualifiedNameAsString() != "std::ranges::iterator_t" || spec->template_arguments().size() != 1 ||
+          spec->template_arguments()[0].getKind() != TemplateArgument::Type) return fail("element iterator provenance");
+      input = spec->template_arguments()[0].getAsType();
+    }
+    return elementInput(input);
+  }
+  bool elementInput(QualType input) {
+    if (input.isNull()) return fail("element provenance unavailable");
+    const bool saved = opaque; opaque = true;
+    const bool ok = type(input); opaque = saved;
+    if (!ok) return false;
+    if (input->isDependentType()) return true;
+    const auto* record = input->getAsCXXRecordDecl();
+    const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(record);
+    const auto* row = spec ? registry(spec->getSpecializedTemplate()) : nullptr;
+    return (row && row->classifier == "container") || fail("element requires registered container");
+  }
+  bool trait(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
+    const auto* row = registry(d);
+    if (!row) return fail("library trait " + d->getNameAsString());
+    if (row->classifier == "container") return container(d,args);
+    if (row->classifier == "element") return element(d,args);
+    const bool saved = category;
+    category = row->classifier == "category";
+    const bool savedOpaque = opaque; opaque = false;
+    bool ok = true;
+    for (const auto& arg : args) if (!argument(arg)) { ok = false; break; }
+    if (ok && row->classifier == "base") for (const auto& arg : args)
+      if (arg.getKind() == TemplateArgument::Type) if (auto* record = arg.getAsType()->getAsCXXRecordDecl())
+        if (!bases(record)) { ok = false; break; }
+    category = saved; opaque = savedOpaque; return ok;
+  }
+  bool bases(const CXXRecordDecl* record) {
+    Budget budget(*this); if (!budget) return false;
+    if (!a.user(record->getLocation())) return fail("library base");
+    return proof(record->getCanonicalDecl(),5,[&] {
+      if (record->hasDefinition()) for (const auto& base : record->getDefinition()->bases()) {
+        if (!sourceType(base.getTypeSourceInfo())) return false;
+        if (auto* parent = base.getType()->getAsCXXRecordDecl(); parent && !bases(parent)) return false;
+      }
+      return true;
+    });
+  }
+  bool sourceQualifier(NestedNameSpecifierLoc loc) {
+    auto t = loc.getAsTypeLoc();
+    if (t.isNull()) return true;
+    if (!sourceLoc(t)) return false;
+    if (const auto* r = t.getType()->getAsCXXRecordDecl(); r && a.user(r->getLocation())) return bases(r);
+    return true;
+  }
+  bool limitSpelling(const Expr* e) {
+    e = e->IgnoreParenImpCasts();
+    NestedNameSpecifier qualifier;
+    if (const auto* d = dyn_cast<DeclRefExpr>(e)) qualifier = d->getQualifier();
+    else if (const auto* m = dyn_cast<MemberExpr>(e)) qualifier = m->getQualifier();
+    if (!qualifier || !qualifier.getAsType()) return fail("numeric_limits provenance");
+    const auto* spec = dyn_cast<TemplateSpecializationType>(qualifier.getAsType());
+    if (!spec) return fail("numeric_limits provenance");
+    for (const auto& arg : spec->template_arguments()) if (!argument(arg)) return false;
+    return true;
+  }
+  bool integerLimit(const NamedDecl* decl) {
+    if (!decl || a.user(decl->getLocation())) return false;
+    const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(decl->getDeclContext());
+    if (!owner || owner->getName() != "numeric_limits") return false;
+    const auto* ns = dyn_cast<NamespaceDecl>(owner->getDeclContext());
+    if (!ns || ns->getName() != "std") return false;
+    const auto* row = embeddedPortableTraits().find(a.model.dialect,"numeric_limits::" + decl->getNameAsString(),a.model.discardedArmsTargetEqual);
+    if (!row) return fail("numeric_limits");
+    const auto args = owner->getTemplateArgs().asArray();
+    if (args.size() != 1 || args[0].getKind() != TemplateArgument::Type || !integer(args[0].getAsType())) return fail("numeric_limits type");
+    return type(args[0].getAsType());
+  }
+  bool dependentLimit(const DependentScopeDeclRefExpr* e) {
+    const auto qualifier = e->getQualifier();
+    if (!qualifier || !qualifier.getAsType()) return false;
+    const auto* spec = dyn_cast<TemplateSpecializationType>(qualifier.getAsType());
+    const auto* td = spec ? spec->getTemplateName().getAsTemplateDecl() : nullptr;
+    if (!td || td->getName() != "numeric_limits" || a.user(td->getLocation())) return false;
+    const auto* context = td->getDeclContext();
+    while (const auto* ns = dyn_cast<NamespaceDecl>(context)) {
+      if (ns->getName() == "std") break;
+      if (!ns->isInline()) return false;
+      context = ns->getParent();
+    }
+    const auto* ns = dyn_cast<NamespaceDecl>(context);
+    if (!ns || ns->getName() != "std") return false;
+    if (!embeddedPortableTraits().find(a.model.dialect,"numeric_limits::" + e->getDeclName().getAsString(),a.model.discardedArmsTargetEqual)) return fail("numeric_limits");
+    const auto args = spec->template_arguments();
+    if (args.size() != 1 || args[0].getKind() != TemplateArgument::Type) return fail("numeric_limits type");
+    return type(args[0].getAsType()) && integer(args[0].getAsType());
+  }
+  bool type(QualType t) {
+    Budget budget(*this); if (!budget) return false;
+    if (t.isNull()) return fail("type");
+    const Type* raw = t.getTypePtr();
+    if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
+      if (!p->getDecl()) return fail("type provenance unavailable");
+      parameters.insert(p->getDecl());
+      categoryOnly &= category; return true;
+    }
+    if (const auto* predefined = dyn_cast<PredefinedSugarType>(raw))
+      return (a.model.discardedArmsTargetEqual && type(predefined->desugar())) || fail("integer width");
+    if (const auto* dep = dyn_cast<DependentNameType>(raw)) {
+      if (dep->getIdentifier() && dep->getIdentifier()->getName() == "value_type" && dep->getQualifier().getAsType()) {
+        return elementInput(QualType(dep->getQualifier().getAsType(),0));
+      }
+      return fail("dependent member type");
+    }
+    if (const auto* usingType = dyn_cast<UsingType>(raw)) {
+      const auto* decl = usingType->getDecl()->getIntroducer();
+      if (a.macro(decl->getSourceRange())) return fail("macro");
+      if (auto r = a.range(decl->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+      return type(usingType->desugar());
+    }
+    if (const auto* alias = dyn_cast<TypedefType>(raw)) {
+      const auto* decl = alias->getDecl();
+      if (!a.user(decl->getLocation())) {
+        const auto name = decl->getNameAsString();
+        if (name == "value_type") {
+          const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(decl->getDeclContext());
+          const auto* row = owner ? registry(owner->getSpecializedTemplate()) : nullptr;
+          if (row && row->classifier == "container") {
+            const bool saved = opaque; opaque = true;
+            const bool ok = container(owner->getSpecializedTemplate(),owner->getTemplateArgs().asArray());
+            opaque = saved; return ok;
+          }
+        }
+        if (a.model.discardedArmsTargetEqual && (name == "size_t" || name == "ptrdiff_t" || name == "intmax_t" ||
+              name == "int64_t" || name == "uint64_t" || name == "int32_t")) {
+          const auto* b = decl->getUnderlyingType()->getAs<BuiltinType>();
+          return b && integer(decl->getUnderlyingType().getCanonicalType());
+        }
+        if (category && (name == "int8_t" || name == "uint8_t" || name == "int16_t" || name == "uint16_t" ||
+                         name == "int32_t" || name == "uint32_t" || name == "int64_t" || name == "uint64_t"))
+          return type(decl->getUnderlyingType().getCanonicalType());
+        return fail("library typedef " + name);
+      }
+      return proof(decl,0,[&] { return sourceType(decl->getTypeSourceInfo()); });
+    }
+    if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
+      auto* td = spec->getTemplateName().getAsTemplateDecl();
+      if (!td) return fail("dependent type");
+      if (!a.user(td->getLocation())) return trait(td,spec->template_arguments());
+      const auto* alias = dyn_cast<TypeAliasTemplateDecl>(td);
+      const bool savedOpaque = opaque;
+      if (alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
+      bool argumentsOK = true;
+      for (const auto& arg : spec->template_arguments()) if (!argument(arg)) { argumentsOK = false; break; }
+      opaque = savedOpaque;
+      if (!argumentsOK) return false;
+      if (alias) {
+        return proof(alias,0,[&] {
+          bool ok = true;
+          for (const auto* p : *alias->getTemplateParameters()) {
+            if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
+            if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
+            if (!ok) break;
+          }
+          ok = ok && sourceType(alias->getTemplatedDecl()->getTypeSourceInfo());
+          return ok;
+        });
+      }
+      return true;
+    }
+    if (const auto* p = dyn_cast<SubstTemplateTypeParmType>(raw)) {
+      parameters.insert(p->getReplacedParameter()); categoryOnly &= category;
+      return type(p->getReplacementType());
+    }
+    if (const auto* p = dyn_cast<ParenType>(raw)) return type(p->getInnerType());
+    if (const auto* b = dyn_cast<BuiltinType>(raw)) {
+      if (arithmetic) return b->getKind() == BuiltinType::Dependent || resolvedInteger(t);
+      if (sizeOperand && a.model.discardedArmsTargetEqual &&
+          (b->getKind() == BuiltinType::LongDouble || b->getKind() == BuiltinType::Char_S ||
+           b->getKind() == BuiltinType::Char_U || b->getKind() == BuiltinType::WChar_S || b->getKind() == BuiltinType::WChar_U)) return true;
+      switch (b->getKind()) {
+      case BuiltinType::Void: case BuiltinType::NullPtr: case BuiltinType::Bool:
+      case BuiltinType::Char8: case BuiltinType::Char16: case BuiltinType::Char32:
+      case BuiltinType::Float: case BuiltinType::Double: return true;
+      case BuiltinType::Int: case BuiltinType::UInt: case BuiltinType::Short: case BuiltinType::UShort:
+      case BuiltinType::Long: case BuiltinType::ULong: case BuiltinType::LongLong: case BuiltinType::ULongLong:
+      case BuiltinType::SChar: case BuiltinType::UChar:
+        return category || a.model.discardedArmsTargetEqual || fail("builtin integer identity");
+      default: return fail("extended or character type");
+      }
+    }
+    if (const auto* r = dyn_cast<ReferenceType>(raw)) return type(r->getPointeeType());
+    if (const auto* p = dyn_cast<PointerType>(raw)) return type(p->getPointeeType());
+    if (const auto* arr = dyn_cast<ArrayType>(raw)) {
+      if (!type(arr->getElementType())) return false;
+      if (auto* dependent = dyn_cast<DependentSizedArrayType>(arr)) return expr(dependent->getSizeExpr());
+      return true;
+    }
+    if (const auto* f = dyn_cast<FunctionProtoType>(raw)) {
+      if (!type(f->getReturnType())) return false;
+      if (f->getNoexceptExpr() && !expr(f->getNoexceptExpr())) return false;
+      for (auto t : f->param_types()) if (!type(t)) return false;
+      return true;
+    }
+    if (const auto* e = dyn_cast<EnumType>(raw)) return a.user(e->getDecl()->getLocation()) || fail("library enum");
+    if (const auto* r = dyn_cast<RecordType>(raw)) {
+      if (!a.user(r->getDecl()->getLocation())) {
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
+          if (const auto* row = registry(spec->getSpecializedTemplate()); row && row->classifier == "container")
+            return container(spec->getSpecializedTemplate(),spec->getTemplateArgs().asArray());
+        return fail("library type");
+      }
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
+        for (const auto& arg : spec->getTemplateArgs().asArray()) if (!argument(arg)) return false;
+      return true;
+    }
+    return fail(std::string("type provenance ") + raw->getTypeClassName());
+  }
+  bool function(const FunctionDecl* f, const CallExpr* call) {
+    if (isa<CXXOperatorCallExpr>(call)) return fail("operator call");
+    if (call->usesADL()) for (const auto* arg : call->arguments())
+      if (!arg->getType()->isBuiltinType() || !arg->getType()->isIntegerType()) return fail("ADL call");
+    if (f && integerLimit(f)) return limitSpelling(call->getCallee()) && (call->getNumArgs() == 0 || fail("numeric_limits arguments"));
+    if (!f || !a.user(f->getLocation()) || !f->isConstexpr() || !f->hasBody() ||
+        (isa<CXXMethodDecl>(f) && !cast<CXXMethodDecl>(f)->isStatic()) || f->getTrailingRequiresClause()) return fail("call");
+    const FunctionDecl* body = f->getDefinition();
+    if (!body) return fail("call definition");
+    const FunctionTemplateDecl* primary = f->getPrimaryTemplate();
+    if (!primary) primary = f->getDescribedFunctionTemplate();
+    const NamedDecl* named = primary ? static_cast<const NamedDecl*>(primary) : f;
+    unsigned count = 0;
+    for (const auto* d : named->getDeclContext()->lookup(named->getDeclName())) if (d->getCanonicalDecl() == named->getCanonicalDecl()) ++count; else return fail("overloaded or using call");
+    if (count != 1 || (primary && primary->hasAssociatedConstraints())) return fail("constrained call");
+    for (auto* p : f->parameters()) if (p->hasDefaultArg() || !sourceInteger(p->getTypeSourceInfo())) return fail("call parameter");
+    const bool savedArithmetic = arithmetic; arithmetic = true;
+    const bool signature = sourceType(f->getTypeSourceInfo()); arithmetic = savedArithmetic;
+    if (!signature || !integer(f->getReturnType())) {
+      // Function TypeLoc contains the return type and every parameter type.
+      return false;
+    }
+    if (primary) {
+      for (auto* p : *primary->getTemplateParameters()) {
+        if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) return fail("default template argument");
+        if (const auto* t = dyn_cast<NonTypeTemplateParmDecl>(p); t && t->hasDefaultArgument()) return fail("default template argument");
+      }
+    }
+    const Expr* callee = call->getCallee()->IgnoreParenImpCasts();
+    if (const auto* ref = dyn_cast<DeclRefExpr>(callee)) {
+      if (!sourceQualifier(ref->getQualifierLoc())) return false;
+      if (isa<UsingShadowDecl>(ref->getFoundDecl())) return fail("using call");
+      for (const auto& arg : ref->template_arguments()) if (!written(arg)) return false;
+    } else if (const auto* ref = dyn_cast<MemberExpr>(callee)) {
+      // A static function can also be called through an evaluated object
+      // expression. That extra expression is outside the integer call grammar.
+      if (!ref->isImplicitAccess()) return fail("call object");
+      if (!sourceQualifier(ref->getQualifierLoc())) return false;
+      for (const auto& arg : ref->template_arguments()) if (!written(arg)) return false;
+    } else if (const auto* ref = dyn_cast<UnresolvedLookupExpr>(callee)) {
+      if (ref->getNumDecls() != 1) return fail("unresolved call");
+      for (const auto& arg : ref->template_arguments()) if (!written(arg)) return false;
+    } else return fail("call provenance");
+    for (auto* arg : call->arguments()) if (!expr(arg)) return false;
+    if (const auto* args = f->getTemplateSpecializationArgs()) for (const auto& arg : args->asArray()) if (!argument(arg)) return false;
+    return proof(body,1,[&] {
+      const auto savedLocals = locals; const bool savedPure = pure;
+      pure = true;
+      for (auto* p : body->parameters()) locals.insert(p);
+      bool ok = stmt(body->getBody());
+      locals = savedLocals; pure = savedPure; return ok;
+    });
+  }
+  bool expr(const Expr* e) {
+    Budget budget(*this); if (!budget) return false;
+    if (!e) return fail("expression");
+    if (a.macro(e->getSourceRange())) return fail("macro");
+    if (auto r = a.range(e->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    if (const auto* subst = dyn_cast<SubstNonTypeTemplateParmExpr>(e)) {
+      parameters.insert(subst->getParameter());
+      // Clang synthesizes an enum-typed IntegerLiteral for a substituted enum
+      // argument. Its written value is certified at the instantiation sites.
+      const bool saved = arithmetic; arithmetic = true;
+      const bool certified = sourceType(subst->getParameter()->getTypeSourceInfo()); arithmetic = saved;
+      if (!certified) return false;
+      if (subst->getParameter()->getType()->isEnumeralType()) return true;
+      return expr(subst->getReplacement());
+    }
+    if (const auto* c = dyn_cast<ConstantExpr>(e)) return expr(c->getSubExpr());
+    if (const auto* p = dyn_cast<ParenExpr>(e)) return expr(p->getSubExpr());
+    if (const auto* list = dyn_cast<InitListExpr>(e)) {
+      if (!integer(e->getType())) return false;
+      if (list->getNumInits() != 1) return fail("integer initialization");
+      return expr(list->getInit(0));
+    }
+    if (const auto* c = dyn_cast<CastExpr>(e)) {
+      const auto kind = c->getCastKind();
+      if (kind == CK_PointerToBoolean && c->getSubExpr()->getType()->isNullPtrType()) return expr(c->getSubExpr());
+      if (kind != CK_NoOp && kind != CK_LValueToRValue && kind != CK_IntegralCast && kind != CK_IntegralToBoolean) return fail("conversion");
+      if (const auto* explicitCast = dyn_cast<ExplicitCastExpr>(c))
+        if (!sourceInteger(explicitCast->getTypeInfoAsWritten())) return false;
+      return integer(c->getType()) && expr(c->getSubExpr());
+    }
+    if (isa<CXXBoolLiteralExpr,CXXNullPtrLiteralExpr>(e)) return true;
+    if (isa<IntegerLiteral>(e)) return integer(e->getType());
+    if (const auto* pack = dyn_cast<SizeOfPackExpr>(e)) { parameters.insert(pack->getPack()); return true; }
+    if (const auto* u = dyn_cast<UnaryExprOrTypeTraitExpr>(e)) {
+      if (u->getKind() != UETT_SizeOf) return fail("alignof");
+      if (!a.model.discardedArmsTargetEqual) return fail("sizeof");
+      QualType t = u->getTypeOfArgument();
+      if (const auto* usingType = dyn_cast<UsingType>(t.getTypePtr())) t = usingType->desugar();
+      const bool saved = sizeOperand; sizeOperand = true;
+      const bool certified = u->isArgumentType() ? sourceType(u->getArgumentTypeInfo()) : expr(u->getArgumentExpr());
+      sizeOperand = saved;
+      if (!certified) return false;
+      if (t->isDependentType()) return true;
+      const auto* b = t->getAs<BuiltinType>();
+      if (!b || b->getKind() == BuiltinType::Bool || b->getKind() == BuiltinType::Int128 || b->getKind() == BuiltinType::UInt128) return fail("sizeof");
+      return b->getKind() == BuiltinType::Float || b->getKind() == BuiltinType::Double || b->getKind() == BuiltinType::LongDouble ||
+             b->getKind() == BuiltinType::Char_S || b->getKind() == BuiltinType::Char_U ||
+             b->getKind() == BuiltinType::WChar_S || b->getKind() == BuiltinType::WChar_U || integer(t);
+    }
+    if (const auto* b = dyn_cast<BinaryOperator>(e)) {
+      // sizeof... is portable even though its language-supplied result type is
+      // size_t. Comparing a count with a small nonnegative literal needs no
+      // assumption about size_t's width. Arithmetic still requires stable widths.
+      if (b->isComparisonOp()) {
+        const auto* left = b->getLHS()->IgnoreParenImpCasts();
+        const auto* right = b->getRHS()->IgnoreParenImpCasts();
+        auto countOrSmall = [](const Expr* x) {
+          const auto* n = dyn_cast<IntegerLiteral>(x);
+          return isa<SizeOfPackExpr>(x) || (n && n->getValue().ule(32767));
+        };
+        if ((isa<SizeOfPackExpr>(left) || isa<SizeOfPackExpr>(right)) && countOrSmall(left) && countOrSmall(right))
+          return expr(left) && expr(right);
+      }
+      if (!pure && b->isAssignmentOp()) return fail("assignment");
+      return expr(b->getLHS()) && expr(b->getRHS()) && integer(b->getLHS()->getType()) && integer(b->getRHS()->getType());
+    }
+    if (const auto* u = dyn_cast<UnaryOperator>(e)) {
+      if (u->isIncrementDecrementOp() && !pure) return fail("increment");
+      if (u->getOpcode() == UO_AddrOf || u->getOpcode() == UO_Deref) return fail("pointer operator");
+      return integer(u->getType()) && expr(u->getSubExpr());
+    }
+    if (const auto* c = dyn_cast<ConditionalOperator>(e)) return expr(c->getCond()) && expr(c->getTrueExpr()) && expr(c->getFalseExpr());
+    if (const auto* d = dyn_cast<DeclRefExpr>(e)) {
+      const auto* decl = d->getDecl();
+      if (integerLimit(decl)) return limitSpelling(d);
+      if (!sourceQualifier(d->getQualifierLoc())) return false;
+      if (decl->getName() == "value") {
+        if (const auto qualifier = d->getQualifier(); qualifier && qualifier.getAsType()) {
+          const auto* spec = dyn_cast<TemplateSpecializationType>(qualifier.getAsType());
+          if (spec && registry(spec->getTemplateName().getAsTemplateDecl())) return type(QualType(spec,0));
+        }
+      }
+      if (locals.contains(decl)) return true;
+      if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(decl)) {
+        parameters.insert(decl);
+        const bool saved = arithmetic; arithmetic = true;
+        const bool ok = sourceType(n->getTypeSourceInfo()); arithmetic = saved; return ok;
+      }
+      if (const auto* item = dyn_cast<EnumConstantDecl>(decl)) {
+        if (!a.user(item->getLocation())) return fail("library enumerator");
+        const auto* owner = cast<EnumDecl>(item->getDeclContext());
+        for (auto* earlier : owner->enumerators()) {
+          if (earlier->getInitExpr() && !expr(earlier->getInitExpr())) return false;
+          if (earlier == item) break;
+        }
+        return true;
+      }
+      if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(decl)) {
+        if (!a.user(v->getLocation()))
+          return traitSpelling(v->getSpecializedTemplate(),d->template_arguments()) && trait(v->getSpecializedTemplate(),v->getTemplateArgs().asArray());
+        for (const auto& arg : d->template_arguments()) if (!written(arg)) return false;
+        if (!defaults(v->getSpecializedTemplate(),d->getNumTemplateArgs())) return false;
+      }
+      if (const auto* v = dyn_cast<VarDecl>(decl)) {
+        if (!a.user(v->getLocation()) || !v->isConstexpr() || !v->getInit()) return fail("variable");
+        return proof(v,2,[&] {
+          if ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()))
+            return sourceAuto(v) && expr(v->getInit());
+          return sourceInteger(v->getTypeSourceInfo()) && expr(v->getInit());
+        });
+      }
+      return fail("reference");
+    }
+    if (const auto* conceptExpr = dyn_cast<ConceptSpecializationExpr>(e)) {
+      const auto* decl = conceptExpr->getNamedConcept();
+      const auto* spelling = conceptExpr->getTemplateArgsAsWritten();
+      if (!a.user(decl->getLocation()))
+        return (!spelling || traitSpelling(decl,spelling->arguments())) && trait(decl,conceptExpr->getTemplateArguments());
+      if (spelling) for (const auto& arg : spelling->arguments()) if (!written(arg)) return false;
+      if (!defaults(decl,spelling ? spelling->getNumTemplateArgs() : 0)) return false;
+      for (const auto& arg : conceptExpr->getTemplateArguments()) if (!argument(arg)) return false;
+      return proof(decl,3,[&] { return expr(decl->getConstraintExpr()); });
+    }
+    if (const auto* call = dyn_cast<CallExpr>(e)) {
+      auto* f = call->getDirectCallee();
+      if (!f) if (const auto* lookup = dyn_cast<UnresolvedLookupExpr>(call->getCallee()->IgnoreParenImpCasts()); lookup && lookup->getNumDecls() == 1)
+        if (const auto* t = dyn_cast<FunctionTemplateDecl>(*lookup->decls_begin())) f = t->getTemplatedDecl();
+      if (!f) if (const auto* dep = dyn_cast<DependentScopeDeclRefExpr>(call->getCallee()->IgnoreParenImpCasts())) {
+        if (dependentLimit(dep)) return call->getNumArgs() == 0 || fail("numeric_limits arguments");
+        const auto qualifier = dep->getQualifier();
+        if (!qualifier || !qualifier.getAsType() || !type(QualType(qualifier.getAsType(),0))) return fail("dependent call");
+        for (auto* arg : call->arguments()) if (!expr(arg)) return false;
+        return true; // Every valued condition is checked again with its resolved callee.
+      }
+      return function(f,call);
+    }
+    if (const auto* lookup = dyn_cast<UnresolvedLookupExpr>(e)) {
+      if (lookup->getNumDecls() != 1 || !lookup->hasExplicitTemplateArgs()) return fail("unresolved lookup");
+      auto* decl = *lookup->decls_begin();
+      const auto* row = registry(decl);
+      if (!row) return fail("library trait " + decl->getNameAsString());
+      const bool saved = category; category = row->classifier == "category";
+      bool ok = true;
+      for (const auto& arg : lookup->template_arguments()) if (!written(arg)) { ok = false; break; }
+      category = saved; return ok;
+    }
+    if (const auto* dep = dyn_cast<DependentScopeDeclRefExpr>(e)) {
+      if (dependentLimit(dep)) return true;
+      if (dep->getDeclName().getAsString() == "value") {
+        if (const auto qualifier = dep->getQualifier(); qualifier && qualifier.getAsType()) {
+          const auto* spec = dyn_cast<TemplateSpecializationType>(qualifier.getAsType());
+          if (spec && registry(spec->getTemplateName().getAsTemplateDecl())) return type(QualType(spec,0));
+        }
+      }
+      return fail("dependent member access");
+    }
+    return fail(isa<RequiresExpr>(e) ? "requires-expression" : isa<LambdaExpr>(e) ? "lambda" : std::string("expression ") + e->getStmtClassName());
+  }
+  bool stmt(const Stmt* s) {
+    Budget budget(*this); if (!budget) return false;
+    if (!s) return true;
+    if (const auto* e = dyn_cast<Expr>(s)) return expr(e);
+    if (const auto* decls = dyn_cast<DeclStmt>(s)) {
+      for (const auto* decl : decls->decls()) {
+        const auto* v = dyn_cast<VarDecl>(decl);
+        if (!v || v->isStaticLocal() || v->getTLSKind() != VarDecl::TLS_None) return fail("constexpr local");
+        if (v->getType()->isReferenceType()) {
+          const auto* ref = v->getInit() ? dyn_cast<DeclRefExpr>(v->getInit()->IgnoreParenImpCasts()) : nullptr;
+          if (!ref || !locals.contains(ref->getDecl()) || !sourceInteger(v->getTypeSourceInfo())) return fail("nonlocal reference");
+        } else if (!sourceInteger(v->getTypeSourceInfo())) return false;
+        if (v->getInit() && !expr(v->getInit())) return false;
+        locals.insert(v);
+      }
+      return true;
+    }
+    if (!isa<CompoundStmt,ReturnStmt,IfStmt,ForStmt,WhileStmt,DoStmt,SwitchStmt,CaseStmt,DefaultStmt,BreakStmt,ContinueStmt,NullStmt>(s)) return fail("constexpr statement");
+    for (const auto* child : s->children()) if (!stmt(child)) return false;
+    return true;
+  }
+  bool sourceAuto(const VarDecl* v) {
+    const auto* info = v->getTypeSourceInfo();
+    if (!info || !v->getInit()) return fail("deduction provenance unavailable");
+    for (auto l = info->getTypeLoc(); !l.isNull(); l = l.getNextTypeLoc()) {
+      if (a.macro(l.getSourceRange())) return fail("macro");
+      if (auto r = a.range(l.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    }
+    return proof(v,4,[&] { return deduction(v->getInit()); });
+  }
+  bool deduction(const Expr* e) {
+    Budget budget(*this); if (!budget) return false;
+    if (!e) return fail("deduction provenance unavailable");
+    if (a.macro(e->getSourceRange())) return fail("macro");
+    if (auto r = a.range(e->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    if (const auto* p = dyn_cast<ParenExpr>(e)) return deduction(p->getSubExpr());
+    if (const auto* c = dyn_cast<ImplicitCastExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<ExprWithCleanups>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<MaterializeTemporaryExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* c = dyn_cast<CXXBindTemporaryExpr>(e)) return deduction(c->getSubExpr());
+    if (const auto* b = dyn_cast<BinaryOperator>(e); b && b->getOpcode() == BO_Comma)
+      return expr(b->getLHS()) && deduction(b->getRHS());
+    if (const auto* r = dyn_cast<DeclRefExpr>(e)) {
+      const auto* v = dyn_cast<VarDecl>(r->getDecl());
+      return v && sourceQualifier(r->getQualifierLoc()) &&
+        ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()) ? sourceAuto(v) : sourceType(v->getTypeSourceInfo()));
+    }
+    if (const auto* c = dyn_cast<CXXTemporaryObjectExpr>(e)) {
+      if (!sourceType(c->getTypeSourceInfo())) return false;
+      for (const auto* arg : c->arguments()) if (!deduction(arg)) return false;
+      return true;
+    }
+    if (const auto* c = dyn_cast<CXXConstructExpr>(e); c && c->getConstructor()->isCopyOrMoveConstructor() && c->getNumArgs() == 1)
+      return deduction(c->getArg(0));
+    if (const auto* c = dyn_cast<CXXFunctionalCastExpr>(e))
+      return sourceType(c->getTypeInfoAsWritten()) && deduction(c->getSubExpr());
+    if (const auto* list = dyn_cast<InitListExpr>(e)) {
+      for (const auto* item : list->inits()) if (!deduction(item)) return false;
+      return true;
+    }
+    return expr(e);
+  }
+  bool provenance(const Decl* d) {
+    Budget budget(*this); if (!budget) return false;
+    if (!d) return true;
+    const TemplateParameterList* params = nullptr;
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      if (const auto* p = f->getPrimaryTemplate()) params = p->getTemplateParameters();
+    } else if (const auto* c = dyn_cast<ClassTemplateSpecializationDecl>(d)) params = c->getSpecializedTemplate()->getTemplateParameters();
+    if (!params) return true;
+    d = d->getCanonicalDecl();
+    return proof(d,6,[&] {
+      const auto found = a.sites.find(d);
+      if (found == a.sites.end() || found->second.empty()) return fail("argument provenance unavailable");
+      bool ok = true;
+      for (const auto& site : found->second) {
+        const bool savedOpaque = opaque; opaque = true;
+        for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
+        if (!ok) break;
+        for (unsigned i = site.arguments.size(); i < params->size(); ++i) {
+          if (site.deductionUnavailable) { ok = fail("deduction provenance unavailable"); break; }
+          const auto found = site.deduced.find(i);
+          if (found != site.deduced.end()) {
+            for (const auto* arg : found->second) if (!deduction(arg)) { ok = false; break; }
+          } else {
+            const auto* p = params->getParam(i);
+            if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
+            else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
+            else ok = fail("argument provenance unavailable");
+          }
+          if (!ok) break;
+        }
+        opaque = savedOpaque;
+        if (!ok) break;
+        for (const auto* enclosing : site.contexts) if (enclosing->getCanonicalDecl() != d && !provenance(enclosing)) { ok = false; break; }
+        if (!ok) break;
+      }
+      return ok;
+    });
+  }
+};
+class Vetoes final : public RecursiveASTVisitor<Vetoes> {
+  Analysis& a;
+  bool before23, nonDependent, nrvo;
+public:
+  std::string reason;
+  Vetoes(Analysis& x, bool dependent, bool classReturn) : a(x), before23(!x.ast.getLangOpts().CPlusPlus23), nonDependent(!dependent), nrvo(classReturn) {}
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitLambdaExpr(LambdaExpr*) { reason = "lambda-expression"; return true; }
+  bool VisitExpr(Expr* e) {
+    if (const auto* c = dyn_cast<ConstantExpr>(e); c && c->isImmediateInvocation()) reason = "consteval reference";
+    return true;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) {
+    if (!a.model.assumeInstantiationEffects && isa<VarTemplateSpecializationDecl>(e->getDecl()) && !e->isValueDependent())
+      reason = "instantiation-effects disabled";
+    if (const auto* f = dyn_cast<FunctionDecl>(e->getDecl())) {
+      if (f->isImmediateFunction()) reason = "consteval reference";
+      if (!a.model.assumeInstantiationEffects && f->getTemplateSpecializationArgs() && !e->isValueDependent()) reason = "instantiation-effects disabled";
+    }
+    return true;
+  }
+  bool VisitCallExpr(CallExpr* e) {
+    if (const auto* f = e->getDirectCallee(); f && f->isImmediateFunction()) reason = "consteval reference";
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    if (e->getConstructor()->isImmediateFunction()) reason = "consteval reference";
+    if (!a.model.assumeInstantiationEffects && !e->isTypeDependent() &&
+        isa<ClassTemplateSpecializationDecl>(e->getConstructor()->getParent())) reason = "instantiation-effects disabled";
+    return true;
+  }
+  bool VisitReturnStmt(ReturnStmt*) { if (nrvo) reason = "NRVO return"; return true; }
+  bool VisitStmt(Stmt* s) {
+    if (before23 && nonDependent && isa<GotoStmt,IndirectGotoStmt,CXXTryStmt,AsmStmt>(s)) reason = "implicit constexpr before C++23";
+    return true;
+  }
+  bool VisitVarDecl(VarDecl* d) {
+    if (before23 && nonDependent && (d->isStaticLocal() || d->getTLSKind() != VarDecl::TLS_None || !d->getType()->isLiteralType(a.ast)))
+      reason = "implicit constexpr before C++23";
+    return true;
+  }
+  bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) {
+    if (!a.model.assumeInstantiationEffects && !e->isValueDependent()) reason = "instantiation-effects disabled";
+    return true;
+  }
+  bool VisitTypeLoc(TypeLoc l) {
+    if (!a.model.assumeInstantiationEffects && !l.getType()->isDependentType() &&
+        (l.getType()->getAs<TemplateSpecializationType>() || isa_and_nonnull<ClassTemplateSpecializationDecl>(l.getType()->getAsCXXRecordDecl())))
+      reason = "instantiation-effects disabled";
+    return true;
+  }
+};
+
+void decide(Analysis& a) {
+  for (std::size_t next = 0; next < a.systemOrder.size(); ++next) {
+    const auto from = a.systemOrder[next];
+    const auto found = a.edges.find(from);
+    if (found != a.edges.end()) for (const auto target : found->second)
+      if (a.system.emplace(target,from).second) {
+        a.systemOrder.push_back(target);
+        if (a.tracing) {
+          std::ostringstream out;
+          out << "reach " << std::quoted(a.traceNode(target)) << " from=" << std::quoted(a.traceNode(from));
+          a.model.discardedArmsTrace.push_back(out.str());
+        }
+      }
+  }
+  for (const auto& [at,instances] : a.groups) {
+    // Prefer the complete source pattern: Clang may replace discarded instance
+    // bodies by empty compound statements with the same source endpoints.
+    const Instance* source = &instances.front();
+    for (const auto& i : instances) if (i.value < 0) { source = &i; break; }
+    auto* s = source->stmt;
+    const auto condition = a.range(s->getCond()->getSourceRange());
+    if (!condition) continue;
+    bool yes = false, no = false;
+    std::vector<int> values;
+    for (const auto& i : instances) { values.push_back(i.value); yes |= i.value == 1; no |= i.value == 0; }
+    for (bool thenArm : {true,false}) {
+      // One decision per if-token location. A unanimous value identifies the
+      // discarded candidate; without one, the then range represents the kept
+      // location (the reason applies to both arms).
+      if (yes != no ? thenArm == yes : !thenArm) continue;
+      auto* arm = thenArm ? s->getThen() : s->getElse();
+      if (!arm) continue;
+      auto range = a.range(arm->getSourceRange());
+      if (!range) continue;
+      // SourceRange ends at the last expression token for expression/return
+      // statements. A replacement also owns their terminating semicolon.
+      if (!isa<CompoundStmt>(arm)) {
+        auto p = range->end;
+        while (p < a.model.text.size() && (a.model.text[p] == ' ' || a.model.text[p] == '\t')) ++p;
+        if (p < a.model.text.size() && a.model.text[p] == ';') range->end = p+1;
+      }
+      ConstexprArm result;
+      result.ifOffset = at; result.arm = *range; result.condition = *condition;
+      result.thenArm = thenArm; result.chain = !thenArm && isa<IfStmt>(arm);
+      result.instances = values;
+      result.instanceCount = std::count_if(values.begin(),values.end(),[](int v) { return v >= 0; });
+      const auto line = 1 + std::count(a.model.text.begin(),a.model.text.begin()+range->begin,'\n');
+      if (static_cast<std::size_t>(line) <= a.model.lineMap.size()) result.original = a.model.lineMap[line-1];
+      std::string reason;
+      if (!yes && !no) reason = "never instantiated";
+      else if (yes && no) reason = "both values";
+      if (reason.empty()) {
+        for (const auto& i : instances) for (const auto* d : i.contexts) {
+          if (a.system.contains(Node{pattern(d)}) && reason.empty()) reason = a.systemReason(pattern(d));
+          if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+            if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && m->isVirtual() && m->getParent()->isTemplated())
+              reason = "virtual member";
+            if (isa_and_nonnull<CoroutineBodyStmt>(f->getBody())) reason = "coroutine";
+            if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && m->getParent()->isLambda() &&
+                m->getParent()->getLambdaCaptureDefault() != LCD_None) reason = "capture-default lambda";
+          }
+        }
+      }
+      if (reason.empty() && s->getConditionVariable()) reason = "condition declaration";
+      if (reason.empty() && (a.macro(s->getIfLoc()) || a.macro(s->getCond()->getBeginLoc()) || a.macro(arm->getBeginLoc()) ||
+                             a.crosses(*condition) || a.crosses(*range))) reason = "macro";
+      if (reason.empty()) {
+        bool templateContext = false, classReturn = false;
+        for (auto* d : source->contexts) {
+          if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+            templateContext |= f->isTemplated();
+            classReturn = f->getReturnType()->isRecordType();
+          }
+          templateContext |= isa<ClassTemplateDecl,ClassTemplateSpecializationDecl,FunctionTemplateDecl>(d);
+        }
+        Vetoes veto(a,s->getCond()->isValueDependent(),classReturn && !templateContext);
+        veto.TraverseStmt(arm); reason = veto.reason;
+      }
+      if (reason.empty()) {
+        Portable portable{a};
+        if (!portable.expr(s->getCond())) reason = portable.reason;
+        else {
+          for (const auto& i : instances) if (i.value >= 0 && !portable.expr(i.stmt->getCond())) { reason = portable.reason; break; }
+        }
+        if (reason.empty() && !portable.parameters.empty()) {
+          portable.category = portable.categoryOnly;
+          for (const auto& i : instances) if (i.value >= 0) {
+            for (const auto* d : i.contexts) if (!portable.provenance(d)) { reason = portable.reason; break; }
+            if (!reason.empty()) break;
+          }
+        }
+      }
+      if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
+      result.wouldRemove = reason.empty();
+      result.reason = reason.empty() ? "discarded in " + std::to_string(result.instanceCount) + " instances" : reason;
+      a.model.constexprArms.push_back(std::move(result));
+    }
+  }
+  // An outer dead arm subsumes all nested decisions, before counting bytes.
+  auto all = std::move(a.model.constexprArms);
+  for (auto& arm : all) {
+    bool nested = false;
+    for (const auto& outer : all) if (outer.wouldRemove && outer.ifOffset != arm.ifOffset &&
+        outer.arm.begin <= arm.ifOffset && arm.arm.end <= outer.arm.end) { nested = true; break; }
+    if (!nested) a.model.constexprArms.push_back(arm);
+  }
+}
+} // namespace
+void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+  // HandleTranslationUnit runs after Sema::ActOnEndOfTranslationUnit has
+  // drained pending instantiations. Inspect that final AST without creating
+  // instantiations as a side effect of certification.
+  model.constexprArms.clear();
+  model.discardedArmsTrace.clear();
+  if (!model.assumeDiscardedArms) return;
+  Analysis analysis{model,compiler,macros};
+  model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
+  SystemEvaluations evaluations(analysis);
+  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  evaluations.finish();
+  ConstexprArms visitor(analysis,evaluations);
+  visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  visitor.resolveDependentReferences();
+  analysis.closeRecords();
+  decide(analysis);
+}
+} // namespace distill

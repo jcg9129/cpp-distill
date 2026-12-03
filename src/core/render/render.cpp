@@ -578,6 +578,7 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
     auto& p = out.provenance;
     p.text.clear(); p.lineMap.clear(); p.generatedMarkers.clear(); p.sourceDirectives.clear();
     p.keepOffsets.clear(); p.annotations.clear(); p.expansions.clear();
+    p.constexprArms.clear(); // Analysis ranges belong to the immutable flat buffer.
     SourceLocation current{"",1};
     auto append = [&](std::string_view bytes, std::optional<SourceLocation> at) {
       if (bytes.size() > 128 * 1024 * 1024 - p.text.size()) throw Error{"rendered output size limit exceeded"};

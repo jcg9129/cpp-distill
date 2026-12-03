@@ -4,7 +4,7 @@ target_link_libraries(distill_test_helper PRIVATE distill_core)
 if(WIN32)
   target_compile_definitions(distill_test_helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
-add_executable(distill_unit_tests main.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp option_model_test.cpp prune_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
+add_executable(distill_unit_tests main.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp option_model_test.cpp prune_test.cpp portable_traits_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
 target_link_libraries(distill_unit_tests PRIVATE distill_core distill_test_evaluate)
 # Both Linux entries in ci.yml (posix_spawn and fork) run the full equivalence
 # matrices. Other platforms keep representative success, failure and fallback
@@ -89,3 +89,7 @@ if(TARGET distill)
     "${PROJECT_SOURCE_DIR}/tests/unit/fixtures/profile")
   set_tests_properties(judge_diagnostic_cli PROPERTIES TIMEOUT 60)
 endif()
+
+add_test(NAME portable_traits_generator COMMAND "${Python3_EXECUTABLE}"
+  "${PROJECT_SOURCE_DIR}/ci/names/portable_traits.py" --check)
+set_tests_properties(portable_traits_generator PROPERTIES TIMEOUT 20)

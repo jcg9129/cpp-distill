@@ -54,3 +54,100 @@ Assessment: no finding changes the recommendation. Finding 2 was a real hole in
 the fail-closed claim. The vetoes reduce the estimated gain slightly; the lambda
 veto matters most for `ds/` code. A third review on the implementation diff is
 planned before merge.
+
+## System-use certification (three `codex-run ask` rounds, 2026-12-02)
+
+The first implementation, measured on atl (x86_64 CI run 46971352640),
+removed nothing. Most kept arms were "system instantiation": `std::vector<mod_int>`
+and lambdas passed to library code tainted every reachable entity. Three rounds
+of Codex review then shaped the rule now in design.md §4.7 D3g "*System use.*".
+
+1. **Narrowing to "system code chooses template arguments", at specialization
+   granularity: unsound.** A conforming `std::reduce` may call a user class's
+   member template `operator()<int,int>` instead of its non-template overload,
+   which forms new specializations downstream. Dormant dependencies inside
+   discarded or uninstantiated code (`callback<long>` reaching `leaf<long>`)
+   need propagation at template level. Both counterexamples became fixtures.
+2. **R plus seeds S1–S4, with already-instantiated non-template members as
+   non-seeds: accepted after fixes.** Codex's other counterexamples:
+   - `f<sizeof(std::string)>()` is already caught by the argument rule.
+   - An iterator proxy reachable only through `operator++(int)`'s return type
+     led to R closing over member signatures.
+   - Whether unused virtual members of class templates are instantiated is
+     unspecified, so arms inside them are kept.
+   - Variable-template specializations were added to S4, and constraint,
+     `noexcept` and `explicit(bool)` dependencies to the edges.
+3. **Enclosing classes contribute friends only, and propagation stops at
+   completed bodies: accepted in a narrower form.**
+   - Bases still close R, because inherited members are reachable from a
+     derived object.
+   - The cutoff applies only to definitions whose instantiation completed,
+     checked after end-of-TU pending instantiations.
+   - Default arguments, default member initializers and specifications are
+     separate nodes. Counterexample: `f(int x = deferred_default<T>())`,
+     already instantiated through `f(7)`, can still be called by new code as
+     `f()`.
+
+Assessment: the rule is now a closed-world argument over the parse's own
+instantiations, plus every route by which a different conforming library can
+add instantiations. Its residual risk is incompleteness in the implementation's
+edge collection. That is mitigated by the tripwire and by the
+pruned-without-A16 fallback.
+
+## A17 `standard-trait-fidelity` draft (`codex-run ask`, 2026-12-03)
+
+The user approved a new assumption so that expression-testing standard traits
+named in user code (`requires std::constructible_from<top_tree_impl, Args...>`)
+stop putting their arguments in R. Codex reviewed the draft text: "I would not
+accept A17 as written." The draft was not committed.
+
+1. **Equal results do not imply equal instantiations.** [temp.inst] makes it
+   unspecified whether a class template is instantiated when overload
+   resolution can pick the winner without it. Example: `Target(C<B>*)` and
+   `Target(Base*)`, queried as `constructible_from<Target, C<B>*>`. One
+   implementation completes `C<B>` to check the derived-to-base conversion,
+   and a member `int m[extent<B>()]` then needs `extent<B>()`; the parse may
+   not. Variants: dependent default arguments, `noexcept` specifications and
+   constraints reached through completion. Unused virtual members are a
+   second latitude. With all arguments stable, the draft still fails.
+2. **Arguments.** Deduced packs need the argument rule's provenance (an
+   argument deduced from `v.begin()` or `v[0]` on a `vector<bool>`
+   is a library type). A registered container must stay opaque except for
+   individually approved projections; the mutable `vector<bool>` reference is
+   a library proxy; `const span<T>` has mutable references.
+3. **Reachability.** Correct in principle, but exemptions must attach to use
+   edges, not to specializations. Library-internal traits demanded only as a
+   dependency of an exempt user query must be distinguished from the same
+   trait reached on an ordinary library path. If recording semantic uses
+   (cache hits, constraint satisfaction, rejected candidates) is impractical,
+   unknown coverage must fall back to A16-only.
+4. **Per-trait seed rules instead of a whole-query exemption.** For
+   construction queries, seed the constructor and conversion candidates and
+   class-completion dependencies (constraints, defaults, `explicit(bool)`,
+   exception specifications) instead of every member template of the class.
+   `invocable` can instantiate deduced-return-type bodies; `common_reference`,
+   `enable_borrowed_range` and the `disable_sized_*` switches stay S4.
+
+Assessment: agreed. A17 is being redesigned as per-trait seed rules. First,
+an upper-bound measurement (exempting all user-named query traits) checks
+whether atl gains enough to justify that work.
+
+### Upper-bound measurement (2026-12-03)
+
+Experiment switch `DISTILL_D3G_EXPERIMENT_QUERY_EXEMPT=1` (Codex, not
+committed) exempted, generously and unsoundly, every reference made while
+evaluating a standard trait or concept named in user code. Report:
+`~/.cache/distill-build/d3g-query-ub/report.md` (VM-local).
+
+- Top-tree: `top_tree_impl` leaves R and the 41 "system instantiation"
+  decisions drop to 0, but every one of those arms is then kept by the
+  portable-condition classifier: builtin integer identity 14 (strict facts on
+  the ARM64 parse), type provenance unavailable 18, dependent member access 3,
+  requires-expression 2, library traits 4. Would-remove: 0.
+- Series: unchanged (10 system instantiation). `mod_int` joins R through
+  `std::_Destroy` (vector destruction) → `is_trivially_destructible` →
+  `__type_identity`, a library body: legitimate system use for any element
+  type of a `std::vector`.
+
+Decision: A17 is dropped. Even the unsound best case removes nothing on
+atl; per-trait seed rules would not pay for their soundness argument.

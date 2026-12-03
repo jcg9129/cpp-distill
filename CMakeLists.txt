@@ -49,6 +49,7 @@ add_library(distill_core STATIC
   src/core/resolve/resolve.cpp
   src/core/resolve/requirements.cpp
   src/core/lex/scan.cpp
+  src/core/names/portable_traits.cpp
   src/core/names/adl.cpp
   src/core/prune/prune.cpp
   src/core/prune/protocol.cpp
@@ -122,7 +123,7 @@ if(DISTILL_LLVM_DIR AND NOT DISTILL_PROFILE_ONLY)
     DEPENDS distill_embed_resources ${RESOURCE_DEPENDS} VERBATIM)
   add_library(distill_resources STATIC ${GENERATED_FILES})
   target_include_directories(distill_resources PRIVATE spike)
-  add_library(distill_clang STATIC src/clang/evaluate.cpp src/clang/prune_extract.cpp)
+  add_library(distill_clang STATIC src/clang/evaluate.cpp src/clang/prune_extract.cpp src/clang/constexpr_arms.cpp)
   target_include_directories(distill_clang PRIVATE spike)
   target_include_directories(distill_clang SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
   target_link_libraries(distill_clang PUBLIC distill_core PRIVATE distill_resources clangFrontend clangParse clangSema clangAST clangLex clangBasic)

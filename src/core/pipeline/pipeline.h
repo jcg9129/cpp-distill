@@ -8,6 +8,7 @@ Result<std::vector<RunSample>> collectRunSamples(const std::vector<std::string>&
                                                 const std::filesystem::path& cwd);
 struct DistillOptions {
   bool noPrune = false, mergeOnly = false, stripComments = false;
+  bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;
   // Implies comment stripping, marker omission and checked compaction.
   bool shortenNames = false;

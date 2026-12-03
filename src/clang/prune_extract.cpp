@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/prune_extract.h"
+#include "clang/constexpr_arms.h"
 #include "core/names/names.h"
 #include "core/render/shorten_names.h"
 #include "core/library/library.h"
@@ -1133,6 +1134,9 @@ class Dependencies final : public RecursiveASTVisitor<Dependencies> {
     return inertExpr(init) && trivialStorageType(v->getType());
   }
   std::set<const VarDecl*> inertActive;
+  // Preserve the existing depth-sensitive proof while sharing repeated DAG
+  // suffixes. D3g's bounded classifier runs after this retention analysis.
+  std::set<std::pair<const VarDecl*,unsigned>> inertCompleted;
   bool inertExpr(const Expr* expr, unsigned depth = 0) {
     if (!expr) return true;
     if (depth > 100 || expr->isValueDependent()) return false;
@@ -1141,8 +1145,11 @@ class Dependencies final : public RecursiveASTVisitor<Dependencies> {
     if (const auto* ref = dyn_cast<DeclRefExpr>(expr)) {
       if (isa<EnumConstantDecl>(ref->getDecl())) return true;
       if (const auto* v = dyn_cast<VarDecl>(ref->getDecl())) {
+        if (inertCompleted.contains({v,depth})) return true;
         if (!v->getType().isConstQualified() || v->getType().isVolatileQualified() || !inertActive.insert(v).second) return false;
-        const bool result = inertType(v->getType()) && safeSystemMacros(v) && inertExpr(v->getInit(),depth+1); inertActive.erase(v); return result;
+        const bool result = inertType(v->getType()) && safeSystemMacros(v) && inertExpr(v->getInit(),depth+1); inertActive.erase(v);
+        if (result) inertCompleted.insert({v,depth});
+        return result;
       }
       return false;
     }
@@ -1622,6 +1629,7 @@ public:
       e.partitionMembers();
     }
     e.normalizeRanges();
+    analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
     for (auto [d,id] : e.declarations) {

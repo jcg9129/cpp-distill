@@ -1653,15 +1653,95 @@ Eligibility is decided from the AST before retention and does not depend on it:
   valued instance is false (a non-template statement counts as one instance);
   an else-arm likewise for true. A location seen only as a pattern is never
   instantiated and keeps both arms: an empty instance set certifies nothing.
-- *System use.* A point of instantiation does not identify every use, so
-  certification is by use provenance. A templated entity keeps its arms if any
-  specialization of it, or of an enclosing template, is referenced from system
-  code anywhere in the TU AST (including instantiated system bodies and implicit
-  calls); if it, or an enclosing class template, appears as a template argument
-  of a system template; or if its instance lies inside a pattern already
-  uncertified this way (fixpoint over patterns). This holds even when the
-  specialization was first instantiated from user code. AST edges from system
-  code remain positive evidence only.
+- *System use.* A different conforming library can make the judge instantiate
+  user code the parse never instantiated, but only in two ways: by forming new
+  specializations of user templates, or by instantiating members that exist
+  but were not instantiated. A member body the parse has already instantiated
+  for a given specialization is fixed, so calls to it from library code
+  instantiate nothing new; library-dependent values inside it are covered by
+  the argument rule. Certification therefore works on a set R and seeds
+  S1–S4, all reviewed with Codex on 2026-12-02 (see the `-codex.md` review):
+  - *R*: every user class, closure type and class-template specialization
+    that system code references in any way: through a member, as a template
+    argument of a system template, as an element type, or through an implicit
+    call. R is closed under the types of bases (inherited members are
+    reachable from a derived object), non-static and static data members,
+    variant members, and member function signatures (return and parameter
+    types, pointees and referents, aliases). Enclosing classes and other
+    ADL-associated classes (including the classes of type template arguments)
+    do *not* join R. A user type that system code references only as a
+    template argument of an *opaque standard trait* does not join R either.
+    The opaque traits are the registry rows with classifier `category`,
+    `identity`, `base` or `transform`, plus `enable_if`, `conditional`,
+    `type_identity` and their `_t`/`_v` forms, and the standard concepts
+    `same_as`, `derived_from`, `integral`, `signed_integral`,
+    `unsigned_integral` and `floating_point`. The standard specifies their
+    results from type category, identity and derivation alone, so they never
+    name or call members of their arguments. Concepts and traits that test
+    expressions or operations (`constructible_from`, `invocable`,
+    `is_nothrow_*`, ranges concepts) still put their arguments in R.
+    Their friend functions (hidden friends and friend
+    templates) are seeds under S1 or S2, because ADL on an object of a class
+    in R can find them; their other members are reachable only through names
+    already covered by these rules.
+  - *S1*: every user function template, member function template,
+    generic-lambda call operator, conversion-function template, constructor
+    template and deduction guide that is a member of a class in R, or is
+    referenced from system code. Functions found by ADL (namespace-scope
+    functions in associated namespaces, and friends of the class or of its
+    associated classes) are seeds only when their name is an operator or is
+    on the A6 ADL list, since under A6 library code reaches user functions by
+    ADL only through those names. All specializations of a seed count, at
+    template level.
+  - *S2*: every non-template member of a class in R that the parse did not
+    instantiate, including implicitly declared or defaulted special members
+    and hidden friends, and the default arguments, default member
+    initializers and static data member initializers of classes in R that
+    were not instantiated.
+  - *S3*: every user class or variable template that system code names with
+    arguments it computes, and every user template passed as a template
+    template argument to a system template.
+  - *S4*: user specializations of system class or variable templates
+    (`std::hash<UserT>`, `tuple_size`, `enable_borrowed_range`, `formatter`).
+    Their members and initializers are treated as in R (S1/S2), and their
+    variable initializers are seeds.
+  - *Not seeds*: non-template members of classes in R that the parse already
+    instantiated, even when system code calls them.
+
+  From every seed, reference edges are followed at template (pattern) level
+  to a fixpoint. *Completed-body cutoff*: an edge stops at the body of an
+  entity when the reference is non-dependent (it names that exact
+  non-template function, or that non-template member of a specific class
+  specialization) and the parse has completed instantiating that definition,
+  checked after end-of-TU pending instantiations; a declaration, an attached
+  pattern, or a started or queued instantiation does not count. The
+  completed body is already covered, so no new instantiation can arise
+  through it. Default arguments, default member initializers, static data
+  member initializers, and `noexcept` and constraint specifications are
+  separate nodes that are reached even when the body cutoff applies, because
+  a new call site can require an unused default argument (Codex review).
+  Dependent names in system templates are not resolved by name. The concrete
+  references in instantiated system code are traversed, and what a different
+  library could do with a user type is covered by R and the seeds, so
+  resolving them by name adds only spurious seeds. For example, the dependent
+  `value` in a library trait does not reach a user parameter named `value`. The edges include references in instantiated code,
+  references in discarded or uninstantiated code of *user* templates
+  (unresolved and dependent names resolved to every user declaration with
+  that name, as in rule 5),
+  default arguments and default template arguments, constraints, `noexcept`
+  and `explicit(bool)` specifications, and member types. An arm location is
+  kept if its enclosing templated entity, or an enclosing template, is
+  reached. The report gives the first seed: `system instantiation via
+  <declaration> <file:line>`. Classification runs after Clang has drained its
+  end-of-TU pending instantiations. For diagnostics, `DISTILL_D3G_TRACE=1`
+  adds a system-use trace to the report: each R class's first reference kind,
+  system declaration and file:line, closure parent, the R class responsible
+  for each S1/S2 seed, and the first-discovery paths from seeds. R ids are
+  local to the report. This trace changes no analysis decision or source output.
+- *Virtual members.* Whether an otherwise unused virtual member function of a
+  class template specialization is instantiated is unspecified
+  ([temp.inst]), so a judge compiler may instantiate one the parse did not.
+  Arms inside virtual member functions of templated classes are kept.
 - *Portable conditions.* A positive whitelist over the pattern condition,
   recursive with taint propagation: integer/bool literals, user enumerators
   whose own initializer and every earlier enumerator's in the same enum are
@@ -1725,6 +1805,18 @@ Eligibility is decided from the AST before retention and does not depend on it:
   `char16_t`, `char32_t`, `float`, `double` and cv/ref/pointer/array/function
   types. Library class types are not stable: the standard leaves identities
   such as `set<T>::iterator` vs `const_iterator` and the chrono clocks open.
+  One registry exception (user scope 2026-12-02, for atl's
+  `series_coefficient_t<R> = std::ranges::range_value_t<R const>`): a
+  specialization of a *registered standard container template* (`vector`,
+  `deque`, `array`, `span`; rows with classifier `container`) whose written
+  arguments are stable, with the default allocator, and cv-qualified or not,
+  is stable as an opaque argument. The only properties of it that a condition
+  may use are the registry rows with classifier `element`:
+  `std::ranges::range_value_t<R>`, `std::iter_value_t<std::ranges::iterator_t<R>>`
+  and `typename R::value_type`. The standard fixes each of these to the
+  element type ([sequence.reqmts], [container.reqmts], [range.prim]).
+  Everything else about such a type (`sizeof`, iterator identity,
+  `size_type`, concepts) stays tainted.
   Stability is checked by *provenance*, not by the resulting type or value. The
   argument as written at each instantiation site (explicit argument, default
   argument, or the written expression it was deduced from) must classify as
