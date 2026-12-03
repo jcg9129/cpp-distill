@@ -93,3 +93,41 @@ instantiations, plus every route by which a different conforming library can
 add instantiations. Its residual risk is incompleteness in the implementation's
 edge collection. That is mitigated by the tripwire and by the
 pruned-without-A16 fallback.
+
+## A17 `standard-trait-fidelity` draft (`codex-run ask`, 2026-12-03)
+
+The user approved a new assumption so that expression-testing standard traits
+named in user code (`requires std::constructible_from<top_tree_impl, Args...>`)
+stop putting their arguments in R. Codex reviewed the draft text: "I would not
+accept A17 as written." The draft was not committed.
+
+1. **Equal results do not imply equal instantiations.** [temp.inst] makes it
+   unspecified whether a class template is instantiated when overload
+   resolution can pick the winner without it. Example: `Target(C<B>*)` and
+   `Target(Base*)`, queried as `constructible_from<Target, C<B>*>`. One
+   implementation completes `C<B>` to check the derived-to-base conversion,
+   and a member `int m[extent<B>()]` then needs `extent<B>()`; the parse may
+   not. Variants: dependent default arguments, `noexcept` specifications and
+   constraints reached through completion. Unused virtual members are a
+   second latitude. With all arguments stable, the draft still fails.
+2. **Arguments.** Deduced packs need the argument rule's provenance (an
+   argument deduced from `v.begin()` or `v[0]` on a `vector<bool>`
+   is a library type). A registered container must stay opaque except for
+   individually approved projections; the mutable `vector<bool>` reference is
+   a library proxy; `const span<T>` has mutable references.
+3. **Reachability.** Correct in principle, but exemptions must attach to use
+   edges, not to specializations. Library-internal traits demanded only as a
+   dependency of an exempt user query must be distinguished from the same
+   trait reached on an ordinary library path. If recording semantic uses
+   (cache hits, constraint satisfaction, rejected candidates) is impractical,
+   unknown coverage must fall back to A16-only.
+4. **Per-trait seed rules instead of a whole-query exemption.** For
+   construction queries, seed the constructor and conversion candidates and
+   class-completion dependencies (constraints, defaults, `explicit(bool)`,
+   exception specifications) instead of every member template of the class.
+   `invocable` can instantiate deduced-return-type bodies; `common_reference`,
+   `enable_borrowed_range` and the `disable_sized_*` switches stay S4.
+
+Assessment: agreed. A17 is being redesigned as per-trait seed rules. First,
+an upper-bound measurement (exempting all user-named query traits) checks
+whether atl gains enough to justify that work.
