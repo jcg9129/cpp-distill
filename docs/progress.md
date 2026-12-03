@@ -1728,3 +1728,76 @@ Removed `d3g-port/{build,sdk,atl,venv,pip-cache}`, intermediate outputs,
 generated sources/binaries and repository Python caches. Kept the original
 `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` archive and measurement reports/logs.
 No untracked repository files remain. No commit was made.
+
+### Implementation notes (D3g portability review fixes)
+
+Alias binding now peels type sugar on both sides without canonicalizing away
+written template arguments or their default markers. Substitution proofs retain
+member typedef sugar so their owning specialization is checked even through a
+namespace alias that uses the member alias as an argument. A pack expansion must
+have an exact instantiated argument list at that site; missing or still-dependent
+expansion arity taints the proof instead of counting one argument per spelling.
+Defaults actually used by the underlying template are checked at their source.
+The source whitelist still checks the original spelling, including rejected
+`decltype`/deduction forms.
+
+Qualified static constexpr member certification now requires the specialization's
+definition to be instantiated from its primary template. A whole-translation-unit
+inventory rejects any declared partial or explicit specialization, including
+forward declarations and declarations after the lookup. Member class templates
+are traced through their enclosing instances and source templates; member
+aliases and alias templates check both their enclosing definition and the reached
+specialization. Explicitly specialized member-template definitions also taint
+that source template's family. This is the conservative rule recorded in
+§4.7; initializer and argument provenance checks still apply.
+
+Added 21 fixtures each to D3g and D3h: empty/nonempty qualified alias packs,
+used versus explicitly supplied defaults, unresolved pattern expansion arity,
+selected and competing constrained partials, late partial/explicit declarations,
+member template and enclosing-instance selection, member aliases/alias
+templates, and namespace aliases with member-alias arguments. Primary-only
+positive fixtures, including the existing ATL-like alias/default/member chain,
+remain certified. The member review example was
+certified before the fix and is now kept. With the pinned LLVM 23.1.5 SDK, the
+qualified empty-pack review example already reports `sizeof` taint; its regression
+and the new fail-closed arity rule preserve that outcome.
+
+Re-ran all four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, freshly cloned into
+`~/.cache/distill-build/d3g-port/atl`, with `--judge cses` on native ARM64.
+Counts compare the PR head immediately before these review fixes with the final
+classifier (including restoration/enclosing-declaration effects):
+
+| Example | Arms before: kept / replaced | Arms after: kept / replaced | D3h would-remove before / after |
+| --- | ---: | ---: | ---: |
+| basic | 55 / 9 | 55 / 9 | 0 / 0 |
+| subtree | 55 / 6 | 55 / 6 | 0 / 0 |
+| path | 61 / 0 | 61 / 0 | 0 / 0 |
+| diameter | 58 / 6 | 58 / 6 | 0 / 0 |
+
+All eight generated programs (four before, four after) compiled with GCC 15.2
+and matched the checked-in `.out` files. Commands, counts, reasons and runtime
+results are in `~/.cache/distill-build/d3g-port/review-measurements-{before,after}.json`;
+reports and logs remain in `review-{before,after}/` beside them.
+
+Validation used the retained SHA256-verified LLVM **23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` builds and
+`ulimit -v 6000000`. Configure/build/full-suite hard limits were
+180/900/1,200 seconds; individual CTest entry limits were unchanged. The full
+suite ran serially to avoid the contention recorded in the preceding notes.
+
+Final complete CTest: **115/115 passed**, zero failures, **658.63 seconds**.
+This includes **328/328 D3g cases**, **138/138 D3h cases**, **30/30 GCC/Clang
+arm pipeline fixtures**, **149/149 extraction cases**, **117/117 extraction-model
+cases** (1,102 checks), and **75/75 CLI cases** (651 checks). The final arm suite
+took 85.75 seconds under its unchanged 120-second limit. Exact verification and
+full test output remain in `review-verification.json`, `review-ctest.log` and
+`review-ctest-details.log` under the cache directory above.
+
+Removed `d3g-port/{build,sdk,atl}`, all eight generated corpus sources/binaries,
+the temporary measurement script, and repository Python caches. Kept the
+original SDK tarball at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` and the
+measurement/verification reports and logs. `review-cleanup.json` records every
+removal. No untracked repository files remain; `git diff --check` passes. No
+commit was made.

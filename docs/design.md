@@ -1762,9 +1762,14 @@ Eligibility is decided from the AST before retention and does not depend on it:
   portable, `nullptr`, `sizeof...`; user `constexpr`/`inline constexpr` variables and static
   data members with portable initializers. A qualified reference into a user
   class-template specialization is permitted when every instance resolves to
-  a user static constexpr data member, its initializer is recursively portable
-  (with cycle detection), and the qualifier's arguments satisfy the argument
-  rule. Only this member lookup may defer from the pattern to the instances;
+  a user static constexpr data member, the specialization's definition was
+  instantiated from the primary template, and the class template has no partial
+  or explicit specializations declared anywhere in the translation unit. This
+  also applies to enclosing instances of member class templates and to
+  specializations reached through member aliases. The initializer must be
+  recursively portable (with cycle detection), and the qualifier's arguments
+  must satisfy the argument rule. Only this member lookup may defer from the
+  pattern to the instances;
   library members, non-constexpr members and functions get no such exception.
   Also admitted: user concepts with portable constraint expressions;
   *trivial accessors*: a call to a `constexpr` (not `consteval`) user

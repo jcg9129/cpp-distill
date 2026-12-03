@@ -95,6 +95,7 @@ struct Analysis {
   std::map<std::size_t,std::vector<Instance>> groups;
   std::map<const Decl*,std::vector<Site>> sites;
   std::set<const Decl*> classDeductions;
+  std::set<const ClassTemplateDecl*> specializedClasses;
   std::map<Node,std::vector<Node>> edges;
   std::set<const FunctionDecl*> activeBodies;
   unsigned statementDepth = 0;
@@ -1036,7 +1037,20 @@ public:
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
     return true;
   }
+  void specializedClass(const ClassTemplateDecl* primary) {
+    while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
+    a.specializedClasses.insert(primary->getCanonicalDecl());
+  }
+  bool VisitClassTemplateDecl(ClassTemplateDecl* d) {
+    if (d->isMemberSpecialization()) specializedClass(d);
+    return true;
+  }
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
+    // Collect from the whole TU, including declarations after a lookup and
+    // specializations of a member template in other enclosing instances.
+    if (isa<ClassTemplatePartialSpecializationDecl>(d) || d->isExplicitSpecialization()) {
+      specializedClass(d->getSpecializedTemplate());
+    }
     auto origin = trace("template argument of a system template",d->getLocation(),d->getSpecializedTemplate());
     if (!a.user(d->getSpecializedTemplate()->getLocation())) {
       if (!opaqueTrait(a,d)) for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
@@ -1131,14 +1145,30 @@ struct Portable {
     default: return fail("template argument");
     }
   }
+  QualType bindingType(QualType t) {
+    Budget budget(*this); if (!budget) return {};
+    // Binding is structural, not a certificate: sourceLoc still checks the
+    // original spelling. Peel sugar (including qualified/elaborated spellings)
+    // on either side, but preserve template specializations for argument and
+    // alias provenance. Never canonicalize away their defaulted arguments.
+    if (t.isNull() || isa<TemplateSpecializationType>(t.getTypePtr())) return t;
+    const auto desugared = t.getSingleStepDesugaredType(a.ast);
+    return desugared == t ? t : bindingType(desugared);
+  }
   bool bindTypes(QualType written, QualType instantiated) {
     Budget budget(*this); if (!budget) return false;
     if (written.isNull() || instantiated.isNull() || written == instantiated) return true;
+    written = bindingType(written);
+    if (written.isNull()) return false;
     const auto* w = written.getTypePtr();
     // Only resolve forms whose original spelling sourceLoc certifies. In
     // particular a folded decltype/auto must not bypass the type whitelist.
     if (isa<TemplateSpecializationType,DependentNameType,TemplateTypeParmType>(w))
       substitutions[w] = instantiated;
+    // Retain the replacement's original sugar above: a member typedef carries
+    // an enclosing specialization whose selection must still be certified.
+    instantiated = bindingType(instantiated);
+    if (instantiated.isNull()) return false;
     const auto* i = instantiated.getTypePtr();
     if (const auto* ws = dyn_cast<TemplateSpecializationType>(w)) {
       const auto* is = dyn_cast<TemplateSpecializationType>(i);
@@ -1235,13 +1265,15 @@ struct Portable {
             // The alias expansion supplies the arity, while defaults are still
             // certified from their declarations, never from folded arguments.
             const auto found = substitutions.find(spec.getTypePtr());
-            const auto* actual = found == substitutions.end() ? nullptr : dyn_cast<TemplateSpecializationType>(found->second.getTypePtr());
-            if (actual && actual->getTemplateName() == spec.getTypePtr()->getTemplateName()) {
-              supplied = 0;
-              for (const auto& arg : actual->template_arguments()) {
-                if (arg.getIsDefaulted()) break;
-                ++supplied;
-              }
+            const auto resolved = found == substitutions.end() ? QualType{} : bindingType(found->second);
+            const auto* actual = dyn_cast_or_null<TemplateSpecializationType>(resolved.getTypePtrOrNull());
+            if (!actual || actual->getTemplateName() != spec.getTypePtr()->getTemplateName())
+              return fail("alias expansion arity unavailable");
+            supplied = 0;
+            for (const auto& arg : actual->template_arguments()) {
+              if (arg.isPackExpansion() || arg.isDependent()) return fail("alias expansion arity unavailable");
+              if (arg.getIsDefaulted()) break;
+              ++supplied;
             }
           }
           ok = defaults(td,supplied);
@@ -1408,6 +1440,27 @@ struct Portable {
     if (const auto* r = t.getType()->getAsCXXRecordDecl(); r && a.user(r->getLocation())) return bases(r);
     return true;
   }
+  bool memberSelection(const DeclContext* context) {
+    Budget budget(*this); if (!budget) return false;
+    for (; context; context = context->getParent()) {
+      const auto* record = dyn_cast<CXXRecordDecl>(context);
+      if (!record) continue;
+      const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(record);
+      if (!spec) continue;
+      const auto* definition = dyn_cast_or_null<ClassTemplateSpecializationDecl>(spec->getDefinition());
+      if (!definition || !definition->getInstantiatedFrom().dyn_cast<ClassTemplateDecl*>())
+        return fail("member specialization selection");
+      for (const auto* primary = spec->getSpecializedTemplate(); primary;
+           primary = primary->getInstantiatedFromMemberTemplate()) {
+        if (a.specializedClasses.contains(primary->getCanonicalDecl()) || primary->isMemberSpecialization())
+          return fail("member specialization selection");
+        // Member templates also depend on the enclosing definition, including
+        // the source template before it was instantiated into this class.
+        if (!memberSelection(primary->getDeclContext())) return false;
+      }
+    }
+    return true;
+  }
   bool limitSpelling(const Expr* e) {
     e = e->IgnoreParenImpCasts();
     NestedNameSpecifier qualifier;
@@ -1506,7 +1559,7 @@ struct Portable {
           return type(decl->getUnderlyingType().getCanonicalType());
         return fail("library typedef " + name);
       }
-      return proof(decl,0,[&] { return sourceType(decl->getTypeSourceInfo()); });
+      return proof(decl,0,[&] { return memberSelection(decl->getDeclContext()) && sourceType(decl->getTypeSourceInfo()); });
     }
     if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
       auto* td = spec->getTemplateName().getAsTemplateDecl();
@@ -1521,6 +1574,7 @@ struct Portable {
       if (!argumentsOK) return false;
       if (alias) {
         if (!spec->isTypeAlias()) return fail("alias expansion unavailable");
+        if (!memberSelection(alias->getDeclContext())) return false;
         const auto* savedContext = aliasContext;
         auto savedSubstitutions = substitutions;
         aliasContext = spec;
@@ -1740,6 +1794,7 @@ struct Portable {
         if (!a.user(v->getLocation()) || !v->isConstexpr() || !v->getInit()) return fail("variable");
         return proof(v,2,[&] {
           if (v->isStaticDataMember() && d->getQualifier() && d->getQualifier().getAsType()) {
+            if (!memberSelection(v->getDeclContext())) return false;
             if (const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(v->getDeclContext())) {
               if (!a.user(owner->getSpecializedTemplate()->getLocation()) || !provenance(owner)) return fail("member argument provenance");
             }
