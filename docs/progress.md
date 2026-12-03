@@ -1408,3 +1408,100 @@ cleanup and validation summaries, and all logs are saved under
 `~/.cache/distill-build/d3g-a6/` (`report.md`, `report-summary.json`,
 `atl-runs.json`, `validation-summary.json`, `top.rep`, `series.rep`).
 `git diff --check` passes. No commit was made.
+
+### D3g opaque standard traits (analysis only)
+
+System-use R now excludes user types referenced only as arguments of the
+opaque standard traits in §4.7. Classification uses the outermost standard
+name under global `std`, allowing inline ABI namespaces and transparent
+linkage contexts. The registry accepts the new `opaque` classifier and adds
+`enable_if`, `conditional`, `type_identity` and their available alias forms
+without replacing existing category/identity/base/transform rows. These new
+rows certify system-use opacity only; the portable-condition whitelist does
+not expand.
+
+A preliminary system-template use graph tracks concrete specializations and
+substituted alias types before R collection. It excludes
+namespace-sibling helper instantiations used only to evaluate opaque traits,
+including `__detail::__or_fn` and `__and_`, while preserving helpers also reached
+from operation-testing traits or concepts. Written instantiation locations
+supplement concrete references only for concepts, because successful concept
+satisfaction need not retain its evaluated expression in the AST. Class,
+function and alias primaries do not merge the uses of their distinct concrete
+specializations. Unknown origins remain conservative.
+Opaque trait objects also stop recursive argument exposure; a selected alias
+result passed to another system template still exposes its actual type.
+User specializations retain S4 handling. First-reason diagnostics remain
+separate from the classification and graph.
+
+Fixtures cover the requested `is_class_v`, `conditional_t` and `enable_if_t`
+negative cases, `constructible_from` and `is_invocable_v` positive cases, the
+other listed opaque concepts and registered transforms, operation-testing
+concepts/traits, nested system containers, helper reuse for the same and different
+types in either evaluation order, inline namespaces and
+same-named templates outside the standard-name boundary. Helper regressions
+compare complete serialized analysis with tracing on/off and rendered bytes
+with A16 on/off.
+
+Validation (2026-12-03): the final complete CTest run passed **113/113 entries**,
+zero failures (325.30 seconds, `-j2`): **382 unit passes with three platform
+skips**, **149/149 extraction corpus cases**, **117/117 extraction-model cases**
+(**1,102 checks**), **288/288 D3g cases**, and **74/74 CLI-options cases**
+(**637 checks**). All 31 added D3g cases pass, including trace/analysis/source
+identity and the ordinary fixtures' A16-enabled/disabled source comparisons.
+The expanded D3g suite completed in 72.75 seconds under its unchanged hard
+120-second cap. Intermediate validation was restarted while adding the
+specialization/alias regressions; the final full run is green.
+
+Built with the SHA256SUMS-verified LLVM **23.1.5 Linux ARM64 SDK** (SHA256
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps,
+and hard configure/build/test/report timeouts.
+
+ATL reports use judge **cses**, `g++ -std=c++23 -O2 -Iinclude`, and detached
+temporary worktrees from a private shared bare clone of read-only
+`~/projects/atl-cpp`: `docs/examples/top-tree/basic.cpp` at `05625cc`, and
+`docs/examples/series-composition/quick.cpp` at
+`9f653713e886d7ee88f3f49e2168e23a862b8bb2`. Both have **strict** facts (ARM64
+parse, x86_64 judge); local checking uses GCC 15.2 because CSES's GCC 13.3 is
+unavailable. `DISTILL_D3G_TRACE` is unset for the plain reports and exactly `1`
+for traced reports. Fresh A16-disabled reports are included.
+
+Decision counts with `via <seed>` stripped are identical with tracing on/off:
+
+| Reason | Top-tree | Series-composition |
+| --- | ---: | ---: |
+| system instantiation | 41 | 10 |
+| never instantiated | 16 | 9 |
+| both values | 8 | 2 |
+| not portable: library typedef uint64_t | 0 | 1 |
+| **Total kept** | **65** | **22** |
+| **would-remove** | **0** | **0** |
+
+Every would-remove line: **none in either report**. All first seeds attributed
+to arm decisions, including ties, with their first R reasons:
+
+| Example / first seed | Count | First R reason |
+| --- | ---: | --- |
+| Top-tree: `atl::detail::top_tree_impl::has_tags`, `include/atl/ds/top_tree_engine.hpp:561` | 21 | R52 `atl::detail::top_tree_impl` (:549), concept satisfaction check: `std::constructible_from`, `/usr/include/c++/15/concepts:161`. |
+| Top-tree: `atl::detail::top_tree_impl::top_tree_impl<...>`, `include/atl/ds/top_tree_engine.hpp:1427` | 15 | R52, the same `std::constructible_from` first reason. |
+| Top-tree: `atl::detail::top_tree_impl::values_source`, `include/atl/ds/top_tree_engine.hpp:1184` | 3 | R52, the same `std::constructible_from` first reason. |
+| Top-tree: `atl::detail::top_tree_impl::make_pool`, `include/atl/ds/top_tree_engine.hpp:1173` | 1 | R52, the same `std::constructible_from` first reason. |
+| Top-tree: `atl::detail::top_tree_impl::splay_compress_pushed`, `include/atl/ds/top_tree_engine.hpp:622` | 1 | R52, the same `std::constructible_from` first reason. |
+| Series-composition: `atl::mod_int::unchecked`, `include/atl/nt/mod_int_static.hpp:87` | 10 | R0 `atl::mod_int<unsigned int, 998244353>` (:47), type trait instantiation: `std::__type_identity`, `/usr/include/c++/15/type_traits:167`. |
+
+All six first seeds are member seeds. R contains **63** top-tree classes and
+**7** series-composition classes (previously 74 and 10). The previous opaque
+`is_class_v`, `conditional` and `enable_if` first reasons no longer contribute;
+other system uses still reach the same arm locations, so aggregate decision
+counts remain unchanged.
+
+Both source outputs match tracing on/off, A16 on/off, and the saved pre-change
+outputs from both `d3g-a6` and `d3g-trace`: top-tree **164,479 B**,
+series-composition **186,263 B**. Reports, full seed spellings and first-R
+attributions, trace lines, R CSV inventories, commands/revisions, acquisition
+records and validation logs are saved under `~/.cache/distill-build/d3g-opaque/`
+(`report.md`, `report-summary.json`, `atl-runs.json`, `validation-summary.json`,
+`top.rep`, `series.rep`). The downloaded SDK, temporary ATL worktrees and
+private clone were removed. A real CLI extraction/report still passed after
+SDK deletion. `git diff --check` passes. No commit was made.

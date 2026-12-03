@@ -12,10 +12,15 @@ TEST(portable_traits_registry_validation_and_coverage) {
     CHECK_EQ(r.find(d,"vector",false)->classifier,"container");
     CHECK_EQ(r.find(d,"value_type",false)->classifier,"element");
     CHECK(r.find(d,"is_same",false)); CHECK(r.find(d,"is_base_of",false));
+    CHECK_EQ(r.find(d,"enable_if",false)->classifier,"opaque");
+    CHECK_EQ(r.find(d,"conditional",false)->classifier,"opaque");
     CHECK(!r.find(d,"numeric_limits::max",false)); CHECK(r.find(d,"numeric_limits::max",true));
   }
   CHECK(!r.find("c++14","is_same_v",true)); CHECK(r.find("c++17","is_same_v",false));
   CHECK(!r.find("c++17","same_as",true)); CHECK(r.find("c++20","same_as",false));
+  CHECK(!r.find("c++11","enable_if_t",true)); CHECK(r.find("c++14","enable_if_t",false));
+  CHECK(!r.find("c++17","type_identity",true)); CHECK(r.find("c++20","type_identity_t",false));
+  CHECK(!r.find("c++23","is_invocable_v",true)); CHECK(!r.find("c++23","constructible_from",true));
   CHECK(!r.find("c++17","span",true)); CHECK(r.find("c++20","span",false));
   CHECK_EQ(r.find("c++20","ranges::range_value_t",false)->classifier,"element");
   CHECK(!r.find("c++26","is_same_v",true)); CHECK(!r.find("c++23","sized_range",true));

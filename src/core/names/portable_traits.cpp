@@ -28,7 +28,7 @@ Result<PortableTraits> parsePortableTraits(std::string_view text) {
     if (!(fields >> row.dialect >> row.name >> row.classifier >> row.clause >> row.facts >> row.verification) || (fields >> extra) ||
         (row.dialect != "c++11" && row.dialect != "c++14" && row.dialect != "c++17" && row.dialect != "c++20" && row.dialect != "c++23") ||
         row.clause.size() < 3 || row.clause.front() != '[' || row.clause.back() != ']' ||
-        (row.classifier != "category" && row.classifier != "identity" && row.classifier != "base" && row.classifier != "transform" && row.classifier != "integer-limit" && row.classifier != "container" && row.classifier != "element") ||
+        (row.classifier != "category" && row.classifier != "identity" && row.classifier != "base" && row.classifier != "transform" && row.classifier != "opaque" && row.classifier != "integer-limit" && row.classifier != "container" && row.classifier != "element") ||
         (row.facts != "strict" && row.facts != "target-equal") ||
         (row.verification != "verified" && row.verification != "UNVERIFIED") || !keys.insert(row.dialect + ':' + row.name).second)
       return Error{"invalid portable-trait registry row: " + line};

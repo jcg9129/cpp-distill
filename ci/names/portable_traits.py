@@ -31,6 +31,8 @@ def registry():
         add(d, 'value_type', 'element', 'container.reqmts')
         add(d, 'is_same', 'identity', 'meta.rel')
         add(d, 'is_base_of', 'base', 'meta.rel')
+        # System-use opacity alone does not certify a portable condition.
+        add(d, 'enable_if conditional', 'opaque', 'meta.trans.other')
         if version >= 17:
             for names, kind, clause in ((categories, 'category', 'meta.unary.cat'),
                                         ('is_same', 'identity', 'meta.rel'),
@@ -42,10 +44,12 @@ def registry():
                                   else 'meta.unary.cat')
                     add(d, name + '_v', kind, clause)
         if version >= 14:
+            add(d, 'enable_if_t', 'opaque', 'meta.trans.other')
             add(d, 'remove_reference_t', 'transform', 'meta.trans.ref')
             add(d, 'remove_cv_t', 'transform', 'meta.trans.cv')
             add(d, 'decay_t conditional_t', 'transform', 'meta.trans.other')
         if version >= 20:
+            add(d, 'type_identity type_identity_t', 'opaque', 'meta.trans.other')
             add(d, 'span', 'container', 'views.span')
             add(d, 'ranges::range_value_t', 'element', 'range.prim')
             add(d, 'iter_value_t', 'element', 'iterator.assoc.types')

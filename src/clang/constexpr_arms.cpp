@@ -81,6 +81,8 @@ struct Node {
   bool specification = false;
   auto operator<=>(const Node&) const = default;
 };
+struct Analysis;
+bool opaqueTrait(const Analysis&, const Decl*);
 struct Analysis {
   PruningModel& model;
   ASTContext& ast;
@@ -105,6 +107,8 @@ struct Analysis {
   std::vector<const FunctionDecl*> functions;
   std::set<const DeclContext*> associatedNamespaces;
   const std::set<std::string,std::less<>> adlNames;
+  std::set<std::string,std::less<>> opaqueTraitNames;
+  mutable std::map<const Decl*,bool> opaqueTraits;
   // Diagnostic state is deliberately separate from every discovery set/cache.
   struct TraceOrigin {
     const Decl* declaration = nullptr;
@@ -115,6 +119,7 @@ struct Analysis {
     const Decl* target = nullptr;
   } traceOrigin;
   bool tracing = false;
+  bool opaqueSystemUse = false;
   std::map<const CXXRecordDecl*,std::size_t> traceRecords;
   std::map<const CXXRecordDecl*,TraceOrigin> traceReasons;
   std::map<const CXXRecordDecl*,const CXXRecordDecl*> traceAssociated;
@@ -179,6 +184,11 @@ struct Analysis {
   Analysis(PruningModel& m, CompilerInstance& c, const std::vector<EditRange>& invocations)
     : model(m), ast(c.getASTContext()), sm(c.getSourceManager()), macros(invocations),
       adlNames(embeddedAdlRegistry().names(m.dialect)) {
+    const auto dialect = m.dialect.starts_with("gnu++") ? "c++" + m.dialect.substr(5) : m.dialect;
+    for (const auto& row : embeddedPortableTraits().entries)
+      if (row.dialect == dialect && row.verification == "verified" &&
+          (row.classifier == "category" || row.classifier == "identity" || row.classifier == "base" ||
+           row.classifier == "transform" || row.classifier == "opaque")) opaqueTraitNames.insert(row.name);
     const auto* value = std::getenv("DISTILL_D3G_TRACE");
     tracing = value && std::string_view(value) == "1";
   }
@@ -189,6 +199,7 @@ struct Analysis {
     }
   }
   void record(const CXXRecordDecl* d) {
+    if (opaqueSystemUse) return;
     if (d && user(d->getLocation())) {
       // A dependent closure in a function pattern is not a concrete object
       // exposed to the library. Its instantiated closure is visited separately.
@@ -223,7 +234,7 @@ struct Analysis {
     return f->isOverloadedOperator() || adlNames.contains(f->getNameAsString());
   }
   void systemReference(const Decl* d) {
-    if (!d) return;
+    if (!d || opaqueSystemUse) return;
     auto source = traceOrigin; source.target = d;
     TraceScope origin(*this,std::move(source));
     // Expression types can expose a class even when no written TypeLoc does
@@ -344,7 +355,7 @@ struct Analysis {
         if (!t->getAsCXXRecordDecl()) record(td->getTemplatedDecl());
       }
       const auto* td = spec->getTemplateName().getAsTemplateDecl();
-      if (td && !user(td->getLocation()))
+      if (td && !user(td->getLocation()) && !opaqueTrait(*this,td))
         for (const auto& arg : spec->template_arguments()) argumentSystem(arg);
     }
     if (const auto* r = t->getAsCXXRecordDecl()) {
@@ -352,7 +363,7 @@ struct Analysis {
       // Canonical library wrapper types have no TemplateSpecializationType
       // sugar. Their element/argument classes still belong to R.
       if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
-          spec && !user(spec->getSpecializedTemplate()->getLocation()))
+          spec && !user(spec->getSpecializedTemplate()->getLocation()) && !opaqueTrait(*this,spec))
         for (const auto& arg : spec->getTemplateArgs().asArray()) argumentSystem(arg);
     }
     if (const auto* e = t->getAs<EnumType>()) {
@@ -363,6 +374,7 @@ struct Analysis {
     if (canonical != t) typeRecords(canonical);
   }
   void argumentSystem(const TemplateArgument& arg) {
+    if (opaqueSystemUse) return;
     if (arg.getKind() == TemplateArgument::Type) typeRecords(arg.getAsType());
     else if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion) {
       const auto* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl();
@@ -516,10 +528,154 @@ struct Analysis {
     }
   }
 };
+// The outermost name below std (allowing ABI inline namespaces) identifies a
+// standard trait. A nested name or a same-named user template is not a trait.
+const NamedDecl* standardOwner(const Decl* d) {
+  const NamedDecl* outer = dyn_cast_or_null<NamedDecl>(d);
+  for (auto* c = d ? d->getDeclContext() : nullptr; c; c = c->getParent()) {
+    if (const auto* ns = dyn_cast<NamespaceDecl>(c)) {
+      if (ns->getName() == "std" && ns->getParent()->getRedeclContext()->isTranslationUnit()) return outer;
+      if (!ns->isInline()) return nullptr;
+    } else if (const auto* named = dyn_cast<NamedDecl>(c)) outer = named;
+    else return nullptr;
+  }
+  return nullptr;
+}
+bool opaqueTrait(const Analysis& a, const Decl* d) {
+  if (!d) return false;
+  if (const auto found = a.opaqueTraits.find(d); found != a.opaqueTraits.end()) return found->second;
+  const auto* name = standardOwner(d);
+  const bool opaque = name && !a.user(name->getLocation()) && a.opaqueTraitNames.contains(name->getNameAsString());
+  a.opaqueTraits.emplace(d,opaque);
+  return opaque;
+}
+// Instantiations live under their namespace, not under the expression that
+// requested them. Build their use graph before collecting R, so a helper used
+// only by opaque traits is excluded too. Keep concrete specializations separate
+// and consider every use: a shared helper can also evaluate a non-opaque trait.
+class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
+  Analysis& a;
+  // Alias templates have no specialization declarations. Keep their substituted
+  // Types as distinct nodes rather than merging every use of the alias primary.
+  using Key = std::pair<const Decl*,const Type*>;
+  Key current{};
+  std::map<Key,std::set<Key>> edges;
+  std::set<Key> opaque, exposed;
+  std::set<const Type*> aliases;
+  struct Written { unsigned end; Key owner; };
+  std::map<FileID,std::map<unsigned,Written>> written;
+  std::vector<std::pair<clang::SourceLocation,Key>> instantiations;
+  const Decl* owner(const Decl* d) const {
+    const Decl* result = nullptr;
+    for (; d; d = dyn_cast_or_null<Decl>(d->getDeclContext())) {
+      if (isa<NamespaceDecl,TranslationUnitDecl>(d)) break;
+      if (isa<NamedDecl>(d)) result = d;
+    }
+    if (!result || a.user(result->getLocation())) return nullptr;
+    if (const auto* f = dyn_cast<FunctionDecl>(result); f && f->getDescribedFunctionTemplate()) result = f->getDescribedFunctionTemplate();
+    if (const auto* r = dyn_cast<CXXRecordDecl>(result); r && r->getDescribedClassTemplate()) result = r->getDescribedClassTemplate();
+    if (const auto* v = dyn_cast<VarDecl>(result); v && v->getDescribedVarTemplate()) result = v->getDescribedVarTemplate();
+    if (const auto* t = dyn_cast<TypeAliasDecl>(result); t && t->getDescribedAliasTemplate()) result = t->getDescribedAliasTemplate();
+    return result->getCanonicalDecl();
+  }
+  void use(Key target) {
+    if (!target.first) return;
+    if (opaqueTrait(a,target.first)) opaque.insert(target);
+    if (current.first) edges[current].insert(target);
+    else if (!opaqueTrait(a,target.first)) exposed.insert(target);
+  }
+  void use(const Decl* d) { use({owner(d),nullptr}); }
+  void type(QualType t) {
+    if (t.isNull()) return;
+    if (const auto* spec = dyn_cast<TemplateSpecializationType>(t.getTypePtr())) {
+      if (spec->isTypeAlias()) {
+        const Key alias{owner(spec->getTemplateName().getAsTemplateDecl()),spec};
+        use(alias);
+        // Traverse the substituted sugar, including qualified member aliases;
+        // desugaring straight to a record loses the helper specialization.
+        if (alias.first && aliases.insert(spec).second) {
+          const auto saved = current;
+          current = alias;
+          TraverseType(spec->getAliasedType());
+          current = saved;
+        }
+      } else {
+        use(spec->getTemplateName().getAsTemplateDecl());
+        if (const auto* r = spec->getAsCXXRecordDecl()) use(r);
+      }
+    } else if (const auto* r = t->getAsCXXRecordDecl()) use(r);
+  }
+  void close(std::set<Key>& nodes, bool stopAtOpaque = false) const {
+    std::vector<Key> pending(nodes.begin(),nodes.end());
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if (stopAtOpaque && opaqueTrait(a,pending[i].first)) continue;
+      const auto found = edges.find(pending[i]);
+      if (found != edges.end()) for (auto d : found->second)
+        if (nodes.insert(d).second) pending.push_back(d);
+    }
+  }
+public:
+  explicit SystemEvaluations(Analysis& analysis) : a(analysis) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  // VisitTypeLoc already records these types and alias substitutions. Walking
+  // their underlying Types again adds duplicate edges on large library ASTs.
+  bool shouldWalkTypesOfTypeLocs() const { return false; }
+  bool TraverseDecl(Decl* d) {
+    if (!d) return true;
+    const auto saved = current;
+    current = {owner(d),nullptr};
+    if (current.first && opaqueTrait(a,current.first)) opaque.insert(current);
+    clang::SourceLocation poi;
+    if (const auto* c = dyn_cast<ClassTemplateSpecializationDecl>(d)) poi = c->getPointOfInstantiation();
+    if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(d)) poi = v->getPointOfInstantiation();
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) poi = f->getPointOfInstantiation();
+    if (current.first && poi.isValid()) instantiations.emplace_back(poi,current);
+    if (current.first && isa<ConceptDecl>(d)) {
+      const auto begin = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(d->getBeginLoc()));
+      const auto end = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(d->getEndLoc()));
+      if (begin.first.isValid() && begin.first == end.first)
+        written[begin.first].insert_or_assign(begin.second,Written{end.second,current});
+    }
+    const bool ok = RecursiveASTVisitor::TraverseDecl(d);
+    current = saved;
+    return ok;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) { use(e->getDecl()); return true; }
+  bool VisitMemberExpr(MemberExpr* e) { use(e->getMemberDecl()); return true; }
+  bool VisitCallExpr(CallExpr* e) { use(e->getDirectCallee()); return true; }
+  bool VisitTypeLoc(TypeLoc l) { type(l.getType()); return true; }
+  bool VisitTemplateSpecializationType(TemplateSpecializationType* t) { type(QualType(t,0)); return true; }
+  bool TraverseConceptReference(ConceptReference* r) {
+    use(r->getNamedConcept());
+    return RecursiveASTVisitor::TraverseConceptReference(r);
+  }
+  void finish() {
+    // Successful concept satisfaction need not retain its evaluated expression.
+    // Only concepts need POI edges: using a class/function/alias primary's source
+    // range would mix helpers belonging to distinct concrete specializations.
+    for (const auto& [location,target] : instantiations) {
+      const auto point = a.sm.getDecomposedLoc(a.sm.getExpansionLoc(location));
+      const auto file = written.find(point.first);
+      if (file == written.end()) continue;
+      auto it = file->second.upper_bound(point.second);
+      while (it != file->second.begin()) {
+        --it;
+        if (point.second <= it->second.end) { edges[it->second.owner].insert(target); break; }
+      }
+    }
+    close(opaque); close(exposed,true);
+  }
+  bool onlyOpaque(const Decl* d) const {
+    const Key key{owner(d),nullptr};
+    return key.first && (opaqueTrait(a,key.first) || (opaque.contains(key) && !exposed.contains(key)));
+  }
+};
 // Walk the entire TU, including instantiated system bodies. POIs alone miss a
 // specialization first instantiated by user code and subsequently used by a library.
 class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   Analysis& a;
+  const SystemEvaluations& evaluations;
   std::vector<const Decl*> contexts;
   std::set<const IfStmt*> seen;
   std::set<const Expr*> callCallees;
@@ -604,7 +760,7 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     a.sites[f->getCanonicalDecl()].push_back(std::move(s));
   }
 public:
-  explicit ConstexprArms(Analysis& x) : a(x) {}
+  ConstexprArms(Analysis& x, const SystemEvaluations& uses) : a(x), evaluations(uses) {}
   void resolveDependentReferences() {
     // Rule 5's name-wide fallback applies to dormant user template references.
     // Resolve after the whole TU, so later declarations and ADL candidates count.
@@ -620,6 +776,8 @@ public:
   bool shouldVisitImplicitCode() const { return true; }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
+    const bool savedOpaque = a.opaqueSystemUse;
+    a.opaqueSystemUse = evaluations.onlyOpaque(d);
     contexts.push_back(d);
     auto source = a.traceOrigin;
     if (isa<NamedDecl>(d) && !cast<NamedDecl>(d)->getDeclName().isEmpty() && !isa<ParmVarDecl>(d) && d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) {
@@ -643,7 +801,7 @@ public:
       }
     }
     const bool ok = RecursiveASTVisitor::TraverseDecl(d);
-    contexts.pop_back(); return ok;
+    contexts.pop_back(); a.opaqueSystemUse = savedOpaque; return ok;
   }
   const CXXRecordDecl* fixedQualifier(Stmt* s) const {
     const FunctionDecl* f = nullptr;
@@ -672,7 +830,14 @@ public:
   }
   bool TraverseConceptReference(ConceptReference* reference) {
     auto origin = trace("concept satisfaction check",reference->getBeginLoc(),reference->getNamedConcept());
-    return RecursiveASTVisitor::TraverseConceptReference(reference);
+    const bool savedOpaque = a.opaqueSystemUse;
+    a.opaqueSystemUse |= opaqueTrait(a,reference->getNamedConcept());
+    if (!a.user(reference->getNamedConcept()->getLocation()))
+      if (const auto* args = reference->getTemplateArgsAsWritten())
+        for (const auto& arg : args->arguments()) a.argumentSystem(arg.getArgument());
+    const bool ok = RecursiveASTVisitor::TraverseConceptReference(reference);
+    a.opaqueSystemUse = savedOpaque;
+    return ok;
   }
   bool TraverseTypeTraitExpr(TypeTraitExpr* expression, DataRecursionQueue* queue = nullptr) {
     auto origin = trace("type trait instantiation",expression->getExprLoc());
@@ -776,7 +941,7 @@ public:
       if (const auto* identifier = dependentName->getName().getIdentifier())
         dependent(const_cast<IdentifierInfo*>(identifier),l.getBeginLoc());
     if (!td) return true;
-    if (!a.user(td->getLocation())) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    if (!a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
     if (const auto* r = t->getAsCXXRecordDecl()) {
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
       Site s; s.contexts = contexts;
@@ -795,7 +960,7 @@ public:
     // a named template, as recorded by its TypeLoc or dependent-name edge.
     a.reference(t->getAsCXXRecordDecl() ? static_cast<const Decl*>(t->getAsCXXRecordDecl()) : td,contexts,false,true);
     if (systemContext(location)) a.record(t->getAsCXXRecordDecl());
-    if (td && !a.user(td->getLocation())) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    if (td && !a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
     if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
       if (const auto* identifier = dependentName->getName().getIdentifier())
         dependent(const_cast<IdentifierInfo*>(identifier),location);
@@ -817,7 +982,7 @@ public:
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
     auto origin = trace("template argument of a system template",d->getLocation(),d->getSpecializedTemplate());
     if (!a.user(d->getSpecializedTemplate()->getLocation())) {
-      for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
+      if (!opaqueTrait(a,d)) for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
       if (a.user(d->getLocation())) { a.record(d); a.seed(d); } // S4, including unused specializations.
     }
     return true;
@@ -998,8 +1163,10 @@ struct Portable {
     while (c && !c->isTranslationUnit()) {
       const auto* n = dyn_cast<NamespaceDecl>(c);
       if (!n) return nullptr;
-      if (n->getName() == "std")
-        return embeddedPortableTraits().find(a.model.dialect,prefix + d->getNameAsString(),a.model.discardedArmsTargetEqual);
+      if (n->getName() == "std") {
+        const auto* row = embeddedPortableTraits().find(a.model.dialect,prefix + d->getNameAsString(),a.model.discardedArmsTargetEqual);
+        return row && row->classifier != "opaque" ? row : nullptr;
+      }
       if (n->getName() == "ranges" && prefix.empty()) prefix = "ranges::";
       else if (!n->isInline()) return nullptr;
       c = c->getParent();
@@ -1761,7 +1928,10 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   if (!model.assumeDiscardedArms) return;
   Analysis analysis{model,compiler,macros};
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
-  ConstexprArms visitor(analysis);
+  SystemEvaluations evaluations(analysis);
+  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  evaluations.finish();
+  ConstexprArms visitor(analysis,evaluations);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences();
   analysis.closeRecords();

@@ -288,6 +288,86 @@ int main(int argc, char** argv) {
       "struct Box{template<class T>int init(){return helper<true>();}};"
       "int main(){std::vector<Box> v;return helper<true>()!=1;}",
       "system instantiation via Box::init",false,false,true,"/*helper*/");
+    const std::string traitUser =
+      "struct U{U(int=0){}void operator()(){}template<class T>int arm(){/*trait-arm*/"
+      "if constexpr(true)return 1;else return 0;}};";
+    for (const auto* use : {"static_assert(std::is_class_v<U>);", "static_assert(std::is_class<U>::value);",
+         "using A=std::conditional_t<true,U,int>;", "using A=std::conditional_t<false,int,U>;",
+         "using A=std::enable_if_t<true,U>;", "using A=std::type_identity_t<U>;",
+         "using A=std::remove_reference_t<U&>;", "using A=std::remove_cv_t<const U>;",
+         "using A=std::decay_t<U&>;", "using A=std::remove_cvref_t<const U&>;",
+         "static_assert(std::same_as<U,U>);", "static_assert(std::derived_from<U,U>);",
+         "static_assert(!std::integral<U>);", "static_assert(!std::signed_integral<U>);",
+         "static_assert(!std::unsigned_integral<U>);", "static_assert(!std::floating_point<U>);"})
+      test(std::string("opaque standard trait ")+use,"#include <type_traits>\n#include <concepts>\n"+
+        traitUser+use+"int main(){return U{}.arm<int>()!=1;}","would-remove",false,false,true,"/*trait-arm*/");
+    for (const auto* use : {"static_assert(std::constructible_from<U,int>);",
+         "static_assert(std::is_invocable_v<U&>);", "static_assert(std::invocable<U&>);",
+         "static_assert(std::is_nothrow_destructible_v<U>);",
+         "static_assert(std::is_class_v<U> && std::is_invocable_v<U&>);"})
+      test(std::string("operation standard trait ")+use,"#include <type_traits>\n#include <concepts>\n"+
+        traitUser+use+"int main(){return U{}.arm<int>()!=1;}","system instantiation via U::arm",false,false,true,"/*trait-arm*/");
+    test("opaque trait object in a system container","#include <vector>\n#include <type_traits>\n"+
+      traitUser+"int main(){std::vector<std::is_class<U>> v;return U{}.arm<int>()!=1;}",
+      "would-remove",false,false,true,"/*trait-arm*/");
+    test("opaque alias result exposed to a system container","#include <vector>\n#include <type_traits>\n"+
+      traitUser+"int main(){std::vector<std::conditional_t<true,U,int>> v;return U{}.arm<int>()!=1;}",
+      "system instantiation via U::arm",false,false,true,"/*trait-arm*/");
+    test("opaque arithmetic trait with an unrelated operation","#include <vector>\n#include <concepts>\n"+
+      traitUser+"static_assert(!std::integral<U> && !std::is_invocable_v<int>);"
+      "int main(){std::vector<int> v;return U{}.arm<int>()!=1;}",
+      "would-remove",false,false,true,"/*trait-arm*/");
+    // These instantiated helpers are namespace siblings of the standard trait.
+    // A lexical-context test (or only checking the helper's own name) misses
+    // their opaque origin. One helper is shared with an operation-testing trait.
+    try {
+      TraceEnvironment environment;
+      { std::ofstream f(work.path / "opaque-system.hpp"); f <<
+        "namespace std{namespace __detail{template<class T>constexpr bool __or_fn(){return __is_class(T);}}"
+        "template<class T>struct __and_{using type=__and_;static constexpr bool value=__detail::__or_fn<T>();};"
+        "template<class T>using __alias=typename __and_<T>::type;"
+        "template<class T>inline constexpr bool is_class_v=__alias<T>::value;"
+        "template<class T>inline constexpr bool is_invocable_v=__alias<T>::value;"
+        "namespace nested{template<class T>struct is_class{};}"
+        "inline namespace abi{template<class T>struct type_identity{using type=T;};}}\n"
+        "namespace other{template<class T>struct is_class{};}\n"; }
+      for (const auto& [use,expected] : std::vector<std::pair<std::string,std::string>>{
+           {"static_assert(std::is_class_v<U>);","would-remove"},
+           {"static_assert(std::is_class_v<U> && !std::is_invocable_v<int>);","would-remove"},
+           {"static_assert(!std::is_invocable_v<int> && std::is_class_v<U>);","would-remove"},
+           {"static_assert(std::is_class_v<U> && std::is_invocable_v<U>);","system instantiation"},
+           {"using A=std::abi::type_identity<U>;","would-remove"},
+           {"using A=std::nested::is_class<U>;","system instantiation"},
+           {"using A=other::is_class<U>;","system instantiation"}}) {
+        auto model = input(traitUser+"\n#include <opaque-system.hpp>\n"+use+
+          "int main(){return U{}.arm<int>()!=1;}");
+        model.parseArgv.insert(model.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
+        TraceEnvironment::set(nullptr);
+        const auto plain = take(extractPruning(model,options));
+        TraceEnvironment::set("1");
+        auto traced = take(extractPruning(model,options));
+        const bool opaque = expected == "would-remove";
+        if (plain.constexprArms.size() != 1 || plain.constexprArms[0].wouldRemove != opaque ||
+            (!opaque && plain.constexprArms[0].reason.find(expected) == std::string::npos))
+          throw Error{"helper evaluation decision: "+use};
+        const auto report = take(renderPruningReport(traced,take(computeRetention(traced))));
+        if ((report.find("class=\"U\"") == report.npos) != opaque ||
+            (report.find("seed \"U::arm") == report.npos) != opaque)
+          throw Error{"helper evaluation R/seed trace: "+use+"\n"+report};
+        traced.discardedArmsTrace.clear();
+        if (take(serializePruningModel(traced)) != take(serializePruningModel(plain)))
+          throw Error{"opaque tracing changed analysis"};
+        auto disabled = model; disabled.assumeDiscardedArms = false;
+        disabled = take(extractPruning(disabled,options));
+        auto rendered = [&](const PruningModel& m) {
+          const auto retention = take(computeRetention(m));
+          return take(renderSource(m,retention.disabledReasons.empty() ? &retention : nullptr)).provenance.text;
+        };
+        if (rendered(traced) != rendered(plain) || rendered(plain) != rendered(disabled))
+          throw Error{"opaque analysis changed output bytes"};
+        ++passed; std::cout << "PASS opaque helper graph/trace/bytes " << use << '\n';
+      }
+    } catch (const Error& e) { ++failed; std::cerr << "FAIL opaque helper graph: " << e.message << '\n'; }
     test("R arbitrary hidden friend template is not an A6 hook",s2Leaf+
       "template<bool B>struct Box{template<class T>friend int invoke(Box,T){return helper<B>();}};"
       "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");

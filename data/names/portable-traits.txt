@@ -4,7 +4,9 @@
 # Audited against the named standard clauses; only verified rows certify.
 # Category atoms admit standard integers except char/wchar_t; identity needs target-equal.
 c++11 array container [array.overview] strict verified
+c++11 conditional opaque [meta.trans.other] strict verified
 c++11 deque container [deque.overview] strict verified
+c++11 enable_if opaque [meta.trans.other] strict verified
 c++11 is_arithmetic category [meta.unary.comp] strict verified
 c++11 is_array category [meta.unary.cat] strict verified
 c++11 is_base_of base [meta.rel] strict verified
@@ -38,9 +40,12 @@ c++11 numeric_limits::min integer-limit [numeric.limits.members] target-equal ve
 c++11 value_type element [container.reqmts] strict verified
 c++11 vector container [vector.overview] strict verified
 c++14 array container [array.overview] strict verified
+c++14 conditional opaque [meta.trans.other] strict verified
 c++14 conditional_t transform [meta.trans.other] strict verified
 c++14 decay_t transform [meta.trans.other] strict verified
 c++14 deque container [deque.overview] strict verified
+c++14 enable_if opaque [meta.trans.other] strict verified
+c++14 enable_if_t opaque [meta.trans.other] strict verified
 c++14 is_arithmetic category [meta.unary.comp] strict verified
 c++14 is_array category [meta.unary.cat] strict verified
 c++14 is_base_of base [meta.rel] strict verified
@@ -77,9 +82,12 @@ c++14 remove_reference_t transform [meta.trans.ref] strict verified
 c++14 value_type element [container.reqmts] strict verified
 c++14 vector container [vector.overview] strict verified
 c++17 array container [array.overview] strict verified
+c++17 conditional opaque [meta.trans.other] strict verified
 c++17 conditional_t transform [meta.trans.other] strict verified
 c++17 decay_t transform [meta.trans.other] strict verified
 c++17 deque container [deque.overview] strict verified
+c++17 enable_if opaque [meta.trans.other] strict verified
+c++17 enable_if_t opaque [meta.trans.other] strict verified
 c++17 is_arithmetic category [meta.unary.comp] strict verified
 c++17 is_arithmetic_v category [meta.unary.comp] strict verified
 c++17 is_array category [meta.unary.cat] strict verified
@@ -143,10 +151,13 @@ c++17 remove_reference_t transform [meta.trans.ref] strict verified
 c++17 value_type element [container.reqmts] strict verified
 c++17 vector container [vector.overview] strict verified
 c++20 array container [array.overview] strict verified
+c++20 conditional opaque [meta.trans.other] strict verified
 c++20 conditional_t transform [meta.trans.other] strict verified
 c++20 decay_t transform [meta.trans.other] strict verified
 c++20 deque container [deque.overview] strict verified
 c++20 derived_from base [concept.derived] strict verified
+c++20 enable_if opaque [meta.trans.other] strict verified
+c++20 enable_if_t opaque [meta.trans.other] strict verified
 c++20 floating_point category [concepts.arithmetic] strict verified
 c++20 integral category [concepts.arithmetic] strict verified
 c++20 is_arithmetic category [meta.unary.comp] strict verified
@@ -219,14 +230,19 @@ c++20 remove_reference_t transform [meta.trans.ref] strict verified
 c++20 same_as identity [concept.same] strict verified
 c++20 signed_integral category [concepts.arithmetic] strict verified
 c++20 span container [views.span] strict verified
+c++20 type_identity opaque [meta.trans.other] strict verified
+c++20 type_identity_t opaque [meta.trans.other] strict verified
 c++20 unsigned_integral category [concepts.arithmetic] strict verified
 c++20 value_type element [container.reqmts] strict verified
 c++20 vector container [vector.overview] strict verified
 c++23 array container [array.overview] strict verified
+c++23 conditional opaque [meta.trans.other] strict verified
 c++23 conditional_t transform [meta.trans.other] strict verified
 c++23 decay_t transform [meta.trans.other] strict verified
 c++23 deque container [deque.overview] strict verified
 c++23 derived_from base [concept.derived] strict verified
+c++23 enable_if opaque [meta.trans.other] strict verified
+c++23 enable_if_t opaque [meta.trans.other] strict verified
 c++23 floating_point category [concepts.arithmetic] strict verified
 c++23 integral category [concepts.arithmetic] strict verified
 c++23 is_arithmetic category [meta.unary.comp] strict verified
@@ -299,6 +315,8 @@ c++23 remove_reference_t transform [meta.trans.ref] strict verified
 c++23 same_as identity [concept.same] strict verified
 c++23 signed_integral category [concepts.arithmetic] strict verified
 c++23 span container [views.span] strict verified
+c++23 type_identity opaque [meta.trans.other] strict verified
+c++23 type_identity_t opaque [meta.trans.other] strict verified
 c++23 unsigned_integral category [concepts.arithmetic] strict verified
 c++23 value_type element [container.reqmts] strict verified
 c++23 vector container [vector.overview] strict verified
