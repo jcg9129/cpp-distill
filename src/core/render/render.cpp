@@ -30,6 +30,7 @@ struct Input {
   const PruningModel& model;
   ScanResult scan;
   std::vector<EditRange> deletions, markers, trimmedDirectives;
+  std::map<std::size_t,std::string> replacements;
   TrimmingStats trimming;
   std::vector<SourceLocation> locations;
   std::map<std::size_t, SourceLocation> markerAt; // Parsed generated markers by begin offset.
@@ -42,6 +43,15 @@ struct Input {
         deletions.insert(deletions.end(),m.families[id].ranges.begin(),m.families[id].ranges.end());
     }
     joinDeletions();
+    if (r) for (auto index : r->replacedArms) {
+      if (index >= m.constexprArms.size()) throw Error{"invalid arm replacement index"};
+      const auto& arm = m.constexprArms[index];
+      if (!m.assumeDiscardedArms || !arm.wouldRemove) throw Error{"uncertified arm replacement"};
+      if (deleted(arm.arm)) continue; // Its enclosing declaration was removed.
+      replacements.emplace(arm.arm.begin,armTripwire(m,arm));
+      deletions.push_back(arm.arm);
+      joinDeletions();
+    }
     if (r) removeEmptyShells();
     joinDeletions();
     // Validate declaration/shell ownership before trimming can exempt directives.
@@ -552,13 +562,29 @@ struct InvariantToken {
 };
 std::vector<InvariantToken> intended(const Input& in) {
   std::vector<InvariantToken> out;
-  for (const auto& l : in.scan.lines) if (!in.marker(l) && !in.deleted({l.begin,l.end})) {
+  for (const auto& l : in.scan.lines) if (!in.marker(l) && (!in.deleted({l.begin,l.end}) ||
+      (in.replacements.lower_bound(l.begin) != in.replacements.end() && in.replacements.lower_bound(l.begin)->first < l.end))) {
     // A directive's internal physical lines can contract when its comments
     // become spaces. Its logical start and complete token sequence must stay.
     const auto at = in.locations.at(l.firstLine-1);
     if (l.directive) out.push_back({"<directive-start>",TokenKind::punctuation,at,1});
-    for (const auto& t : l.tokens) if (!in.deleted({t.begin,t.end}))
-      out.push_back({t.text,t.kind,l.directive ? at : in.locations.at(t.line-1),0});
+    for (const auto& t : l.tokens) {
+      if (auto replacement = in.replacements.find(t.begin); replacement != in.replacements.end()) {
+        // Derive the expected wrapper and condition independently of the
+        // renderer's inserted string. A wrong polarity or copied condition
+        // must fail even if the same rendering code produced both artifacts.
+        const auto arm = std::find_if(in.model.constexprArms.begin(),in.model.constexprArms.end(),
+                                      [&](const auto& a) { return a.arm.begin == t.begin; });
+        if (arm == in.model.constexprArms.end()) throw Error{"replacement without arm provenance"};
+        for (const auto& part : {std::string(arm->thenArm ? "static_assert(!static_cast<bool>(" : "static_assert(static_cast<bool>("),
+                                in.model.text.substr(arm->condition.begin,arm->condition.end-arm->condition.begin),std::string("));")}) {
+          const auto scan = take(scanDirectives(part));
+          for (const auto& line : scan.lines) for (const auto& token : line.tokens)
+            out.push_back({token.text,token.kind,in.locations.at(t.line-1),0});
+        }
+      }
+      if (!in.deleted({t.begin,t.end})) out.push_back({t.text,t.kind,l.directive ? at : in.locations.at(t.line-1),0});
+    }
     if (l.directive) out.push_back({"<directive-end>",TokenKind::punctuation,at,2});
   }
   return out;
@@ -578,6 +604,7 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
     auto& p = out.provenance;
     p.text.clear(); p.lineMap.clear(); p.generatedMarkers.clear(); p.sourceDirectives.clear();
     p.keepOffsets.clear(); p.annotations.clear(); p.expansions.clear();
+    p.armRestoration.reset();
     p.constexprArms.clear(); // Analysis ranges belong to the immutable flat buffer.
     SourceLocation current{"",1};
     auto append = [&](std::string_view bytes, std::optional<SourceLocation> at) {
@@ -612,7 +639,9 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
       std::vector<Comment> comments;
       while (commentIndex < in.scan.comments.size() && in.scan.comments[commentIndex].end <= l.begin) ++commentIndex;
       for (auto i = commentIndex; i < in.scan.comments.size() && in.scan.comments[i].begin < l.end; ++i) comments.push_back(in.scan.comments[i]);
-      if (!ds.empty() && std::all_of(l.tokens.begin(),l.tokens.end(),[&](const auto& t) { return in.deleted({t.begin,t.end}); }) &&
+      const auto firstReplacement = in.replacements.lower_bound(l.begin);
+      const bool inserts = firstReplacement != in.replacements.end() && firstReplacement->first < l.end;
+      if (!inserts && !ds.empty() && std::all_of(l.tokens.begin(),l.tokens.end(),[&](const auto& t) { return in.deleted({t.begin,t.end}); }) &&
           std::all_of(comments.begin(),comments.end(),[&](auto c) { return in.deleted({c.begin,c.end}); })) continue;
       const auto at = in.locations.at(l.firstLine-1);
       if (forceMarker || current != at) {
@@ -627,7 +656,15 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
       std::vector<Edit> edits;
       for (auto d : ds) {
         d = {std::max(d.begin,l.begin),std::min(d.end,l.end)};
-        edits.push_back({d," " + newlines(std::string_view(m.text).substr(d.begin,d.end-d.begin))});
+        std::string replacement = " ";
+        auto cursor = d.begin;
+        for (auto it = in.replacements.lower_bound(d.begin); it != in.replacements.end() && it->first < d.end; ++it) {
+          replacement += newlines(std::string_view(m.text).substr(cursor,it->first-cursor));
+          replacement += it->second;
+          cursor = it->first;
+        }
+        replacement += newlines(std::string_view(m.text).substr(cursor,d.end-cursor));
+        edits.push_back({d,std::move(replacement)});
       }
       if (strip) for (auto c : comments) if (!in.deleted({c.begin,c.end})) {
         const auto nl = newlines(std::string_view(m.text).substr(c.begin,c.end-c.begin));

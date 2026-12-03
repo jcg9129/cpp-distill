@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-16 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-17 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -56,7 +56,7 @@ TEST(discarded_arms_option_and_report) {
   CHECK(distillHelp().find("discarded-arms (A16)") != std::string::npos);
   PruningModel m; PruningResult r;
   auto text = renderPruningReport(m,r); CHECK(text.ok()); CHECK(text.value().find("A16 discarded-arms") != std::string::npos);
-  CHECK(text.value().find("discarded-arms: would-remove=0 bytes=0 kept=0") != std::string::npos);
+  CHECK(text.value().find("discarded-arms: replaced=0 bytes=0 tripwire-bytes=0 restored=0 kept=0") != std::string::npos);
   m.assumeDiscardedArms = false;
   text = renderPruningReport(m,r); CHECK(text.ok()); CHECK(text.value().find("discarded-arms facts:") == std::string::npos);
 }

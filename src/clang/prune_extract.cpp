@@ -1173,8 +1173,14 @@ public:
   explicit Dependencies(Extraction& x) : e(x) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
+  // A discarded pattern and its concrete instances have the same written
+  // offsets. Skip the entire subtree, including local declarations and types.
+  bool dataTraverseStmtPre(Stmt* s) {
+    return !e.user(s->getBeginLoc()) || !replacedArmContains(e.model,e.offset(s->getBeginLoc()));
+  }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
+    if (e.user(d->getBeginLoc()) && replacedArmContains(e.model,e.offset(d->getBeginLoc()))) return true;
     if (++visits > 2000000) { e.disable("AST traversal limit: " + e.describe(d)); return false; }
     const auto saved = current;
     if (const auto id = e.owner(d); id != noFamily) current = id;
@@ -1641,7 +1647,26 @@ public:
     }
     Ownership ownership(e);
     for (auto [d,id] : e.declarations) { (void)id; ownership.TraverseDecl(const_cast<Decl*>(d)); }
-    Dependencies dependencies(e); dependencies.run();
+    // Dependency extraction can affect roots, effect sources and system edges,
+    // so preserve the entire pre-dependency state for the one restoration pass.
+    const bool restore = std::any_of(e.model.constexprArms.begin(),e.model.constexprArms.end(),[&](const auto& arm) {
+      return arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin;
+    });
+    if (restore) {
+      auto beforeDependencies = e.model;
+      Dependencies dependencies(e); dependencies.run();
+      auto filtered = std::move(e.model);
+      e.model = std::move(beforeDependencies);
+      for (auto& arm : e.model.constexprArms)
+        if (arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin) arm.wouldRemove = false;
+      Dependencies restored(e); restored.run();
+      ArmRestoration alternative{std::move(e.model.families),std::move(e.model.unions),std::move(e.model.systemEntities),
+                                 std::move(e.model.systemUses),std::move(e.model.disabledReasons)};
+      e.model = std::move(filtered);
+      e.model.armRestoration = std::move(alternative);
+    } else {
+      Dependencies dependencies(e); dependencies.run();
+    }
     Positions positions(e); // Whole user TU, independent of family discovery.
     for (auto* d : context.getTranslationUnitDecl()->decls()) if (e.user(d->getLocation())) positions.TraverseDecl(d);
     NameExpressions(e).TraverseDecl(context.getTranslationUnitDecl()); // Whole TU, no filtering.
