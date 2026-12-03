@@ -2069,9 +2069,14 @@ public:
     const auto* type = q ? q.getAsType() : nullptr;
     if (const auto* r = type ? type->getAsCXXRecordDecl() : nullptr) usingConstructors.insert(constructorPattern(r));
     else if (const auto* spec = type ? type->getAs<TemplateSpecializationType>() : nullptr) {
-      if (const auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl()))
+      if (auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
+        // The dependent base may select any partial specialization, which
+        // owns its own constructors (review of part 1): veto them all.
         usingConstructors.insert(constructorPattern(t->getTemplatedDecl()));
-      else unknownInheritingConstructors = true;
+        llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+        t->getPartialSpecializations(partials);
+        for (const auto* partial : partials) usingConstructors.insert(constructorPattern(partial));
+      } else unknownInheritingConstructors = true;
     } else unknownInheritingConstructors = true;
     return true;
   }
@@ -2278,7 +2283,14 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     if (!result.wouldRemove) continue;
     const auto* c = found.candidates[i];
     bool survivor = false, literal = false;
-    for (const auto* other : c->getParent()->ctors()) if (!other->isImplicit()) {
+    // ctors() skips constructor templates; conditions 2 and 3 count them too.
+    std::vector<const CXXConstructorDecl*> declared;
+    for (const auto* member : c->getParent()->decls()) {
+      if (const auto* ctor = dyn_cast<CXXConstructorDecl>(member)) declared.push_back(ctor);
+      else if (const auto* t = dyn_cast<FunctionTemplateDecl>(member))
+        if (const auto* ctor = dyn_cast<CXXConstructorDecl>(t->getTemplatedDecl())) declared.push_back(ctor);
+    }
+    for (const auto* other : declared) if (!other->isImplicit()) {
       bool removed = false;
       for (std::size_t j = 0; j < found.candidates.size() && j < a.model.constrainedConstructors.size(); ++j)
         if (found.candidates[j] == other->getCanonicalDecl()) removed = a.model.constrainedConstructors[j].wouldRemove;

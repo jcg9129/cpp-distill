@@ -116,6 +116,8 @@ int main(int argc, char** argv) {
     test("static-flag-names-class","#include <type_traits>\ntemplate<bool B>struct X{static constexpr bool flag=!std::is_same_v<X,X>;X(){} X(int)requires(flag){}};X<false>x;int main(){}", "names class");
     test("partial-specialization","template<class T,bool B>struct X{};template<bool B>struct X<int,B>{X(){} X(int)requires(B){}};X<int,false>x;int main(){}", "would-remove");
     test("member-class","template<bool B>struct X{struct Inner{Inner(){} Inner(int)requires(B){}};};X<false>::Inner x;int main(){}", "would-remove");
+    test("dependent-inheriting-partial","template<int N,class T>struct A;template<int N>struct A<N,int>{A()=default;A(int)requires(N==0){}};A<1,int>a;template<int N>struct B:A<N,int>{using A<N,int>::A;};int main(){}", "inheriting constructors");
+    test("constructor-template-survives","template<int N>struct A{A(int)requires(N==0){} template<class U>A(U*){}};A<1>a(static_cast<int*>(nullptr));int main(){}", "would-remove");
     test("out-of-line","template<bool B>struct X{X(){} X(int)requires(B);};template<bool B>X<B>::X(int)requires(B){} X<false>x;int main(){}", "would-remove");
     test("special-constructors-excluded","template<bool B>struct X{X()requires(B){} X(const X&)requires(B){} X(X&&)requires(B){}};X<false>*x;int main(){}", "",0);
     test("ordinary-function-excluded","template<bool B>struct X{void f()requires(B){}};X<false>x;int main(){}", "",0);
