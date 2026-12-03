@@ -69,6 +69,11 @@ int main(int argc, char** argv) {
         if (report.find("A18 constrained-out-members") == report.npos || report.find("constrained-out: would-remove=") == report.npos)
           throw Error{"missing report"};
         if (count && report.find("ctor constructors.hpp:") == report.npos) throw Error{"missing candidate report"};
+        if (name == "successful conjunct history" &&
+            report.find("sizeof(long)==0: not portable: sizeof; false: dead in every specialization") == report.npos)
+          throw Error{"missing successful conjunct history"};
+        if (name == "bounded conjunct reasons" && enabled.constrainedConstructors.front().reason.size() > 2080)
+          throw Error{"unbounded conjunct history"};
         input.assumeConstrainedOutMembers = false;
         const auto disabled = take(extractPruning(input,options));
         if (!disabled.constrainedConstructors.empty()) throw Error{"opt-out has decisions"};
@@ -82,6 +87,36 @@ int main(int argc, char** argv) {
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
     };
     const std::string prefix = "template<bool B> struct X{X(){} X(int) requires(B) {}};\n";
+    const std::string provenanceChain = "#include <type_traits>\nstruct Split{};struct Value{};"
+      "template<class L,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T>;};"
+      "template<class L,class V,class T>struct Impl{using pool_type=Pool<L,T>;"
+      "static constexpr bool has_tags=pool_type::has_tags;Impl(){} template<class R>Impl(R){} Impl(double){} Impl(int)requires(has_tags){}};"
+      "template<class V,class T>struct Public:Impl<Split,V,T>{using base=Impl<Split,V,T>;using base::base;};"
+      "template<class V,class T=void>using Alias=Public<V,T>;";
+    test("alias default member alias base provenance",provenanceChain+"Alias<Value> x(Value{});int main(){}","would-remove");
+    test("alias dependent nested member type",provenanceChain+"template<class V>struct Set{using value_type=V;};template<class S,class T=void>using OfSet=Public<typename S::value_type,T>;template<class V>using SetAlias=OfSet<Set<V>>;SetAlias<Value> x(Value{});int main(){}","would-remove");
+    test("alias pack provenance",provenanceChain+"template<class...V>using PackAlias=Public<V...>;PackAlias<Value,void> x(Value{});int main(){}","would-remove");
+    test("alias member after expanded pack taint",provenanceChain+"template<class T>struct Set{using tag=std::conditional_t<sizeof(long)==8,Value,void>;};template<class A,class B,class C,class D>struct Quad:Public<A,B>{using base=Public<A,B>;using base::base;};template<class S,class...V>using MixedAlias=Quad<Value,V...,typename S::tag>;MixedAlias<Set<void>,void,Value> x(Value{});int main(){}","not portable");
+    test("alias pack default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>struct DefaultBase:Public<V,T>{using base=Public<V,T>;using base::base;};template<class...V>using PackDefault=DefaultBase<V...>;PackDefault<Value> x(Value{});int main(){}","sizeof");
+    test("alias default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>using DefaultAlias=Public<V,T>;DefaultAlias<Value> x(Value{});int main(){}","sizeof");
+    test("alias expansion taint",provenanceChain+"template<class V>using HiddenAlias=Public<V,std::conditional_t<sizeof(long)==8,void,Value>>;HiddenAlias<Value> x(Value{});int main(){}","sizeof");
+    test("alias argument taint",provenanceChain+"Alias<Value,std::conditional_t<sizeof(long)==8,void,Value>> x(Value{});int main(){}","sizeof");
+    test("alias decltype stays tainted",provenanceChain+"template<class V>using DecltypeAlias=Public<decltype(V{}),void>;DecltypeAlias<Value> x(Value{});int main(){}","not portable");
+    const std::string memberCtor = "template<class T>struct X{X(){} X(int)requires(T::flag){}};";
+    test("dependent user constexpr member", "template<class T>struct Flag{static constexpr bool flag=false;};"+memberCtor+"X<Flag<void>> x;int main(){}","would-remove");
+    test("dependent user nonconstexpr member", "template<class T>struct Flag{static const bool flag=false;};"+memberCtor+"X<Flag<void>> x;int main(){}","variable");
+    test("dependent user member strict sizeof", "template<class T>struct Flag{static constexpr bool flag=sizeof(long)==0;};"+memberCtor+"X<Flag<void>> x;int main(){}","sizeof");
+    test("dependent member initializer cycle", "template<class T>struct Flag{static constexpr bool flag=false && flag;};"+memberCtor+"X<Flag<void>> x;int main(){}","certification cycle");
+    test("dependent function stays tainted", "template<class T>struct Flag{static constexpr bool flag(){return false;}};"+memberCtor+"X<Flag<void>> x;int main(){}","conjunct evaluation unavailable");
+    test("alias dependent member argument stays tainted", "template<class T>struct Source{static constexpr bool flag=sizeof(long)==0;};template<bool B>struct X{X(){} X(int)requires(B){}};template<class T>using Alias=X<T::flag>;Alias<Source<void>> x;int main(){}","not portable");
+    test("dependent library static member", "#include <type_traits>\ntemplate<class T>struct X{X(){} X(int)requires(T::value){}};X<std::false_type> x;int main(){}","not portable");
+    test("CTAD has no written class argument", "#include <type_traits>\nstruct V{};template<class T>struct X{X(T){} X(int)requires(std::is_void_v<T>){}};X x(V{});int main(){}","class template argument deduction");
+    test("all conjunct reasons", "template<class T>struct X{X(){} X(int)requires(sizeof(long)==0 && true){}};X<void>x;int main(){}","no dead conjunct: sizeof(long)==0: not portable: sizeof; true: conjunct satisfied");
+    test("dependent member checks every specialization", "struct A{};struct B{};template<class T>struct Flag{static constexpr bool flag=false;};template<>struct Flag<B>{static constexpr bool flag=sizeof(long)==0;};"+memberCtor+"X<Flag<A>> a;X<Flag<B>> b;int main(){}","sizeof");
+    test("successful conjunct history", "template<class T>struct X{X(){} X(int)requires(sizeof(long)==0 && false){}};X<void>x;int main(){}","would-remove");
+    std::string manyConjuncts = "true";
+    for (unsigned i = 0; i < 80; ++i) manyConjuncts += " && true";
+    test("bounded conjunct reasons", "template<class T>struct X{X(){} X(int)requires("+manyConjuncts+"){}};X<void>x;int main(){}","...");
     test("false-flag",prefix+"X<false> x; int main(){}", "would-remove");
     test("independent-of-a16",prefix+"X<false> x; int main(){}", "would-remove",1,false);
     test("only-declared",prefix+"X<false>* x; int main(){}", "would-remove");

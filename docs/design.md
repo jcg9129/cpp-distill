@@ -1760,8 +1760,14 @@ Eligibility is decided from the AST before retention and does not depend on it:
   recursive with taint propagation: integer/bool literals, user enumerators
   whose own initializer and every earlier enumerator's in the same enum are
   portable, `nullptr`, `sizeof...`; user `constexpr`/`inline constexpr` variables and static
-  data members with portable initializers; user concepts with portable
-  constraint expressions; *trivial accessors*: a call to a `constexpr` (not `consteval`) user
+  data members with portable initializers. A qualified reference into a user
+  class-template specialization is permitted when every instance resolves to
+  a user static constexpr data member, its initializer is recursively portable
+  (with cycle detection), and the qualifier's arguments satisfy the argument
+  rule. Only this member lookup may defer from the pattern to the instances;
+  library members, non-constexpr members and functions get no such exception.
+  Also admitted: user concepts with portable constraint expressions;
+  *trivial accessors*: a call to a `constexpr` (not `consteval`) user
   function, either a static member function or a namespace-scope function,
   whose body is exactly `return E;` with E portable. The call must name a
   single declaration (no overload set, no using-declaration, no ADL candidate)
@@ -1811,7 +1817,8 @@ Eligibility is decided from the AST before retention and does not depend on it:
   `char`/`wchar_t` signedness, intrinsics, library traits and concepts outside
   the registry, requires-expressions, lambdas, other calls,
   `std::is_constant_evaluated()`, floating-point arithmetic, dependent
-  member access into argument types, and `alignof` of any type. The registry follows the A6 rule: an
+  member access into argument types except the static constexpr case above,
+  and `alignof` of any type. The registry follows the A6 rule: an
   unverified row never justifies a replacement.
 - *Argument rule.* For each valued instance, every template argument the
   condition depends on must be stable: built from user records and enums

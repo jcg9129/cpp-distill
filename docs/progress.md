@@ -1662,3 +1662,69 @@ at `~/.cache/distill-build/a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`,
 alongside verification logs and `verification.json`. Generated repository
 caches were removed; no untracked files remain. `git diff --check` passes.
 No commit was made.
+
+### Implementation notes (D3g provenance and member access)
+
+Reproduced with public ATL `bb7c6878d438dc5871bb76d60e25065b03f8d25a`
+(`top-tree-no-std-seed`), all four `docs/examples/top-tree` programs, and
+`--judge cses`. The immediate failure was an **implicit current-class type in
+an instantiated constructor-template signature**: Clang supplies argument
+TypeLocs with invalid locations. This is a reference to the enclosing instance,
+not a written instantiation site. Excluding only source-less current-class
+references exposes the second gap: alias uses were checked against the underlying
+class's parameters (`sum_top_tree<long long>` appeared to omit `top_tree::Path`).
+Sites now retain the alias specialization and use its own parameters/defaults.
+Alias proofs pair the written expansion with its instantiated types to resolve
+member type aliases, while still checking original tokens, qualifiers, arguments,
+pack expansions and used defaults. Arguments after a pack expansion do not
+borrow positional type certificates from expanded elements. Folded `decltype`
+is not a source certificate.
+Selected deduction guides record CTAD even beside an explicit use of the same
+specialization; dependent arguments without a written source stay tainted.
+
+Dependent qualified static-member lookup may defer only during pattern checking.
+Every valued arm/constructor instance resolves a user static constexpr member,
+checks its qualifier's argument provenance and recursively checks its initializer,
+with cycle detection. Provenance proofs themselves cannot defer unresolved member
+expressions. Library members, non-constexpr members, function references and
+strict-mode `sizeof(long)` remain tainted. D3h still changes reports only.
+Conjunct histories retain each attempted reason, including attempts before a dead
+conjunct and later survivor vetoes; excerpts and the accumulated history are bounded.
+
+Final native ARM64 CSES reports (counts are the final report's kept/replaced
+records, including restoration and enclosing-declaration effects):
+
+| Example | Arms before: kept / replaced | Arms after: kept / replaced | D3h would-remove before / after |
+| --- | ---: | ---: | ---: |
+| basic | 65 / 0 | 55 / 9 | 0 / 0 |
+| subtree | 62 / 0 | 55 / 6 | 0 / 0 |
+| path | 61 / 0 | 61 / 0 | 0 / 0 |
+| diameter | 66 / 0 | 58 / 6 | 0 / 0 |
+
+The baseline contained 50 `type provenance unavailable` arm reasons across
+these reports; none remain afterwards, nor do `argument provenance unavailable`
+or `dependent member access` arm reasons. Path remains system-seeded. The VM
+and CSES differ in plain-char signedness and long-double format (113 versus 64
+mantissa bits), so target-equal facts correctly remain unavailable. Constructor
+flag conjuncts now report strict integer-identity taint; `constructible_from`
+conjuncts retain their own library-trait reason. All four generated programs
+compile with native GCC 15.2 and match ATL's checked-in `.out` files. Commands,
+per-example reasons and exact counts: `~/.cache/distill-build/d3g-port/measurements.json`;
+before/after reports remain beside it.
+
+Validation: complete CTest **115/115 passed**, zero failures, **639.82 seconds**,
+serially with the existing entry timeouts and a 1,200-second hard suite limit.
+This includes **307/307 D3g cases**, **117/117 D3h cases**, **30/30 GCC/Clang
+arm pipeline fixtures**, **149/149 extraction cases**, **117/117 extraction-model
+cases** (1,102 checks), and **75/75 CLI cases** (651 checks). Parallel attempts
+alongside corpus measurements hit the arm suite's existing 120-second timeout;
+the final full run isolated tests serially (arms: 78.49 seconds). Build/configure
+used the SHA256-verified LLVM 23.1.5 ARM64 SDK, Clang 22.1.8, LLD,
+`-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps and hard timeouts.
+`verification.json`, `ctest.log` and `ctest-details.log` remain in the cache path
+above. `git diff --check` passes.
+
+Removed `d3g-port/{build,sdk,atl,venv,pip-cache}`, intermediate outputs,
+generated sources/binaries and repository Python caches. Kept the original
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` archive and measurement reports/logs.
+No untracked repository files remain. No commit was made.

@@ -72,6 +72,7 @@ struct Instance {
   int value = -1;
 };
 struct Site {
+  const TemplateSpecializationType* alias = nullptr;
   std::vector<TemplateArgumentLoc> arguments;
   std::map<unsigned,std::vector<const Expr*>> deduced;
   std::vector<const Decl*> contexts;
@@ -93,6 +94,7 @@ struct Analysis {
   const std::vector<EditRange>& macros;
   std::map<std::size_t,std::vector<Instance>> groups;
   std::map<const Decl*,std::vector<Site>> sites;
+  std::set<const Decl*> classDeductions;
   std::map<Node,std::vector<Node>> edges;
   std::set<const FunctionDecl*> activeBodies;
   unsigned statementDepth = 0;
@@ -962,6 +964,14 @@ public:
     auto origin = trace("element type",l.getBeginLoc());
     a.reference(l.getDecl(),contexts,systemContext(l.getBeginLoc()),true); return true;
   }
+  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
+    // After deduction Clang may replace the variable's placeholder TypeLoc.
+    // The selected guide still identifies the deduced specialization. Record
+    // it even if a separate explicit use names the very same specialization.
+    if (d->isUsed()) if (const auto* r = d->getReturnType()->getAsCXXRecordDecl())
+      a.classDeductions.insert(r->getCanonicalDecl());
+    return true;
+  }
   bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) {
     const auto* t = l.getTypePtr();
     auto* td = t->getTemplateName().getAsTemplateDecl();
@@ -977,7 +987,14 @@ public:
     if (!a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
     if (const auto* r = t->getAsCXXRecordDecl()) {
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
+      // Clang synthesizes source-less current-class types in instantiated
+      // constructor signatures (including constructor templates). They refer
+      // to the enclosing instance; they do not instantiate it. Never treat
+      // their fabricated argument TypeLocs as a new written use. An explicit
+      // self-specialization, even one with equal folded arguments, still counts.
+      if (l.getBeginLoc().isInvalid() && a.currentSpecialization(l.getType(),contexts)) return true;
       Site s; s.contexts = contexts;
+      if (isa<TypeAliasTemplateDecl>(td)) s.alias = t;
       if (a.constrainedAnalysis && a.user(l.getBeginLoc())) {
         const auto at = a.offset(l.getBeginLoc());
         if (l.getType()->isDependentType() && a.currentSpecialization(l.getType(),contexts)) a.currentClassSites.insert(at);
@@ -1035,13 +1052,18 @@ public:
 struct Portable {
   Analysis& a;
   bool category = false, pure = false, categoryOnly = true, arithmetic = false, sizeOperand = false, opaque = false;
+  // Only pattern checking can defer dependent static-member lookup. Every
+  // valued/substituted expression must resolve and certify the actual member.
+  bool deferMembers = false;
   std::string reason;
   std::set<const Decl*> locals, parameters;
   explicit Portable(Analysis& x) : a(x) {}
   bool fail(std::string s) { if (reason.empty()) reason = "not portable: " + std::move(s); return false; }
   // Successful declaration proofs retain their parameter dependencies in this
   // classifier. Context is part of the key; no folded value is cached.
-  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool>;
+  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool,bool,const Type*>;
+  const Type* aliasContext = nullptr;
+  std::map<const Type*,QualType> substitutions;
   std::set<Proof> active, completed;
   unsigned nodes = 0, depth = 0;
   struct Budget {
@@ -1056,7 +1078,7 @@ struct Portable {
   };
   template<class F> bool proof(const Decl* d, unsigned kind, F check) {
     Budget budget(*this); if (!budget) return false;
-    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque};
+    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque,deferMembers,aliasContext};
     if (completed.contains(key)) return true;
     if (!active.insert(key).second) return fail("certification cycle");
     const bool ok = check();
@@ -1108,6 +1130,49 @@ struct Portable {
       return true;
     default: return fail("template argument");
     }
+  }
+  bool bindTypes(QualType written, QualType instantiated) {
+    Budget budget(*this); if (!budget) return false;
+    if (written.isNull() || instantiated.isNull() || written == instantiated) return true;
+    const auto* w = written.getTypePtr();
+    // Only resolve forms whose original spelling sourceLoc certifies. In
+    // particular a folded decltype/auto must not bypass the type whitelist.
+    if (isa<TemplateSpecializationType,DependentNameType,TemplateTypeParmType>(w))
+      substitutions[w] = instantiated;
+    const auto* i = instantiated.getTypePtr();
+    if (const auto* ws = dyn_cast<TemplateSpecializationType>(w)) {
+      const auto* is = dyn_cast<TemplateSpecializationType>(i);
+      if (!is || ws->getTemplateName() != is->getTemplateName()) return true;
+      const auto wa = ws->template_arguments(), ia = is->template_arguments();
+      for (unsigned n = 0; n < std::min(wa.size(),ia.size()); ++n) {
+        // Expansion arity is not positional: a later written argument must
+        // never borrow a pack element's type as its source certificate.
+        if (wa[n].isPackExpansion()) break;
+        if (!bindArguments(wa[n],ia[n])) return false;
+      }
+    } else if (const auto* wp = dyn_cast<PointerType>(w)) {
+      if (const auto* ip = dyn_cast<PointerType>(i)) return bindTypes(wp->getPointeeType(),ip->getPointeeType());
+    } else if (const auto* wr = dyn_cast<ReferenceType>(w)) {
+      if (const auto* ir = dyn_cast<ReferenceType>(i)) return bindTypes(wr->getPointeeType(),ir->getPointeeType());
+    } else if (const auto* wa = dyn_cast<ArrayType>(w)) {
+      if (const auto* ia = dyn_cast<ArrayType>(i)) return bindTypes(wa->getElementType(),ia->getElementType());
+    }
+    return true;
+  }
+  bool bindArguments(const TemplateArgument& written, const TemplateArgument& instantiated) {
+    Budget budget(*this); if (!budget) return false;
+    if (written.getKind() != instantiated.getKind()) return true;
+    if (written.getKind() == TemplateArgument::Type) return bindTypes(written.getAsType(),instantiated.getAsType());
+    else if (written.getKind() == TemplateArgument::Pack) {
+      const auto wa = written.pack_elements(), ia = instantiated.pack_elements();
+      for (unsigned n = 0; n < std::min(wa.size(),ia.size()); ++n) {
+        // Expansion arity is not positional: a later written argument must
+        // never borrow a pack element's type as its source certificate.
+        if (wa[n].isPackExpansion()) break;
+        if (!bindArguments(wa[n],ia[n])) return false;
+      }
+    }
+    return true;
   }
   bool sourceType(const TypeSourceInfo* info) {
     Budget budget(*this); if (!budget) return false;
@@ -1161,7 +1226,26 @@ struct Portable {
           } else if (!written(arg)) ok = false;
           if (!ok) break;
         }
-        if (ok && td && a.user(td->getLocation())) ok = defaults(td,spec.getNumArgs());
+        if (ok && td && a.user(td->getLocation())) {
+          unsigned supplied = spec.getNumArgs();
+          bool expansion = false;
+          for (unsigned i = 0; i < spec.getNumArgs(); ++i) expansion |= spec.getArgLoc(i).getArgument().isPackExpansion();
+          if (expansion) {
+            // A written T... is one TypeLoc but may fill several parameters.
+            // The alias expansion supplies the arity, while defaults are still
+            // certified from their declarations, never from folded arguments.
+            const auto found = substitutions.find(spec.getTypePtr());
+            const auto* actual = found == substitutions.end() ? nullptr : dyn_cast<TemplateSpecializationType>(found->second.getTypePtr());
+            if (actual && actual->getTemplateName() == spec.getTypePtr()->getTemplateName()) {
+              supplied = 0;
+              for (const auto& arg : actual->template_arguments()) {
+                if (arg.getIsDefaulted()) break;
+                ++supplied;
+              }
+            }
+          }
+          ok = defaults(td,supplied);
+        }
         category = saved; opaque = savedOpaque; if (!ok) return false;
       }
       if (auto array = loc.getAs<ArrayTypeLoc>(); !array.isNull() && array.getSizeExpr() && !expr(array.getSizeExpr())) return false;
@@ -1173,6 +1257,7 @@ struct Portable {
     const auto* params = td->getTemplateParameters();
     for (unsigned i = supplied; i < params->size(); ++i) {
       const auto* p = params->getParam(i);
+      if (p->isTemplateParameterPack()) continue;
       if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) {
         if (!written(t->getDefaultArgument())) return false;
       } else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) {
@@ -1369,6 +1454,16 @@ struct Portable {
     Budget budget(*this); if (!budget) return false;
     if (t.isNull()) return fail("type");
     const Type* raw = t.getTypePtr();
+    if (const auto found = substitutions.find(raw); found != substitutions.end()) {
+      // The enclosing alias proof checks this node's original TypeLoc. Use
+      // its instantiated type only to resolve dependent names, never as a
+      // substitute for checking the written expressions.
+      const auto replacement = found->second;
+      substitutions.erase(found);
+      const bool ok = type(replacement);
+      substitutions.emplace(raw,replacement);
+      return ok;
+    }
     if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
       if (!p->getDecl()) return fail("type provenance unavailable");
       parameters.insert(p->getDecl());
@@ -1425,16 +1520,14 @@ struct Portable {
       opaque = savedOpaque;
       if (!argumentsOK) return false;
       if (alias) {
-        return proof(alias,0,[&] {
-          bool ok = true;
-          for (const auto* p : *alias->getTemplateParameters()) {
-            if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
-            if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
-            if (!ok) break;
-          }
-          ok = ok && sourceType(alias->getTemplatedDecl()->getTypeSourceInfo());
-          return ok;
-        });
+        if (!spec->isTypeAlias()) return fail("alias expansion unavailable");
+        const auto* savedContext = aliasContext;
+        auto savedSubstitutions = substitutions;
+        aliasContext = spec;
+        const bool bound = bindTypes(alias->getTemplatedDecl()->getUnderlyingType(),spec->getAliasedType());
+        const bool ok = bound && proof(alias,0,[&] { return sourceType(alias->getTemplatedDecl()->getTypeSourceInfo()); });
+        substitutions = std::move(savedSubstitutions); aliasContext = savedContext;
+        return ok;
       }
       return true;
     }
@@ -1443,6 +1536,7 @@ struct Portable {
       return type(p->getReplacementType());
     }
     if (const auto* p = dyn_cast<ParenType>(raw)) return type(p->getInnerType());
+    if (const auto* p = dyn_cast<PackExpansionType>(raw)) return type(p->getPattern());
     if (const auto* b = dyn_cast<BuiltinType>(raw)) {
       if (arithmetic) return b->getKind() == BuiltinType::Dependent || resolvedInteger(t);
       if (sizeOperand && a.model.discardedArmsTargetEqual &&
@@ -1645,6 +1739,11 @@ struct Portable {
       if (const auto* v = dyn_cast<VarDecl>(decl)) {
         if (!a.user(v->getLocation()) || !v->isConstexpr() || !v->getInit()) return fail("variable");
         return proof(v,2,[&] {
+          if (v->isStaticDataMember() && d->getQualifier() && d->getQualifier().getAsType()) {
+            if (const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(v->getDeclContext())) {
+              if (!a.user(owner->getSpecializedTemplate()->getLocation()) || !provenance(owner)) return fail("member argument provenance");
+            }
+          }
           if ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()))
             return sourceAuto(v) && expr(v->getInit());
           return sourceInteger(v->getTypeSourceInfo()) && expr(v->getInit());
@@ -1693,6 +1792,10 @@ struct Portable {
           if (spec && registry(spec->getTemplateName().getAsTemplateDecl())) return type(QualType(spec,0));
         }
       }
+      const auto qualifier = dep->getQualifier();
+      if (deferMembers && !dep->hasExplicitTemplateArgs() && qualifier && qualifier.getAsType() &&
+          qualifier.getAsType()->isDependentType())
+        return sourceQualifier(dep->getQualifierLoc());
       return fail("dependent member access");
     }
     return fail(isa<RequiresExpr>(e) ? "requires-expression" : isa<LambdaExpr>(e) ? "lambda" : std::string("expression ") + e->getStmtClassName());
@@ -1769,6 +1872,7 @@ struct Portable {
     if (!params) return true;
     d = d->getCanonicalDecl();
     return proof(d,6,[&] {
+      if (a.classDeductions.contains(d)) return fail("argument provenance unavailable: CTAD-deduced argument has no written provenance");
       const auto found = a.sites.find(d);
       if (found == a.sites.end() || found->second.empty()) return fail("argument provenance unavailable");
       bool ok = true;
@@ -1777,19 +1881,22 @@ struct Portable {
         const bool savedOpaque = opaque; opaque = true;
         for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
         if (!ok) break;
-        for (unsigned i = site.arguments.size(); i < params->size(); ++i) {
+        const auto* siteParams = site.alias ? site.alias->getTemplateName().getAsTemplateDecl()->getTemplateParameters() : params;
+        for (unsigned i = site.arguments.size(); i < siteParams->size(); ++i) {
           if (site.deductionUnavailable) { ok = fail("deduction provenance unavailable"); break; }
           const auto found = site.deduced.find(i);
           if (found != site.deduced.end()) {
             for (const auto* arg : found->second) if (!deduction(arg)) { ok = false; break; }
           } else {
-            const auto* p = params->getParam(i);
+            const auto* p = siteParams->getParam(i);
+            if (p->isTemplateParameterPack()) continue;
             if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) ok = written(t->getDefaultArgument());
             else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) ok = written(n->getDefaultArgument());
             else ok = fail("argument provenance unavailable");
           }
           if (!ok) break;
         }
+        if (ok && site.alias) ok = type(QualType(site.alias,0));
         opaque = savedOpaque;
         if (!ok) break;
         for (const auto* enclosing : site.contexts) if (enclosing->getCanonicalDecl() != d && !provenance(enclosing)) { ok = false; break; }
@@ -1968,13 +2075,18 @@ void decide(Analysis& a) {
         veto.TraverseStmt(arm); reason = veto.reason;
       }
       if (reason.empty()) {
-        Portable portable{a};
+        Portable portable{a}; portable.deferMembers = true;
         if (!portable.expr(s->getCond())) reason = portable.reason;
         else {
-          for (const auto& i : instances) if (i.value >= 0 && !portable.expr(i.stmt->getCond())) { reason = portable.reason; break; }
+          for (const auto& i : instances) if (i.value >= 0) {
+            Portable resolved(a); resolved.deferMembers = false;
+            if (!resolved.expr(i.stmt->getCond())) { reason = resolved.reason; break; }
+            portable.parameters.insert(resolved.parameters.begin(),resolved.parameters.end());
+            portable.categoryOnly &= resolved.categoryOnly;
+          }
         }
         if (reason.empty() && !portable.parameters.empty()) {
-          portable.category = portable.categoryOnly;
+          portable.category = portable.categoryOnly; portable.deferMembers = false;
           for (const auto& i : instances) if (i.value >= 0) {
             for (const auto* d : i.contexts) if (!portable.provenance(d)) { reason = portable.reason; break; }
             if (!reason.empty()) break;
@@ -2239,61 +2351,78 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     const auto* own = c->getDescribedFunctionTemplate();
     if (own) if (auto* e = own->getTemplateParameters()->getRequiresClause()) conjuncts(e,operands);
     if (auto constraint = c->getTrailingRequiresClause()) conjuncts(const_cast<Expr*>(constraint.ConstraintExpr),operands);
-    std::string operandReason = "no dead conjunct";
+    std::string tried;
+    bool truncated = false;
     // Do not change any AST-derived retention inputs while doing substitution.
     if (reason.empty()) for (auto* operand : operands) {
+      std::string operandReason;
       const auto range = a.range(operand->getSourceRange());
-      if (!range || a.macro(operand->getSourceRange()) || a.crosses(*range)) { operandReason = "macro or source directive"; continue; }
-      ConjunctNames names(a,owner,own ? own->getTemplateParameters() : nullptr); names.TraverseStmt(operand);
-      if (!names.reason.empty()) { operandReason = names.reason; continue; }
-      Portable portable(a);
-      if (!portable.expr(operand)) { operandReason = portable.reason; continue; }
-      bool memberParameter = false;
-      if (own) for (const auto* param : *own->getTemplateParameters()) memberParameter |= portable.parameters.contains(param);
-      if (memberParameter) { operandReason = "constructor template parameter"; continue; }
-      bool dead = true;
-      // A fresh nested requirement prevents Sema's per-entity satisfaction
-      // cache from confusing different conjuncts of the same declaration.
-      ConstraintSatisfaction initial;
-      auto* requirement = new (a.ast) concepts::NestedRequirement(a.ast,operand,initial);
-      for (auto* instance : instances) {
-        Portable arguments(a); arguments.category = portable.categoryOnly;
-        if (!portable.parameters.empty()) {
-          for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext()))
-            if (!arguments.provenance(r)) { operandReason = arguments.reason; dead = false; break; }
-          if (!dead) break;
-        }
-        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(instance)) {
-          if (!spec->getDefinition()) {
-            llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
-            spec->getSpecializedTemplate()->getPartialSpecializations(partials);
-            if (!partials.empty()) { operandReason = "specialization definition unavailable"; dead = false; break; }
+      const auto attempt = [&] {
+        if (!range || a.macro(operand->getSourceRange()) || a.crosses(*range)) { operandReason = "macro or source directive"; return false; }
+        ConjunctNames names(a,owner,own ? own->getTemplateParameters() : nullptr); names.TraverseStmt(operand);
+        if (!names.reason.empty()) { operandReason = names.reason; return false; }
+        Portable portable(a); portable.deferMembers = true;
+        if (!portable.expr(operand)) { operandReason = portable.reason; return false; }
+        bool memberParameter = false;
+        if (own) for (const auto* param : *own->getTemplateParameters()) memberParameter |= portable.parameters.contains(param);
+        if (memberParameter) { operandReason = "constructor template parameter"; return false; }
+        bool dead = true;
+        // A fresh nested requirement prevents Sema's per-entity satisfaction
+        // cache from confusing different conjuncts of the same declaration.
+        ConstraintSatisfaction initial;
+        auto* requirement = new (a.ast) concepts::NestedRequirement(a.ast,operand,initial);
+        for (auto* instance : instances) {
+          Portable arguments(a); arguments.category = portable.categoryOnly;
+          if (!portable.parameters.empty()) {
+            for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext()))
+              if (!arguments.provenance(r)) { operandReason = arguments.reason; dead = false; break; }
+            if (!dead) break;
           }
+          if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(instance)) {
+            if (!spec->getDefinition()) {
+              llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+              spec->getSpecializedTemplate()->getPartialSpecializations(partials);
+              if (!partials.empty()) { operandReason = "specialization definition unavailable"; dead = false; break; }
+            }
+          }
+          ConstraintDiagnostics diagnostics(sema.getDiagnostics());
+          Sema::ContextRAII context(sema,instance);
+          LocalInstantiationScope scope(sema);
+          Sema::SFINAETrap trap(sema,true);
+          const auto args = sema.getTemplateInstantiationArgs(instance,nullptr,true,std::nullopt,false,nullptr,true);
+          ConstraintSatisfaction satisfaction;
+          Expr* converted = nullptr;
+          AssociatedConstraint constraint(operand);
+          const bool error = sema.CheckConstraintSatisfaction(requirement,{constraint},args,operand->getSourceRange(),satisfaction,nullptr,&converted);
+          if (error || trap.hasErrorOccurred() || diagnostics.errors.hasErrorOccurred() || satisfaction.ContainsErrors || satisfaction.HasSubstitutionFailure()) {
+            operandReason = "conjunct evaluation unavailable"; dead = false; break;
+          }
+          if (!converted || converted->isValueDependent()) { operandReason = "conjunct evaluation unavailable"; dead = false; break; }
+          Portable substituted(a); substituted.deferMembers = false;
+          if (!substituted.expr(converted)) { operandReason = substituted.reason; dead = false; break; }
+          if (satisfaction.IsSatisfied) { operandReason = "conjunct satisfied in a specialization"; dead = false; break; }
         }
-        ConstraintDiagnostics diagnostics(sema.getDiagnostics());
-        Sema::ContextRAII context(sema,instance);
-        LocalInstantiationScope scope(sema);
-        Sema::SFINAETrap trap(sema,true);
-        const auto args = sema.getTemplateInstantiationArgs(instance,nullptr,true,std::nullopt,false,nullptr,true);
-        ConstraintSatisfaction satisfaction;
-        Expr* converted = nullptr;
-        AssociatedConstraint constraint(operand);
-        const bool error = sema.CheckConstraintSatisfaction(requirement,{constraint},args,operand->getSourceRange(),satisfaction,nullptr,&converted);
-        if (error || trap.hasErrorOccurred() || diagnostics.errors.hasErrorOccurred() || satisfaction.ContainsErrors || satisfaction.HasSubstitutionFailure()) {
-          operandReason = "conjunct evaluation unavailable"; dead = false; break;
+        if (dead) {
+          result.deadConjunct = *range; result.deadText = a.model.text.substr(range->begin,range->end-range->begin);
+          return true;
         }
-        if (!converted || converted->isValueDependent()) { operandReason = "conjunct evaluation unavailable"; dead = false; break; }
-        Portable substituted(a);
-        if (!substituted.expr(converted)) { operandReason = substituted.reason; dead = false; break; }
-        if (satisfaction.IsSatisfied) { operandReason = "conjunct satisfied in a specialization"; dead = false; break; }
+        return false;
+      };
+      const bool dead = attempt();
+      if (dead) operandReason = "dead in every specialization";
+      if (!truncated) {
+        auto text = range ? a.model.text.substr(range->begin,range->end-range->begin) : "<unavailable>";
+        for (auto& c : text) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (text.size() > 160) text = text.substr(0,157) + "...";
+        if (operandReason.size() > 320) operandReason = operandReason.substr(0,317) + "...";
+        const auto entry = (tried.empty() ? ": " : "; ") + text + ": " + operandReason;
+        if (tried.size()+entry.size() > 2048) { tried += "; ..."; truncated = true; }
+        else tried += entry;
       }
-      if (dead) {
-        result.deadConjunct = *range; result.deadText = a.model.text.substr(range->begin,range->end-range->begin);
-        break;
-      }
+      if (dead) break;
     }
-    if (reason.empty() && !result.deadConjunct) reason = operandReason;
-    result.wouldRemove = reason.empty(); result.reason = reason.empty() ? "dead conjunct" : reason;
+    if (reason.empty() && !result.deadConjunct) reason = "no dead conjunct" + tried;
+    result.wouldRemove = reason.empty(); result.reason = reason.empty() ? "tried" + tried : reason;
     a.model.constrainedConstructors.push_back(std::move(result));
   }
   const auto declaredConstructors = [](const CXXRecordDecl* r) {
@@ -2383,7 +2512,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
       else if (c->isConstexpr() && !literal) reason = "literal-type constexpr constructor";
       else reason = inheritanceReason(c,inherited,constexprInherited);
       if (!reason.empty()) {
-        result.wouldRemove = false; result.reason = std::move(reason); changed = true;
+        result.wouldRemove = false; result.reason = reason + "; " + result.reason; changed = true;
       }
     }
   } while (changed);

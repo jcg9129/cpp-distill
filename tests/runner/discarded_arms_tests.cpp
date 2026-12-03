@@ -593,6 +593,32 @@ int main(int argc, char** argv) {
     test("macro template default","#define FLAG true\ntemplate<bool B=FLAG>int f(int){if constexpr(B)return 0;else return 1;}int main(){return f(0);}","macro");
     test("deduced auto expression taint","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=(sizeof(long),U{});return f(u);}","sizeof");
     test("deduced auto object","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=U{};return f(u);}","would-remove");
+    const std::string provenanceChain = "#include <type_traits>\nstruct Split{};struct Interleaved{};struct Value{};"
+      "template<class L,class T=void>struct Pool{static constexpr bool interleaved=std::is_same_v<L,Interleaved>;"
+      "int run(){if constexpr(interleaved)return 1;else return 0;}};"
+      "template<class L,class V,class T>struct Impl{using pool_type=Pool<L,T>;pool_type pool;Impl(){} template<class R>Impl(R){} int run(){return pool.run();}};"
+      "template<class V,class T>struct Public:Impl<Split,V,T>{using base=Impl<Split,V,T>;using base::base;};"
+      "template<class V,class T=void>using Alias=Public<V,T>;";
+    test("alias default member alias base provenance",provenanceChain+"int main(){Alias<Value> x(Value{});return x.run();}","would-remove");
+    test("alias dependent nested member type",provenanceChain+"template<class V>struct Set{using value_type=V;};template<class S,class T=void>using OfSet=Public<typename S::value_type,T>;template<class V>using SetAlias=OfSet<Set<V>>;int main(){SetAlias<Value> x(Value{});return x.run();}","would-remove");
+    test("alias pack provenance",provenanceChain+"template<class...V>using PackAlias=Public<V...>;int main(){PackAlias<Value,void> x(Value{});return x.run();}","would-remove");
+    test("alias member after expanded pack taint",provenanceChain+"template<class T>struct Set{using tag=std::conditional_t<sizeof(long)==8,Value,void>;};template<class A,class B,class C,class D>struct Quad:Public<A,B>{using base=Public<A,B>;using base::base;};template<class S,class...V>using MixedAlias=Quad<Value,V...,typename S::tag>;int main(){MixedAlias<Set<void>,void,Value> x(Value{});return x.run();}","not portable");
+    test("alias pack default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>struct DefaultBase:Public<V,T>{using base=Public<V,T>;using base::base;};template<class...V>using PackDefault=DefaultBase<V...>;int main(){PackDefault<Value> x(Value{});return x.run();}","sizeof");
+    test("alias default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>using DefaultAlias=Public<V,T>;int main(){DefaultAlias<Value> x(Value{});return x.run();}","sizeof");
+    test("alias expansion taint",provenanceChain+"template<class V>using HiddenAlias=Public<V,std::conditional_t<sizeof(long)==8,void,Value>>;int main(){HiddenAlias<Value> x(Value{});return x.run();}","sizeof");
+    test("alias argument taint",provenanceChain+"int main(){Alias<Value,std::conditional_t<sizeof(long)==8,void,Value>> x(Value{});return x.run();}","sizeof");
+    test("alias decltype stays tainted",provenanceChain+"template<class V>using DecltypeAlias=Public<decltype(V{}),void>;int main(){DecltypeAlias<Value> x(Value{});return x.run();}","not portable");
+    const std::string memberArm = "template<class T>int run(){if constexpr(T::flag)return 1;else return 0;}";
+    test("dependent user constexpr member", "template<class T>struct Flag{static constexpr bool flag=false;};"+memberArm+"int main(){return run<Flag<void>>();}","would-remove");
+    test("dependent user nonconstexpr member", "template<class T>struct Flag{static const bool flag=false;};"+memberArm+"int main(){return run<Flag<void>>();}","variable");
+    test("dependent user member strict sizeof", "template<class T>struct Flag{static constexpr bool flag=sizeof(long)==0;};"+memberArm+"int main(){return run<Flag<void>>();}","sizeof");
+    test("dependent member initializer cycle", "template<class T>struct Flag{static constexpr bool flag=false && flag;};"+memberArm+"int main(){return run<Flag<void>>();}","certification cycle");
+    test("dependent function stays tainted", "template<class T>struct Flag{static constexpr bool flag(){return false;}};"+memberArm+"int main(){return run<Flag<void>>();}","conversion");
+    test("CTAD mixed with an explicit class use", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box<V> explicit_box(V{});Box deduced_box(V{});return explicit_box.run()+deduced_box.run();}","CTAD-deduced argument has no written provenance");
+    test("alias dependent member argument stays tainted", "template<class T>struct Source{static constexpr bool flag=sizeof(long)==0;};template<bool B>struct X{int run(){if constexpr(B)return 1;else return 0;}};template<class T>using Alias=X<T::flag>;int main(){Alias<Source<void>> x;return x.run();}","not portable");
+    test("dependent library static member", "#include <type_traits>\ntemplate<class T>int run(){if constexpr(T::value)return 1;else return 0;}int main(){return run<std::false_type>();}","not portable");
+    test("dependent member checks every specialization", "struct A{};struct B{};template<class T>struct Flag{static constexpr bool flag=false;};template<>struct Flag<B>{static constexpr bool flag=sizeof(long)==0;};"+memberArm+"int main(){return run<Flag<A>>()+run<Flag<B>>();}","sizeof");
+    test("CTAD has no written class argument", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box b(V{});return b.run();}","CTAD-deduced argument has no written provenance");
     test("class omitted default taint","template<bool B=(sizeof(long)==8)>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","sizeof");
     test("class macro default","#define FLAG true\ntemplate<bool B=FLAG>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","macro");
     test("sizeof macro operand","#define INT int\nint main(){if constexpr(sizeof(INT)==4)return 0;else return 1;}","macro",true);
