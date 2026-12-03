@@ -2199,6 +2199,7 @@ public:
   std::vector<Inheriting> inheriting;
   std::set<const FunctionDecl*> specialized, friends;
   bool unknownInheritingConstructors = false;
+  bool unknownDeduction = false;
   explicit Constructors(Analysis& analysis) : a(analysis) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
@@ -2268,12 +2269,45 @@ public:
   }
   bool VisitUsingDecl(UsingDecl* d) { return inheritingUsing(d); }
   bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { return inheritingUsing(d); }
-  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
-    if (d->isImplicit()) {
-      if (const auto* t = dyn_cast<ClassTemplateDecl>(d->getDeducedTemplate())) deduction.insert(constructorPattern(t->getTemplatedDecl()));
-      else if (const auto* t = dyn_cast<TypeAliasTemplateDecl>(d->getDeducedTemplate()))
-        if (const auto* r = t->getTemplatedDecl()->getUnderlyingType()->getAsCXXRecordDecl()) deduction.insert(constructorPattern(r));
+  void deductionTarget(const TemplateDecl* t) {
+    std::set<const TemplateDecl*> visited;
+    while (t && visited.insert(t).second) {
+      if (const auto* c = dyn_cast<ClassTemplateDecl>(t)) {
+        deduction.insert(constructorPattern(c->getTemplatedDecl()));
+        return;
+      }
+      const auto* alias = dyn_cast<TypeAliasTemplateDecl>(t);
+      if (!alias) break;
+      const auto underlying = alias->getTemplatedDecl()->getUnderlyingType();
+      if (const auto* spec = underlying->getAs<TemplateSpecializationType>()) {
+        t = spec->getTemplateName().getAsTemplateDecl();
+        continue;
+      }
+      if (const auto* r = underlying->getAsCXXRecordDecl()) {
+        deduction.insert(constructorPattern(r));
+        return;
+      }
+      break;
     }
+    unknownDeduction = true;
+  }
+  bool VisitDeducedTemplateSpecializationType(DeducedTemplateSpecializationType* t) {
+    // Traverse types/TypeLocs throughout the TU, including system code and
+    // uninstantiated templates. The context's allocation inventory also holds
+    // abandoned speculative parser types, which are not evidence of CTAD.
+    deductionTarget(t->getTemplateName().getAsTemplateDecl());
+    return true;
+  }
+  bool hasDeduction(const CXXRecordDecl* r) const {
+    return unknownDeduction || deduction.contains(constructorPattern(r));
+  }
+  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
+    // Merely declaring implicit guides (also triggered by explicit guides or
+    // alias declarations) does not mean any deduction took place. A guide
+    // specialization, even an unselected candidate, does establish deduction.
+    if (d->isUsed() || d->isReferenced() ||
+        (d->isImplicit() && d->getTemplateSpecializationInfo()))
+      deductionTarget(d->getDeducedTemplate());
     return true;
   }
   bool VisitFriendDecl(FriendDecl* d) {
@@ -2390,7 +2424,8 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     // Canonical declaration first, then out-of-line definitions by identity.
     std::sort(result.declarations.begin(),result.declarations.end(),[](auto x,auto y) { return x.begin < y.begin; });
     if (result.declarations.empty() && declaration) result.declarations.push_back(*declaration);
-    if (reason.empty() && found.deduction.contains(key) && !isa<ClassTemplatePartialSpecializationDecl>(owner)) reason = "class template argument deduction";
+    if (reason.empty() && found.unknownDeduction) reason = "class template argument deduction: unresolved target";
+    if (reason.empty() && found.hasDeduction(owner) && !isa<ClassTemplatePartialSpecializationDecl>(owner)) reason = "class template argument deduction";
     if (reason.empty() && (found.specialized.contains(c) || found.friends.contains(c) || found.friendClasses.contains(key))) reason = "constructor specialization, instantiation or friend";
     if (reason.empty()) {
       const std::pair<std::size_t,std::string>* first = nullptr;
@@ -2514,8 +2549,8 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
       if (constructorPattern(edge.base) != key) continue;
       const auto* derivedKey = constructorPattern(edge.derived);
       const auto* derivedTemplate = dyn_cast<ClassTemplateSpecializationDecl>(edge.derived);
-      if (found.deduction.contains(derivedKey) ||
-          (derivedTemplate && found.deduction.contains(constructorPattern(derivedTemplate->getSpecializedTemplate()->getTemplatedDecl()))))
+      if (found.hasDeduction(edge.derived) ||
+          (derivedTemplate && found.hasDeduction(derivedTemplate->getSpecializedTemplate()->getTemplatedDecl())))
         return "inheriting constructors: CTAD on " + name(edge.derived);
       if (!inheritingSurvivor) return "inheriting constructors: no inheritable survivor";
       if (found.unresolvedConstructors.contains(derivedKey) ||

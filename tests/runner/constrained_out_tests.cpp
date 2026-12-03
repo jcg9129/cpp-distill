@@ -19,6 +19,8 @@ int main(int argc, char** argv) {
     { std::ofstream f(work.path/"empty.cpp"); }
     { std::ofstream f(work.path/"system.hpp"); f << "template<class T> void library(T& x){x.template hook<int>();}\n"
         "template<template<bool>class T> struct Library{};\n"; }
+    { std::ofstream f(work.path/"ctad-system.hpp"); f << "template<class T> void dormant_system(T t){X x(t);}\n"; }
+    { std::ofstream f(work.path/"ctad-unknown-system.hpp"); f << "template<template<class>class C,class T>void dormant_system(T t){C x(t);}\n"; }
     auto command = take(parseCompileCommand({"g++","-std=c++20","empty.cpp"},work.path));
     ProbeOptions probe; probe.temporaryRoot = work.path;
     const auto configuration = take(probeConfiguration(command,"D3h test",probe));
@@ -182,6 +184,30 @@ int main(int argc, char** argv) {
     test("joint-constexpr-inheritable-survivor","template<bool B>struct X{constexpr X(){} constexpr X(int)requires(B){} constexpr X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
     test("derived-survivor-fixpoint","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;D(int)requires(B){}};static_assert(sizeof(D<false>)>0);int main(){}", "",2);
     test("implicit-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};X x(1);int main(){}", "class template argument deduction");
+    const std::string ctadClass = "template<class T>struct X{X(){} X(T){} X(T,int)requires(false){}};";
+    test("explicit-guide-no-ctad",ctadClass+"X(int)->X<int>;X<int>x;int main(){}","would-remove");
+    test("implicit-guides-alias-no-ctad",ctadClass+"template<class T>using Alias=X<T>;Alias<int>x;int main(){}","would-remove");
+    test("explicit-guide-ctad",ctadClass+"X(int)->X<int>;X x(1);int main(){}","class template argument deduction");
+    test("ctad-uninstantiated-body",ctadClass+"X<int>x;template<class T>void f(T t){X y(t);}int main(){}","class template argument deduction");
+    test("ctad-dependent-decltype",ctadClass+"X<int>x;template<class T>auto f(T t)->decltype(X(t));int main(){}","class template argument deduction");
+    test("ctad-decltype",ctadClass+"using Result=decltype(X(1));Result x;int main(){}","class template argument deduction");
+    test("ctad-new-expression",ctadClass+"X<int>x;void f(){delete new X(1);}int main(){}","class template argument deduction");
+    test("ctad-functional-cast",ctadClass+"X<int>x;void f(){(void)X(1);}int main(){}","class template argument deduction");
+    test("ctad-template-argument",ctadClass+"template<class T>struct Holder{};Holder<decltype(X(1))>h;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-nttp-placeholder",ctadClass+"template<X value>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-system-body",ctadClass+"\n#include <ctad-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
+    test("ctad-alias-uninstantiated-body",ctadClass+"template<class T>using Alias=X<T>;X<int>x;template<class T>void f(T t){Alias y(t);}int main(){}","class template argument deduction");
+    test("ctad-alias-chain",ctadClass+"template<class T>using A=X<T>;template<class T>using Alias=A<T>;Alias x(1);int main(){}","class template argument deduction");
+    test("ctad-does-not-taint-other-template",ctadClass+"template<class T>struct Y{Y(T){}};Y y(1);X<int>x;int main(){}","would-remove");
+    const std::string unknownCtad = "template<template<class>class C,class T>void f(T t){C x(t);}";
+    test("ctad-unresolved-template-keeps-all",ctadClass+"template<bool B>struct Y{Y(){} Y(int)requires(B){}};X<int>x;Y<false>y;"+unknownCtad+"int main(){}","class template argument deduction: unresolved target",2);
+    test("ctad-unresolved-template-keeps-partial","template<class T>struct X{};template<class T>struct X<T*>{X(){} X(int)requires(false){}};X<int*>x;"+unknownCtad+"int main(){}","class template argument deduction: unresolved target");
+    test("ctad-unresolved-system-template",ctadClass+"\n#include <ctad-unknown-system.hpp>\nX<int>x;int main(){}","class template argument deduction: unresolved target");
+    const std::string ctadDerived = "template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(){} D(T){}};";
+    test("derived-explicit-guide-no-ctad",ctadDerived+"D(int)->D<int>;D<int>d;int main(){}","would-remove");
+    test("derived-implicit-guides-alias-no-ctad",ctadDerived+"template<class T>using Alias=D<T>;Alias<int>d;int main(){}","would-remove");
+    test("derived-ctad-uninstantiated-body",ctadDerived+"D<int>d;template<class T>void f(T t){D y(t);}int main(){}","inheriting constructors: CTAD on D");
+    test("derived-ctad-dependent-decltype",ctadDerived+"D<int>d;template<class T>auto f(T t)->decltype(D(t));int main(){}","inheriting constructors: CTAD on D");
     test("nested-template-ctad","template<bool B>struct Outer{template<class T>struct X{X(T){} X(T,int)requires(B){}};};Outer<false>::X x(1);int main(){}", "class template argument deduction");
     test("alias-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};template<class T>using Y=X<T>;Y y(1);int main(){}", "class template argument deduction");
     test("lambda-default-argument","template<bool B>struct X{X(){} X(int,int=[] {return 0;}())requires(B){}};X<false>x;int main(){}", "lambda-expression");

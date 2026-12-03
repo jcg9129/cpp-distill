@@ -1801,3 +1801,84 @@ original SDK tarball at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` and the
 measurement/verification reports and logs. `review-cleanup.json` records every
 removal. No untracked repository files remain; `git diff --check` passes. No
 commit was made.
+
+### Implementation notes (D3h actual CTAD targets)
+
+Conditions 4/5 now distinguish actual deduction from merely declaring implicit
+deduction guides. Clang also declares those guides when an explicit guide is
+declared, even if every use supplies template arguments. Used/referenced guides
+(implicit or explicit), instantiated implicit guide candidates, and every
+`DeducedTemplateSpecializationType` reachable in the translation-unit AST
+establish a CTAD target. Type/TypeLoc traversal includes system code and
+uninstantiated templates; guide evidence covers placeholders whose source
+TypeLoc Sema replaces after deduction. Scanning ASTContext's allocation
+inventory instead would count abandoned speculative parser types (including
+ones created while parsing explicit guides and ordinary library headers).
+Alias targets are followed to their underlying class template and member
+templates map to their source definition. Unresolved targets, including
+template-template parameters, conservatively keep all candidates, including
+partials. Known primary-template deduction retains the existing
+partial-specialization rule: primary implicit guides are not formed from
+partial constructors.
+
+Added 21 D3h regressions covering explicit/implicit guides without deduction,
+explicit-guide deduction, alias chains, template bodies, dependent and ordinary
+`decltype`, new-expressions, functional casts, template arguments, NTTP
+placeholders, system code, unrelated templates, unresolved deduction and
+derived-class deduction. Enabled/disabled retention inputs and output bytes
+continue to be compared by every fixture; D3h remains report-only.
+
+Re-ran all four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, cloned into
+`~/.cache/distill-build/ctad/atl`, using `--judge cses --no-line-markers`:
+
+| Example | D3h would-remove | Kept | Remaining kept reason |
+| --- | ---: | ---: | --- |
+| basic | 0 | 12 | class template argument deduction: unresolved target |
+| subtree | 0 | 12 | class template argument deduction: unresolved target |
+| path | 0 | 12 | class template argument deduction: unresolved target |
+| diameter | 0 | 12 | class template argument deduction: unresolved target |
+
+The old `inheriting constructors: CTAD on atl::top_tree` false positive is
+gone. These zero counts now follow the requested whole-TU uncertainty rule:
+the CSES profile parses C++23, and GCC 15's system `<ranges>` contains
+uninstantiated deduction placeholders naming the template-template parameter
+`std::ranges::__detail::_Cont` (declarations at lines 9503, 9508 and 9514).
+It cannot be resolved to a class template, so every constructor is kept
+conservatively, even though the examples explicitly supply ATL template
+arguments. A temporary diagnostic trace confirmed these reachable types;
+it was removed from the implementation. This limitation is also covered by
+the new unresolved-system-template fixture.
+
+All four generated programs compiled with GCC **15.2.0** and matched their
+checked-in `.out` files. Validation is local ARM64; the report skips target
+compiler checks because the CSES judge profile targets x86-64. Commands,
+counts, exact reasons and output comparisons are retained in
+`~/.cache/distill-build/ctad/measurements.json`, beside the four `.report`
+files and run/build logs.
+
+Built under `~/.cache/distill-build/ctad` with the retained SHA256-verified LLVM
+**23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` and
+`ulimit -v 6000000`. Configure/build/full-suite hard timeouts were
+180/900/1,200 seconds. The full suite uses `ctest --timeout 400 -j2`;
+`discarded_arms` is marked `RUN_SERIAL` in the temporary generated CTest
+configuration to avoid the contention timeout documented above. All test
+contents and individual timeout properties are unchanged.
+
+Final complete CTest: **115/115 passed, zero failures**, **461.34 seconds**.
+This includes **159/159 D3h cases**, **328/328 D3g cases**, **149/149
+extraction cases**, **117/117 extraction-model cases** (1,102 checks),
+**30/30 GCC/Clang arm pipeline fixtures**, and **75/75 CLI cases**
+(651 checks). The unit entries total **383 passes**, zero failures and three
+platform skips. The isolated arm suite took 96.39 seconds under its unchanged
+120-second limit. Exact results and complete test output are retained in
+`ctad/verification.json`, `ctad/ctest.log` and `ctad/ctest-details.log`.
+
+Removed `ctad/{build,sdk,atl,tmp}`, all generated corpus sources/binaries,
+the temporary measurement script, intermediate diagnostic outputs and repository
+Python caches (21 paths, listed in `ctad/cleanup.json`). Kept the original
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` tarball and the final reports,
+measurement/verification JSON, diagnostic evidence and logs. No untracked
+repository files remain; `git diff --check` passes. No commit was made.
