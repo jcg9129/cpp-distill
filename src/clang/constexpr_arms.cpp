@@ -1802,11 +1802,24 @@ struct Portable {
 class Vetoes final : public RecursiveASTVisitor<Vetoes> {
   Analysis& a;
   bool before23, nonDependent, nrvo;
+  const CXXConstructorDecl* constructor;
 public:
   std::string reason;
-  Vetoes(Analysis& x, bool dependent, bool classReturn) : a(x), before23(!x.ast.getLangOpts().CPlusPlus23), nonDependent(!dependent), nrvo(classReturn) {}
+  Vetoes(Analysis& x, bool dependent, bool classReturn, const CXXConstructorDecl* ctor = nullptr)
+      : a(x), before23(!x.ast.getLangOpts().CPlusPlus23), nonDependent(!dependent), nrvo(classReturn), constructor(ctor) {}
   bool shouldVisitImplicitCode() const { return true; }
-  bool VisitLambdaExpr(LambdaExpr*) { reason = "lambda-expression"; return true; }
+  bool VisitLambdaExpr(LambdaExpr* e) {
+    // D3h removes the entire constructor's mangling context. Keep walking
+    // these expressions: other vetoes still apply inside bodies/initializers.
+    if (constructor) {
+      const auto inside = [&](SourceRange range) {
+        return a.sm.isPointWithin(e->getBeginLoc(),range.getBegin(),range.getEnd());
+      };
+      if (const auto* body = constructor->getBody(); body && inside(body->getSourceRange())) return true;
+      for (const auto* init : constructor->inits()) if (inside(init->getSourceRange())) return true;
+    }
+    reason = "lambda-expression"; return true;
+  }
   bool VisitExpr(Expr* e) {
     if (const auto* c = dyn_cast<ConstantExpr>(e); c && c->isImmediateInvocation()) reason = "consteval reference";
     return true;
@@ -2010,7 +2023,13 @@ class Constructors final : public RecursiveASTVisitor<Constructors> {
 public:
   std::vector<CXXConstructorDecl*> candidates;
   std::map<const CXXRecordDecl*,std::vector<CXXRecordDecl*>> instances;
-  std::set<const CXXRecordDecl*> usingConstructors, deduction, friendClasses;
+  std::set<const CXXRecordDecl*> usingConstructors, unresolvedConstructors, deduction, friendClasses;
+  struct Inheriting {
+    const CXXRecordDecl* derived;
+    const CXXRecordDecl* base;
+    bool operator==(const Inheriting&) const = default;
+  };
+  std::vector<Inheriting> inheriting;
   std::set<const FunctionDecl*> specialized, friends;
   bool unknownInheritingConstructors = false;
   explicit Constructors(Analysis& analysis) : a(analysis) {}
@@ -2053,33 +2072,35 @@ public:
     if (std::find(candidates.begin(),candidates.end(),c) == candidates.end()) candidates.push_back(c);
     return true;
   }
-  bool VisitUsingDecl(UsingDecl* d) {
+  template<class Using> bool inheritingUsing(Using* d) {
     if (!a.user(d->getLocation()) || d->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) return true;
-    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext())) usingConstructors.insert(constructorPattern(owner));
-    for (const auto* shadow : d->shadows()) if (const auto* c = dyn_cast<CXXConstructorDecl>(shadow->getTargetDecl()))
-      usingConstructors.insert(constructorPattern(c->getParent()));
-    if (const auto q = d->getQualifier(); q && q.getAsType())
-      if (const auto* r = q.getAsType()->getAsCXXRecordDecl()) usingConstructors.insert(constructorPattern(r));
-    return true;
-  }
-  bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) {
-    if (!a.user(d->getLocation()) || d->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) return true;
-    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext())) usingConstructors.insert(constructorPattern(owner));
+    const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext());
+    if (!owner) { unknownInheritingConstructors = true; return true; }
+    usingConstructors.insert(constructorPattern(owner));
     const auto q = d->getQualifier();
-    const auto* type = q ? q.getAsType() : nullptr;
-    if (const auto* r = type ? type->getAsCXXRecordDecl() : nullptr) usingConstructors.insert(constructorPattern(r));
-    else if (const auto* spec = type ? type->getAs<TemplateSpecializationType>() : nullptr) {
-      if (auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
-        // The dependent base may select any partial specialization, which
-        // owns its own constructors (review of part 1): veto them all.
-        usingConstructors.insert(constructorPattern(t->getTemplatedDecl()));
+    const Type* type = q ? q.getAsType() : nullptr;
+    const auto* base = type ? type->getAsCXXRecordDecl() : nullptr;
+    if (const auto* spec = type ? type->getAs<TemplateSpecializationType>() : nullptr) {
+      if (const auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) {
         llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
         t->getPartialSpecializations(partials);
-        for (const auto* partial : partials) usingConstructors.insert(constructorPattern(partial));
-      } else unknownInheritingConstructors = true;
-    } else unknownInheritingConstructors = true;
+        if (type->isDependentType() && !partials.empty()) {
+          // Selection of a dependent partial remains unresolved, even if
+          // some instantiations of the derived class happen to be available.
+          unresolvedConstructors.insert(constructorPattern(t->getTemplatedDecl()));
+          for (const auto* partial : partials) unresolvedConstructors.insert(constructorPattern(partial));
+          return true;
+        }
+        if (!base) base = t->getTemplatedDecl();
+      }
+    }
+    if (!base) { unknownInheritingConstructors = true; return true; }
+    const Inheriting edge{owner->getCanonicalDecl(),base->getCanonicalDecl()};
+    if (std::find(inheriting.begin(),inheriting.end(),edge) == inheriting.end()) inheriting.push_back(edge);
     return true;
   }
+  bool VisitUsingDecl(UsingDecl* d) { return inheritingUsing(d); }
+  bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { return inheritingUsing(d); }
   bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
     if (d->isImplicit()) {
       if (const auto* t = dyn_cast<ClassTemplateDecl>(d->getDeducedTemplate())) deduction.insert(constructorPattern(t->getTemplatedDecl()));
@@ -2194,7 +2215,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
       if (!range) { reason = "declaration range unavailable"; continue; }
       if (std::find(result.declarations.begin(),result.declarations.end(),*range) == result.declarations.end()) result.declarations.push_back(*range);
       if (a.macro(ctor->getSourceRange()) || a.crosses(*range)) reason = "macro or source directive";
-      Vetoes veto(a,true,false);
+      Vetoes veto(a,true,false,ctor);
       if (const auto* t = ctor->getDescribedFunctionTemplate()) veto.TraverseDecl(const_cast<FunctionTemplateDecl*>(t));
       else veto.TraverseDecl(const_cast<CXXConstructorDecl*>(ctor));
       if (!veto.reason.empty()) reason = veto.reason;
@@ -2202,7 +2223,6 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     // Canonical declaration first, then out-of-line definitions by identity.
     std::sort(result.declarations.begin(),result.declarations.end(),[](auto x,auto y) { return x.begin < y.begin; });
     if (result.declarations.empty() && declaration) result.declarations.push_back(*declaration);
-    if (reason.empty() && (found.usingConstructors.contains(key) || found.unknownInheritingConstructors)) reason = "inheriting constructors";
     if (reason.empty() && found.deduction.contains(key) && !isa<ClassTemplatePartialSpecializationDecl>(owner)) reason = "class template argument deduction";
     if (reason.empty() && (found.specialized.contains(c) || found.friends.contains(c) || found.friendClasses.contains(key))) reason = "constructor specialization, instantiation or friend";
     if (reason.empty()) {
@@ -2276,29 +2296,97 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     result.wouldRemove = reason.empty(); result.reason = reason.empty() ? "dead conjunct" : reason;
     a.model.constrainedConstructors.push_back(std::move(result));
   }
-  // Conditions 2 and 3 apply to the whole proposed removal set. Preserve a
-  // deterministic survivor rather than approving mutually dependent removals.
-  for (std::size_t i = 0; i < found.candidates.size() && i < a.model.constrainedConstructors.size(); ++i) {
-    auto& result = a.model.constrainedConstructors[i];
-    if (!result.wouldRemove) continue;
-    const auto* c = found.candidates[i];
-    bool survivor = false, literal = false;
-    // ctors() skips constructor templates; conditions 2 and 3 count them too.
+  const auto declaredConstructors = [](const CXXRecordDecl* r) {
     std::vector<const CXXConstructorDecl*> declared;
-    for (const auto* member : c->getParent()->decls()) {
+    if (const auto* definition = r->getDefinition()) r = definition;
+    // ctors() skips constructor templates; all three conditions count them.
+    for (const auto* member : r->decls()) {
       if (const auto* ctor = dyn_cast<CXXConstructorDecl>(member)) declared.push_back(ctor);
       else if (const auto* t = dyn_cast<FunctionTemplateDecl>(member))
         if (const auto* ctor = dyn_cast<CXXConstructorDecl>(t->getTemplatedDecl())) declared.push_back(ctor);
     }
-    for (const auto* other : declared) if (!other->isImplicit()) {
-      bool removed = false;
-      for (std::size_t j = 0; j < found.candidates.size() && j < a.model.constrainedConstructors.size(); ++j)
-        if (found.candidates[j] == other->getCanonicalDecl()) removed = a.model.constrainedConstructors[j].wouldRemove;
-      if (!removed) { survivor = true; literal |= other->isConstexpr() && !other->isCopyOrMoveConstructor(); }
+    return declared;
+  };
+  const auto removed = [&](const CXXConstructorDecl* ctor) {
+    const auto* canonical = pattern(ctor);
+    for (std::size_t j = 0; j < found.candidates.size(); ++j)
+      if (found.candidates[j] == canonical) return a.model.constrainedConstructors[j].wouldRemove;
+    return false;
+  };
+  const auto inheritable = [](const CXXConstructorDecl* ctor) {
+    return ctor->getDescribedFunctionTemplate() || (!ctor->isDefaultConstructor() && !ctor->isCopyOrMoveConstructor());
+  };
+  const auto name = [&](const CXXRecordDecl* r) {
+    std::string text;
+    llvm::raw_string_ostream out(text);
+    r->getNameForDiagnostic(out,a.ast.getPrintingPolicy(),true);
+    return text;
+  };
+  const auto inheritanceReason = [&](const CXXConstructorDecl* c, bool inheritingSurvivor, bool constexprSurvivor) -> std::string {
+    const auto* key = constructorPattern(c->getParent());
+    if (found.usingConstructors.contains(key)) return "inheriting constructors";
+    if (found.unknownInheritingConstructors || found.unresolvedConstructors.contains(key)) return "inheriting constructors: unresolved";
+    for (const auto& edge : found.inheriting) {
+      if (constructorPattern(edge.base) != key) continue;
+      const auto* derivedKey = constructorPattern(edge.derived);
+      const auto* derivedTemplate = dyn_cast<ClassTemplateSpecializationDecl>(edge.derived);
+      if (found.deduction.contains(derivedKey) ||
+          (derivedTemplate && found.deduction.contains(constructorPattern(derivedTemplate->getSpecializedTemplate()->getTemplatedDecl()))))
+        return "inheriting constructors: CTAD on " + name(edge.derived);
+      if (!inheritingSurvivor) return "inheriting constructors: no inheritable survivor";
+      if (found.unresolvedConstructors.contains(derivedKey) ||
+          std::any_of(found.inheriting.begin(),found.inheriting.end(),[&](const auto& next) { return constructorPattern(next.base) == derivedKey; }))
+        return "inheriting constructors: chain";
+      if (edge.derived->isDependentContext()) {
+        // Check the written relationship for CTAD/chains, and each formed D
+        // below. An uninstantiated D cannot certify its base specialization.
+        const auto& derivedInstances = found.instances[derivedKey];
+        if (derivedInstances.empty()) return "inheriting constructors: unresolved";
+        for (const auto* instance : derivedInstances)
+          if (std::none_of(found.inheriting.begin(),found.inheriting.end(),[&](const auto& concrete) {
+                return concrete.derived == instance && constructorPattern(concrete.base) == key && !concrete.base->isDependentContext();
+              })) return "inheriting constructors: unresolved";
+        continue;
+      }
+      const auto& baseInstances = found.instances[key];
+      if (std::find(baseInstances.begin(),baseInstances.end(),edge.base) == baseInstances.end()) return "inheriting constructors: unresolved";
+      if (c->isConstexpr()) {
+        bool own = false, literal = false;
+        for (const auto* ctor : declaredConstructors(edge.derived)) if (!ctor->isImplicit() && !removed(ctor)) {
+          own = true;
+          literal |= ctor->isConstexpr() && !ctor->isCopyOrMoveConstructor();
+        }
+        if (!literal && (own || !constexprSurvivor)) return "inheriting constructors: literal type of " + name(edge.derived);
+      }
     }
-    if (!survivor) { result.wouldRemove = false; result.reason = "last user-declared constructor"; }
-    else if (c->isConstexpr() && !literal) { result.wouldRemove = false; result.reason = "literal-type constexpr constructor"; }
-  }
+    return {};
+  };
+  // Conditions 2/3/4 see the whole proposed removal set. Keep in discovery
+  // order, then repeat: keeping a derived constructor can hide an inherited
+  // constexpr survivor and require keeping a base constructor too.
+  bool changed;
+  do {
+    changed = false;
+    for (std::size_t i = 0; i < found.candidates.size(); ++i) {
+      auto& result = a.model.constrainedConstructors[i];
+      if (!result.wouldRemove) continue;
+      const auto* c = found.candidates[i];
+      bool survivor = false, literal = false, inherited = false, constexprInherited = false;
+      for (const auto* other : declaredConstructors(c->getParent())) if (!other->isImplicit() && !removed(other)) {
+        survivor = true;
+        literal |= other->isConstexpr() && !other->isCopyOrMoveConstructor();
+        inherited |= inheritable(other);
+        constexprInherited |= other->isConstexpr() && inheritable(other);
+      }
+      std::string reason;
+      if (!survivor) reason = "last user-declared constructor";
+      else if (c->isConstexpr() && !literal) reason = "literal-type constexpr constructor";
+      else reason = inheritanceReason(c,inherited,constexprInherited);
+      if (!reason.empty()) {
+        result.wouldRemove = false; result.reason = std::move(reason); changed = true;
+      }
+    }
+  } while (changed);
 }
 
 } // namespace

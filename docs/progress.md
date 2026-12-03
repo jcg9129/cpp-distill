@@ -1602,9 +1602,18 @@ Conservative keeps, for consideration in part 2:
 - Parameter-dependent partial-specialization CTAD without a D3g source
   certificate is kept with `not portable: argument provenance unavailable`.
   Partial constructors with literal false conjuncts can still be certified.
-- Unbound `using T::T` keeps all candidates in that translation unit. A
-  dependent constructor friend without a resolved overload identity keeps
-  the named class's constructors.
+- Unbound `using T::T` keeps all candidates in that translation unit
+  (`inheriting constructors: unresolved`). Dependent bases that could select
+  a partial specialization keep constructors of the primary and every partial.
+  A dependent derived template without formed specializations, or with a
+  declared specialization whose inheriting using-declarator is unavailable,
+  is also kept: its base specialization cannot be certified against the formed
+  base set. Resolved derived specializations use condition 4's CTAD, survivor,
+  literal-type and chain checks after all per-candidate decisions. These checks
+  repeat when a keep changes the removal set; the first candidate needing a
+  survivor is kept deterministically in AST discovery order. A dependent
+  constructor friend without a resolved overload identity keeps the named
+  class's constructors.
 - Direct references to class constexpr functions and user non-member
   variables are kept under the incomplete-class/name restriction; permitted
   static constexpr flags and their initializers still need the D3g proof.
@@ -1613,8 +1622,19 @@ Conservative keeps, for consideration in part 2:
   trap, so hard errors in nested instantiations keep the constructor without
   changing the original parse's success or its retention inputs.
 
-Validation (2026-12-03), with fixed final binaries: **115/115 CTest entries
-passed, zero failures** (351.42 seconds, `-j2`): **383 unit passes, zero
+Condition 7's lambda check now excludes each constructor redeclaration's body
+and ctor-initializer, including out-of-line definitions. Other shared D3g
+vetoes still inspect those expressions; lambdas in declarators, defaults and
+constraints still keep the constructor. Retention and output remain unchanged.
+
+The task's minimal `Impl`/`Pub` example leaves only `Impl()` after removal,
+so it conflicts with condition 4's non-default/copy/move survivor requirement.
+The implementation follows that requirement: the exact example is kept with
+`inheriting constructors: no inheritable survivor`; the alias-based variant
+with a surviving `Impl(double)` reports would-remove.
+
+Original part 1 validation (2026-12-03), with fixed final binaries:
+**115/115 CTest entries passed, zero failures** (351.42 seconds, `-j2`): **383 unit passes, zero
 failures and three platform skips**; **149/149 extraction corpus cases**;
 **117/117 extraction-model cases** (1,102 checks); **288/288 D3g cases**;
 **67/67 D3h cases**; **30/30 discarded-arm pipeline fixtures** (GCC and Clang);
@@ -1623,6 +1643,15 @@ passed**, including 200 library tests. D3h fixtures compare enabled/disabled
 retention inputs and flat/pruned bytes, round-trip the protocol, and cover all
 eight conditions and the proposal's constructor review examples. CLI checks
 also compare ordinary and shortened output bytes with A18 enabled/disabled.
+
+Amended conditions 4/7 validation (2026-12-03): **115/115 CTest entries
+passed, zero failures** (352.07 seconds, `--timeout 400 -j2`, with a
+1,200-second hard suite timeout). This includes **96/96 D3h cases**, checking
+enabled/disabled retention inputs and output bytes, **288/288 D3g cases**,
+**149/149 extraction cases**, **117/117 extraction-model cases** (1,102 checks),
+**30/30 discarded-arm pipeline fixtures**, and **75/75 CLI-options cases**
+(651 checks). The same SDK, compiler, build flags and address-space cap below
+were used; build/configure commands also had hard timeouts.
 
 Built with the SHA256SUMS-verified LLVM **23.1.5 Linux ARM64 SDK** (SHA256
 `5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),

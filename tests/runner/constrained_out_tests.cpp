@@ -54,9 +54,15 @@ int main(int argc, char** argv) {
           if (name == "split-conjunct" && c.deadText != "B") throw Error{"wrong conjunct"};
           if (name == "concept-not-opened" && c.deadText != "Off<B>") throw Error{"concept-id was opened"};
         }
-        if (name == "joint-last-constructors" &&
+        if ((name == "joint-last-constructors" || name == "joint-inheritable-survivor" || name == "joint-constexpr-inheritable-survivor") &&
             std::count_if(enabled.constrainedConstructors.begin(),enabled.constrainedConstructors.end(),[](const auto& c) { return c.wouldRemove; }) != 1)
-          throw Error{"joint removals lost last constructor"};
+          throw Error{"joint removals lost required survivor"};
+        if (name.starts_with("joint-") && enabled.constrainedConstructors.front().wouldRemove)
+          throw Error{"joint survivor is not the first candidate"};
+        if (name == "derived-survivor-fixpoint" &&
+            (enabled.constrainedConstructors[0].wouldRemove || enabled.constrainedConstructors[1].wouldRemove ||
+             enabled.constrainedConstructors[0].reason.find("inheriting constructors: literal type of D") == std::string::npos))
+          throw Error{"derived keep did not preserve base literal type"};
         const auto encoded = take(serializePruningModel(enabled));
         if (take(parsePruningModel(encoded)).constrainedConstructors != enabled.constrainedConstructors) throw Error{"protocol round trip"};
         const auto report = take(renderPruningReport(enabled,take(computeRetention(enabled))));
@@ -93,16 +99,45 @@ int main(int argc, char** argv) {
     test("joint-last-constructors","template<bool B>struct X{X(int)requires(B){} X(double)requires(B){}};X<false>*x;int main(){}", "",2);
     test("literal-type-constexpr","template<bool B>struct X{X(){} constexpr X(int)requires(B){}};X<false>x;int main(){}", "literal-type constexpr constructor");
     test("literal-type-survivor","template<bool B>struct X{constexpr X(){} constexpr X(int)requires(B){}};X<false>x;int main(){}", "would-remove");
-    test("inheriting-constructor","template<bool B>struct X{X(){} X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D x;int main(){}", "inheriting constructors");
+    test("inheritable-survivor","template<bool B>struct X{X(){} X(double){} X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D x;int main(){}", "would-remove");
+    test("inheritable-template-survivor","template<bool B>struct X{X(){} template<class T>X(T*){} X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D x;int main(){}", "would-remove");
+    test("inheriting-constructor","template<bool B>struct X{X(){} X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D x;int main(){}", "inheriting constructors: no inheritable survivor");
     test("dependent-inheriting-constructors",prefix+"template<bool D>struct Derived:X<D>{using X<D>::X;};X<false>x;int main(){}", "inheriting constructors");
-    test("unknown-inheriting-constructors",prefix+"template<class T>struct Derived:T{using T::T;};X<false>x;int main(){}", "inheriting constructors");
+    test("unknown-inheriting-constructors",prefix+"template<class T>struct Derived:T{using T::T;};X<false>x;int main(){}", "inheriting constructors: unresolved");
     test("inherits-base","struct Base{Base(){} Base(int){}};template<bool B>struct X:Base{using Base::Base;X(){} X(int)requires(B){}};X<false>x;int main(){}", "inheriting constructors");
+    // Condition 4 requires a non-default inheritable survivor; this exact
+    // minimal example has only Impl() left after the proposed removal.
+    test("atl-like-default-only","template<bool B>struct Impl{Impl(){} Impl(int)requires(B){auto f=[]{};}};template<bool B>struct Pub:Impl<B>{using base=Impl<B>;using base::base;};using P=Pub<false>;P p;int main(){}", "inheriting constructors: no inheritable survivor");
+    test("atl-like-inheriting-survivor","template<bool B>struct Impl{Impl(){} Impl(double){} Impl(int)requires(B){auto f=[]{};}};template<bool B>struct Pub:Impl<B>{using base=Impl<B>;using base::base;};using P=Pub<false>;P p;int main(){}", "would-remove");
+    test("derived-ctad","template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(T){}};D d(1);int main(){}", "inheriting constructors: CTAD on D");
+    test("derived-alias-ctad","template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(T){}};template<class T>using Alias=D<T>;Alias d(1);int main(){}", "inheriting constructors: CTAD on D");
+    test("derived-partial-ctad","template<bool B>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D{D(T){}};template<class T>struct D<T*>:X<false>{using X<false>::X;D(T*){}};D d(static_cast<int*>(nullptr));int main(){}", "inheriting constructors: CTAD on D");
+    test("derived-literal-type","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;D(){}};D d;int main(){}", "inheriting constructors: literal type of D");
+    test("derived-literal-type-per-specialization","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};template<int N>struct D:X<false>{using X<false>::X;};template<>struct D<1>:X<false>{using X<false>::X;D(){}};D<0>d0;D<1>d1;int main(){}", "inheriting constructors: literal type of D<1>");
+    test("derived-own-constexpr-copy","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;D(){} constexpr D(const D&)=default;};D d;int main(){}", "inheriting constructors: literal type of D");
+    test("derived-own-constexpr","template<bool B>struct X{constexpr X(){} X(double){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;constexpr D(){}};D d;int main(){}", "would-remove");
+    test("derived-inherited-constexpr","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "would-remove");
+    test("derived-inherited-constexpr-template","template<bool B>struct X{constexpr X(){} template<class T>constexpr X(T*){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "would-remove");
+    test("derived-no-inherited-constexpr","template<bool B>struct X{constexpr X(){} X(double){} constexpr X(int)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "inheriting constructors: literal type of D");
+    test("inheriting-chain","template<bool B>struct X{X(){} X(double){} X(int)requires(B){}};struct D:X<false>{using X<false>::X;};struct E:D{using D::D;};E e;int main(){}", "inheriting constructors: chain");
+    test("inheriting-dependent-chain","template<bool B>struct X{X(){} X(double){} X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;};template<bool B>struct E:D<B>{using D<B>::D;};D<false> d;int main(){}", "inheriting constructors: chain");
+    test("dependent-inheriting-unformed","template<bool B>struct X{X(){} X(double){} X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;};X<false> x;int main(){}", "inheriting constructors: unresolved");
+    test("joint-inheritable-survivor","template<bool B>struct X{X(){} X(int)requires(B){} X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
+    test("joint-constexpr-inheritable-survivor","template<bool B>struct X{constexpr X(){} constexpr X(int)requires(B){} constexpr X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
+    test("derived-survivor-fixpoint","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;D(int)requires(B){}};static_assert(sizeof(D<false>)>0);int main(){}", "",2);
     test("implicit-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};X x(1);int main(){}", "class template argument deduction");
     test("nested-template-ctad","template<bool B>struct Outer{template<class T>struct X{X(T){} X(T,int)requires(B){}};};Outer<false>::X x(1);int main(){}", "class template argument deduction");
     test("alias-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};template<class T>using Y=X<T>;Y y(1);int main(){}", "class template argument deduction");
     test("lambda-default-argument","template<bool B>struct X{X(){} X(int,int=[] {return 0;}())requires(B){}};X<false>x;int main(){}", "lambda-expression");
     test("lambda-template-default","template<bool B>struct X{X(){} template<auto F=[]{}>X(int)requires(B){}};X<false>x;int main(){}", "lambda-expression");
-    test("lambda-body","template<bool B>struct X{X(){} X(int)requires(B){auto f=[]{};}};X<false>x;int main(){}", "lambda-expression");
+    test("lambda-body","template<bool B>struct X{X(){} X(int)requires(B){auto f=[]{};}};X<false>x;int main(){}", "would-remove");
+    test("lambda-ctor-initializer","template<bool B>struct X{int n;X():n(0){} X(int)requires(B):n([]{return 0;}()){}};X<false>x;int main(){}", "would-remove");
+    test("lambda-requires-clause","template<bool B>struct X{X(){} X(int)requires(B && []{return true;}()){}};X<false>x;int main(){}", "lambda-expression");
+    test("lambda-template-requires","template<bool B>struct X{X(){} template<class T>requires(B && []{return true;}())X(T){}};X<false>x;int main(){}", "lambda-expression");
+    test("lambda-parameter-type","template<bool B>struct X{X(){} X(decltype([]{}))requires(B){}};X<false>x;int main(){}", "lambda-expression");
+    test("out-of-line-lambda-body","template<bool B>struct X{X(){} X(int)requires(B);};template<bool B>X<B>::X(int)requires(B){auto f=[]{};} X<false>x;int main(){}", "would-remove");
+    test("out-of-line-lambda-ctor-initializer","template<bool B>struct X{int n;X():n(0){} X(int)requires(B);};template<bool B>X<B>::X(int)requires(B):n([]{return 0;}()){} X<false>x;int main(){}", "would-remove");
+    test("out-of-line-lambda-declarator","template<bool B>struct X{X(){} X(int,int=[] {return 0;}())requires(B);};template<bool B>X<B>::X(int,int)requires(B){auto f=[]{};} X<false>x;int main(){}", "lambda-expression");
     test("macro-constraint","#define OFF false\ntemplate<bool B>struct X{X(){} X(int)requires(OFF){}};X<false>x;int main(){}", "macro");
     test("macro-multiple-constructors","#define CTORS X(int)requires(B){} X(double)requires(B){}\ntemplate<bool B>struct X{X(){} CTORS};X<false>x;int main(){}", "macro",2);
     test("directive-in-body","template<bool B>struct X{X(){} X(int)requires(B){\n#define LOCAL 0\n}};X<false>x;int main(){}", "directive");
@@ -116,7 +151,7 @@ int main(int argc, char** argv) {
     test("static-flag-names-class","#include <type_traits>\ntemplate<bool B>struct X{static constexpr bool flag=!std::is_same_v<X,X>;X(){} X(int)requires(flag){}};X<false>x;int main(){}", "names class");
     test("partial-specialization","template<class T,bool B>struct X{};template<bool B>struct X<int,B>{X(){} X(int)requires(B){}};X<int,false>x;int main(){}", "would-remove");
     test("member-class","template<bool B>struct X{struct Inner{Inner(){} Inner(int)requires(B){}};};X<false>::Inner x;int main(){}", "would-remove");
-    test("dependent-inheriting-partial","template<int N,class T>struct A;template<int N>struct A<N,int>{A()=default;A(int)requires(N==0){}};A<1,int>a;template<int N>struct B:A<N,int>{using A<N,int>::A;};int main(){}", "inheriting constructors");
+    test("dependent-inheriting-partial","template<int N,class T>struct A;template<int N>struct A<N,int>{A()=default;A(int)requires(N==0){}};A<1,int>a;template<int N>struct B:A<N,int>{using A<N,int>::A;};int main(){}", "inheriting constructors: unresolved");
     test("constructor-template-survives","template<int N>struct A{A(int)requires(N==0){} template<class U>A(U*){}};A<1>a(static_cast<int*>(nullptr));int main(){}", "would-remove");
     test("out-of-line","template<bool B>struct X{X(){} X(int)requires(B);};template<bool B>X<B>::X(int)requires(B){} X<false>x;int main(){}", "would-remove");
     test("special-constructors-excluded","template<bool B>struct X{X()requires(B){} X(const X&)requires(B){} X(X&&)requires(B){}};X<false>*x;int main(){}", "",0);
