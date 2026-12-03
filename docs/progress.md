@@ -14,6 +14,20 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   as squash merges unless splitting makes sense.
 - LLVM is only ever built on GitHub runners. The development VM is shared and
   small: one heavy job at a time.
+- Build output and artifacts are deleted as soon as the work they served is
+  merged or abandoned (user, 2026-12-03), in the VM and on the Mac. Reports and
+  logs that docs link to may stay. Codex briefs that build or download must end
+  with this cleanup. It covers:
+  - VM-local `~/.cache/distill-build/<task>/`: `build/`, the LLVM SDK in
+    `spike-work/`, `tmp/`, temporary atl clones and bare repos;
+  - the mounted project folder (stored on the Mac): `build/`, downloaded CI
+    artifacts, generated outputs; nothing untracked is left behind;
+  - Codex worktrees in `~/.persist/codex-worktrees` (stored on the Mac), once
+    their work is merged or discarded: removed with `git worktree remove`
+    after checking that no uncommitted work remains, never with
+    `git worktree prune`;
+  - CI artifacts downloaded to the session scratchpad, and temporary remote
+    branches such as `sweep/*` after their run.
 
 ## Milestones
 
