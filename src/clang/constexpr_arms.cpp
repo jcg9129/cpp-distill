@@ -13,6 +13,8 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Sema/Sema.h"
+#include "clang/Sema/Template.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <compare>
@@ -26,6 +28,7 @@
 namespace distill {
 namespace {
 using namespace clang;
+const CXXRecordDecl* constructorPattern(const CXXRecordDecl*);
 const Decl* pattern(const Decl* d) {
   // Parameter defaults can be visited under a TemplateDecl, outside its body.
   // Keep their nodes tied to the written owning declaration.
@@ -72,7 +75,7 @@ struct Site {
   std::vector<TemplateArgumentLoc> arguments;
   std::map<unsigned,std::vector<const Expr*>> deduced;
   std::vector<const Decl*> contexts;
-  bool deductionUnavailable = false;
+  bool deductionUnavailable = false, currentSpecialization = false;
 };
 // Function specifications are independent of the body: a later call can use
 // a previously unused default or exception/constraint specification.
@@ -120,6 +123,29 @@ struct Analysis {
   } traceOrigin;
   bool tracing = false;
   bool opaqueSystemUse = false;
+  struct ClassUse { const Decl* target; Node source; bool current; };
+  std::vector<ClassUse> classUses;
+  bool constrainedAnalysis = false;
+  std::set<std::size_t> currentClassSites;
+  bool currentSpecialization(QualType type, const std::vector<const Decl*>& contexts) const {
+    for (const auto* context : contexts) if (const auto* owner = dyn_cast<CXXRecordDecl>(context))
+      if (ast.hasSameType(type,ast.getCanonicalTagType(owner))) return true;
+    return false;
+  }
+  void classUse(QualType type, const std::vector<const Decl*>& contexts) {
+    if (!constrainedAnalysis || type.isNull()) return;
+    const auto* record = type->getAsCXXRecordDecl();
+    const Decl* target = record ? constructorPattern(record) : nullptr;
+    if (!target) if (const auto* spec = type->getAs<TemplateSpecializationType>())
+      if (const auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) target = constructorPattern(t->getTemplatedDecl());
+    if (!target || !user(target->getLocation())) return;
+    const bool current = currentSpecialization(type,contexts);
+    for (const auto* context : contexts)
+      if (user(context->getLocation()) && isa<NamedDecl>(context) && !isa<NamespaceDecl>(context)) {
+        const auto* f = dyn_cast<FunctionDecl>(context);
+        classUses.push_back({target,{pattern(context),f && !activeBodies.contains(f)},current});
+      }
+  }
   std::map<const CXXRecordDecl*,std::size_t> traceRecords;
   std::map<const CXXRecordDecl*,TraceOrigin> traceReasons;
   std::map<const CXXRecordDecl*,const CXXRecordDecl*> traceAssociated;
@@ -327,10 +353,9 @@ struct Analysis {
     }
   }
 
-  std::string systemReason(const Decl* d) const {
-    Node node{d};
+  std::string systemReason(Node node) const {
     while (system.at(node).decl) node = system.at(node);
-    d = node.decl;
+    const auto* d = node.decl;
     const auto* named = cast<NamedDecl>(d);
     const auto line = sm.getSpellingLineNumber(sm.getExpansionLoc(d->getLocation()));
     std::string location;
@@ -340,6 +365,7 @@ struct Analysis {
     } else location = sm.getFilename(d->getLocation()).str() + ":" + std::to_string(line);
     return "system instantiation via " + named->getQualifiedNameAsString() + " " + location;
   }
+  std::string systemReason(const Decl* d) const { return systemReason(Node{d}); }
   void typeRecords(QualType t) {
     if (t.isNull() || !recordTypes.insert(t.getTypePtr()).second) return;
     if (const auto* a = ast.getAsArrayType(t)) typeRecords(a->getElementType());
@@ -846,8 +872,15 @@ public:
   bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& l) {
     auto origin = trace("template argument of a system template",l.getLocation());
     const auto& arg = l.getArgument();
-    if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion)
-      a.reference(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl(),contexts,systemContext(l.getLocation()));
+    if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion) {
+      const auto* d = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl();
+      a.reference(d,contexts,systemContext(l.getLocation()));
+      if (a.constrainedAnalysis && isa_and_nonnull<ClassTemplateDecl>(d)) for (const auto* source : contexts) {
+        const auto* f = dyn_cast<FunctionDecl>(source);
+        if (a.user(source->getLocation()) && isa<NamedDecl>(source))
+          a.classUses.push_back({constructorPattern(cast<ClassTemplateDecl>(d)->getTemplatedDecl()),{pattern(source),f && !a.activeBodies.contains(f)},false});
+      }
+    }
     if (arg.getKind() == TemplateArgument::Declaration)
       a.reference(arg.getAsDecl(),contexts,systemContext(l.getLocation()));
     return RecursiveASTVisitor::TraverseTemplateArgumentLoc(l);
@@ -945,12 +978,18 @@ public:
     if (const auto* r = t->getAsCXXRecordDecl()) {
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
       Site s; s.contexts = contexts;
+      if (a.constrainedAnalysis && a.user(l.getBeginLoc())) {
+        const auto at = a.offset(l.getBeginLoc());
+        if (l.getType()->isDependentType() && a.currentSpecialization(l.getType(),contexts)) a.currentClassSites.insert(at);
+        s.currentSpecialization = a.currentClassSites.contains(at);
+      }
       for (unsigned i = 0; i < l.getNumArgs(); ++i) s.arguments.push_back(l.getArgLoc(i));
       a.sites[r->getCanonicalDecl()].push_back(std::move(s));
     }
     return true;
   }
   bool VisitTemplateSpecializationType(TemplateSpecializationType* t) {
+    a.classUse(QualType(t,0),contexts);
     // Some implicit/default argument types have no TypeLoc. Their enclosing
     // declarations still own the same dependency edges as written types.
     const auto location = contexts.empty() ? clang::SourceLocation{} : contexts.back()->getLocation();
@@ -973,6 +1012,7 @@ public:
     return true;
   }
   bool VisitTypeLoc(TypeLoc l) {
+    a.classUse(l.getType(),contexts);
     auto origin = trace("element type",l.getBeginLoc());
     // Covers elaborated, typedef and injected-class-name spellings as well.
     if (const auto* r = l.getType()->getAsCXXRecordDecl())
@@ -1733,6 +1773,7 @@ struct Portable {
       if (found == a.sites.end() || found->second.empty()) return fail("argument provenance unavailable");
       bool ok = true;
       for (const auto& site : found->second) {
+        if (a.constrainedAnalysis && site.currentSpecialization) continue;
         const bool savedOpaque = opaque; opaque = true;
         for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
         if (!ok) break;
@@ -1811,7 +1852,7 @@ public:
   }
 };
 
-void decide(Analysis& a) {
+void closeSystem(Analysis& a) {
   for (std::size_t next = 0; next < a.systemOrder.size(); ++next) {
     const auto from = a.systemOrder[next];
     const auto found = a.edges.find(from);
@@ -1825,6 +1866,10 @@ void decide(Analysis& a) {
         }
       }
   }
+}
+
+void decide(Analysis& a) {
+  closeSystem(a);
   for (const auto& [at,instances] : a.groups) {
     // Prefer the complete source pattern: Clang may replace discarded instance
     // bodies by empty compound statements with the same source endpoints.
@@ -1938,7 +1983,333 @@ void decide(Analysis& a) {
     if (!nested) a.model.constexprArms.push_back(arm);
   }
 }
+// Keep source definitions distinct: partial specializations own constructors,
+// and concrete member classes map back to their written member definition.
+const CXXRecordDecl* constructorPattern(const CXXRecordDecl* r) {
+  if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r)) {
+    if (spec->getSpecializationKind() == TSK_ExplicitSpecialization) return r->getCanonicalDecl();
+    if (const auto* partial = dyn_cast<ClassTemplatePartialSpecializationDecl>(r)) {
+      while (const auto* from = partial->getInstantiatedFromMember()) partial = from;
+      return partial->getCanonicalDecl();
+    }
+    if (const auto* partial = spec->getSpecializedTemplateOrPartial().dyn_cast<ClassTemplatePartialSpecializationDecl*>())
+      return constructorPattern(partial);
+    const auto* primary = spec->getSpecializedTemplate();
+    while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
+    return primary->getTemplatedDecl()->getCanonicalDecl();
+  }
+  if (const auto* from = r->getInstantiatedFromMemberClass()) return constructorPattern(from);
+  if (const auto* primary = r->getDescribedClassTemplate()) {
+    while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
+    return primary->getTemplatedDecl()->getCanonicalDecl();
+  }
+  return r->getCanonicalDecl();
+}
+class Constructors final : public RecursiveASTVisitor<Constructors> {
+  Analysis& a;
+public:
+  std::vector<CXXConstructorDecl*> candidates;
+  std::map<const CXXRecordDecl*,std::vector<CXXRecordDecl*>> instances;
+  std::set<const CXXRecordDecl*> usingConstructors, deduction, friendClasses;
+  std::set<const FunctionDecl*> specialized, friends;
+  bool unknownInheritingConstructors = false;
+  explicit Constructors(Analysis& analysis) : a(analysis) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitCXXRecordDecl(CXXRecordDecl* r) {
+    if (!a.user(r->getLocation()) || r->isDependentContext() || r->isInjectedClassName()) return true;
+    const auto* key = constructorPattern(r);
+    if (key == r->getCanonicalDecl()) return true;
+    auto& found = instances[key];
+    auto* canonical = r->getCanonicalDecl();
+    if (std::find(found.begin(),found.end(),canonical) == found.end()) found.push_back(canonical);
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r); spec && !spec->getDefinition()) {
+      llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+      spec->getSpecializedTemplate()->getPartialSpecializations(partials);
+      for (const auto* partial : partials) {
+        auto& possible = instances[partial->getCanonicalDecl()];
+        if (std::find(possible.begin(),possible.end(),canonical) == possible.end()) possible.push_back(canonical);
+      }
+    }
+    return true;
+  }
+  bool VisitCXXConstructorDecl(CXXConstructorDecl* c) {
+    if (!a.user(c->getLocation()) || c->isImplicit()) return true;
+    if (c->getTemplateSpecializationKind() == TSK_ExplicitSpecialization ||
+        c->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDeclaration ||
+        c->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition)
+    {
+      specialized.insert(cast<FunctionDecl>(pattern(c)));
+      if (const auto* primary = c->getPrimaryTemplate()) specialized.insert(cast<FunctionDecl>(pattern(primary)));
+    }
+    if (c->getFriendObjectKind() != Decl::FOK_None || pattern(c) != c || !c->getParent()->isDependentContext() ||
+        c->getParent()->isLambda() || c->isDefaultConstructor() || c->isCopyOrMoveConstructor()) return true;
+    bool enclosing = false;
+    for (auto* d = c->getParent(); d; d = dyn_cast<CXXRecordDecl>(d->getDeclContext()))
+      enclosing |= d->getDescribedClassTemplate() || isa<ClassTemplatePartialSpecializationDecl>(d);
+    if (!enclosing) return true;
+    const auto* own = c->getDescribedFunctionTemplate();
+    if (!c->getTrailingRequiresClause() && !(own && own->getTemplateParameters()->getRequiresClause())) return true;
+    if (std::find(candidates.begin(),candidates.end(),c) == candidates.end()) candidates.push_back(c);
+    return true;
+  }
+  bool VisitUsingDecl(UsingDecl* d) {
+    if (!a.user(d->getLocation()) || d->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) return true;
+    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext())) usingConstructors.insert(constructorPattern(owner));
+    for (const auto* shadow : d->shadows()) if (const auto* c = dyn_cast<CXXConstructorDecl>(shadow->getTargetDecl()))
+      usingConstructors.insert(constructorPattern(c->getParent()));
+    if (const auto q = d->getQualifier(); q && q.getAsType())
+      if (const auto* r = q.getAsType()->getAsCXXRecordDecl()) usingConstructors.insert(constructorPattern(r));
+    return true;
+  }
+  bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) {
+    if (!a.user(d->getLocation()) || d->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) return true;
+    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext())) usingConstructors.insert(constructorPattern(owner));
+    const auto q = d->getQualifier();
+    const auto* type = q ? q.getAsType() : nullptr;
+    if (const auto* r = type ? type->getAsCXXRecordDecl() : nullptr) usingConstructors.insert(constructorPattern(r));
+    else if (const auto* spec = type ? type->getAs<TemplateSpecializationType>() : nullptr) {
+      if (const auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl()))
+        usingConstructors.insert(constructorPattern(t->getTemplatedDecl()));
+      else unknownInheritingConstructors = true;
+    } else unknownInheritingConstructors = true;
+    return true;
+  }
+  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
+    if (d->isImplicit()) {
+      if (const auto* t = dyn_cast<ClassTemplateDecl>(d->getDeducedTemplate())) deduction.insert(constructorPattern(t->getTemplatedDecl()));
+      else if (const auto* t = dyn_cast<TypeAliasTemplateDecl>(d->getDeducedTemplate()))
+        if (const auto* r = t->getTemplatedDecl()->getUnderlyingType()->getAsCXXRecordDecl()) deduction.insert(constructorPattern(r));
+    }
+    return true;
+  }
+  bool VisitFriendDecl(FriendDecl* d) {
+    if (const auto* c = dyn_cast_or_null<CXXConstructorDecl>(d->getFriendDecl())) {
+      friends.insert(cast<FunctionDecl>(pattern(c)));
+      if (const auto q = c->getQualifier(); q && q.getAsType())
+        if (const auto* r = q.getAsType()->getAsCXXRecordDecl()) friendClasses.insert(constructorPattern(r));
+    }
+    if (const auto* t = dyn_cast_or_null<FunctionTemplateDecl>(d->getFriendDecl())) friends.insert(cast<FunctionDecl>(pattern(t)));
+    return true;
+  }
+};
+// The class is incomplete at the tripwire. Follow constexpr initializers as
+// well as directly written names, before invoking the shared D3g classifier.
+class ConjunctNames final : public RecursiveASTVisitor<ConjunctNames> {
+  Analysis& a;
+  const CXXRecordDecl* owner;
+  const TemplateParameterList* own;
+  std::set<const VarDecl*> visited;
+public:
+  std::string reason;
+  ConjunctNames(Analysis& analysis, const CXXRecordDecl* r, const TemplateParameterList* p) : a(analysis), owner(r), own(p) {}
+  bool VisitTypeLoc(TypeLoc l) {
+    const auto* record = l.getType()->getAsCXXRecordDecl();
+    const auto* spec = l.getType()->getAs<TemplateSpecializationType>();
+    const auto* named = spec ? dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl()) : nullptr;
+    for (const auto* r = owner; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext())) {
+      if (record && constructorPattern(record) == constructorPattern(r)) reason = "conjunct names class";
+      const auto* primary = r->getDescribedClassTemplate();
+      if (const auto* partial = dyn_cast<ClassTemplatePartialSpecializationDecl>(r)) primary = partial->getSpecializedTemplate();
+      if (primary && named && constructorPattern(primary->getTemplatedDecl()) == constructorPattern(named->getTemplatedDecl()))
+        reason = "conjunct names class";
+    }
+    return true;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) {
+    const auto* d = e->getDecl();
+    if (own) for (const auto* p : *own) if (d == p) reason = "constructor template parameter";
+    if (const auto* m = dyn_cast<CXXMethodDecl>(d); m && constructorPattern(m->getParent()) == constructorPattern(owner))
+      reason = "conjunct needs complete class";
+    if (const auto* v = dyn_cast<VarDecl>(d); v && a.user(v->getLocation()) && !v->isStaticDataMember())
+      reason = "conjunct uses non-member variable";
+    if (const auto* v = dyn_cast<VarDecl>(d); v && v->isStaticDataMember()) {
+      if (!v->isConstexpr() || !v->getInit()) reason = "conjunct needs complete class";
+      else if (visited.insert(v).second) TraverseStmt(const_cast<Expr*>(v->getInit()));
+    }
+    return true;
+  }
+};
+void conjuncts(Expr* e, std::vector<Expr*>& out) {
+  e = e->IgnoreParens();
+  if (const auto* b = dyn_cast<BinaryOperator>(e); b && b->getOpcode() == BO_LAnd) {
+    conjuncts(b->getLHS(),out); conjuncts(b->getRHS(),out);
+  } else out.push_back(e);
+}
+std::optional<EditRange> constructorRange(Analysis& a, const CXXConstructorDecl* c) {
+  const Decl* d = c->getDescribedFunctionTemplate() ? static_cast<const Decl*>(c->getDescribedFunctionTemplate()) : c;
+  auto range = a.range(d->getSourceRange());
+  if (range && a.model.text[range->end-1] != '}') {
+    const auto next = Lexer::findNextToken(d->getEndLoc(),a.sm,a.ast.getLangOpts());
+    if (next && next->is(tok::semi) && a.user(next->getLocation())) range->end = a.offset(next->getLocation())+1;
+  }
+  return range;
+}
+// Constraint probing must neither diagnose the original program nor change its
+// parse-success flag. Clang's error trap still observes suppressed hard errors
+// from nested instantiations (which a SFINAETrap alone does not catch).
+struct ConstraintDiagnostics {
+  DiagnosticsEngine& diagnostics;
+  bool suppressed;
+  DiagnosticErrorTrap errors;
+  explicit ConstraintDiagnostics(DiagnosticsEngine& d) : diagnostics(d), suppressed(d.getSuppressAllDiagnostics()), errors(d) {
+    diagnostics.setSuppressAllDiagnostics(true);
+  }
+  ~ConstraintDiagnostics() { diagnostics.setSuppressAllDiagnostics(suppressed); }
+};
+void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
+  std::map<Node,std::vector<const Decl*>> uses;
+  for (const auto& use : a.classUses) if (!use.current) uses[use.source].push_back(use.target);
+  std::map<const Decl*,std::pair<std::size_t,std::string>> exposed;
+  // A direct S3 seed precedes every reference edge. The remaining reasons use
+  // D3g's BFS discovery order, including ties, rather than pointer ordering.
+  for (std::size_t i = 0; i < a.systemOrder.size(); ++i) {
+    const auto node = a.systemOrder[i];
+    if (!node.specification && !a.system.at(node).decl)
+      if (const auto* r = dyn_cast<CXXRecordDecl>(node.decl)) exposed.emplace(constructorPattern(r),std::pair{i,a.systemReason(node)});
+  }
+  for (std::size_t i = 0; i < a.systemOrder.size(); ++i) {
+    const auto node = a.systemOrder[i];
+    if (const auto it = uses.find(node); it != uses.end())
+      for (const auto* target : it->second) exposed.emplace(target,std::pair{a.systemOrder.size()+i,a.systemReason(node)});
+  }
+  for (auto* c : found.candidates) {
+    auto* owner = c->getParent();
+    const auto* key = constructorPattern(owner);
+    const auto classRange = a.range(owner->getSourceRange());
+    const auto declaration = constructorRange(a,c);
+    ConstrainedConstructor result;
+    result.classDefinition = classRange.value_or(EditRange{}); result.className = owner->getQualifiedNameAsString();
+    const auto line = a.sm.getSpellingLineNumber(a.sm.getExpansionLoc(c->getLocation()));
+    if (line && line <= a.model.lineMap.size()) result.original = a.model.lineMap[line-1];
+    std::string reason = !classRange || !declaration ? "declaration range unavailable" : "";
+    for (const auto* redecl : c->redecls()) {
+      const auto* ctor = cast<CXXConstructorDecl>(redecl);
+      auto range = constructorRange(a,ctor);
+      if (!range) { reason = "declaration range unavailable"; continue; }
+      if (std::find(result.declarations.begin(),result.declarations.end(),*range) == result.declarations.end()) result.declarations.push_back(*range);
+      if (a.macro(ctor->getSourceRange()) || a.crosses(*range)) reason = "macro or source directive";
+      Vetoes veto(a,true,false);
+      if (const auto* t = ctor->getDescribedFunctionTemplate()) veto.TraverseDecl(const_cast<FunctionTemplateDecl*>(t));
+      else veto.TraverseDecl(const_cast<CXXConstructorDecl*>(ctor));
+      if (!veto.reason.empty()) reason = veto.reason;
+    }
+    // Canonical declaration first, then out-of-line definitions by identity.
+    std::sort(result.declarations.begin(),result.declarations.end(),[](auto x,auto y) { return x.begin < y.begin; });
+    if (result.declarations.empty() && declaration) result.declarations.push_back(*declaration);
+    if (reason.empty() && (found.usingConstructors.contains(key) || found.unknownInheritingConstructors)) reason = "inheriting constructors";
+    if (reason.empty() && found.deduction.contains(key) && !isa<ClassTemplatePartialSpecializationDecl>(owner)) reason = "class template argument deduction";
+    if (reason.empty() && (found.specialized.contains(c) || found.friends.contains(c) || found.friendClasses.contains(key))) reason = "constructor specialization, instantiation or friend";
+    if (reason.empty()) {
+      const std::pair<std::size_t,std::string>* first = nullptr;
+      for (const auto* r = owner; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext()))
+        if (const auto it = exposed.find(constructorPattern(r)); it != exposed.end())
+          if (!first || it->second.first < first->first) first = &it->second;
+      if (first) reason = first->second;
+    }
+    const auto& instances = found.instances[key];
+    result.specializationCount = instances.size();
+    if (reason.empty() && instances.empty()) reason = "never specialized";
+    std::vector<Expr*> operands;
+    const auto* own = c->getDescribedFunctionTemplate();
+    if (own) if (auto* e = own->getTemplateParameters()->getRequiresClause()) conjuncts(e,operands);
+    if (auto constraint = c->getTrailingRequiresClause()) conjuncts(const_cast<Expr*>(constraint.ConstraintExpr),operands);
+    std::string operandReason = "no dead conjunct";
+    // Do not change any AST-derived retention inputs while doing substitution.
+    if (reason.empty()) for (auto* operand : operands) {
+      const auto range = a.range(operand->getSourceRange());
+      if (!range || a.macro(operand->getSourceRange()) || a.crosses(*range)) { operandReason = "macro or source directive"; continue; }
+      ConjunctNames names(a,owner,own ? own->getTemplateParameters() : nullptr); names.TraverseStmt(operand);
+      if (!names.reason.empty()) { operandReason = names.reason; continue; }
+      Portable portable(a);
+      if (!portable.expr(operand)) { operandReason = portable.reason; continue; }
+      bool memberParameter = false;
+      if (own) for (const auto* param : *own->getTemplateParameters()) memberParameter |= portable.parameters.contains(param);
+      if (memberParameter) { operandReason = "constructor template parameter"; continue; }
+      bool dead = true;
+      // A fresh nested requirement prevents Sema's per-entity satisfaction
+      // cache from confusing different conjuncts of the same declaration.
+      ConstraintSatisfaction initial;
+      auto* requirement = new (a.ast) concepts::NestedRequirement(a.ast,operand,initial);
+      for (auto* instance : instances) {
+        Portable arguments(a); arguments.category = portable.categoryOnly;
+        if (!portable.parameters.empty()) {
+          for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext()))
+            if (!arguments.provenance(r)) { operandReason = arguments.reason; dead = false; break; }
+          if (!dead) break;
+        }
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(instance)) {
+          if (!spec->getDefinition()) {
+            llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+            spec->getSpecializedTemplate()->getPartialSpecializations(partials);
+            if (!partials.empty()) { operandReason = "specialization definition unavailable"; dead = false; break; }
+          }
+        }
+        ConstraintDiagnostics diagnostics(sema.getDiagnostics());
+        Sema::ContextRAII context(sema,instance);
+        LocalInstantiationScope scope(sema);
+        Sema::SFINAETrap trap(sema,true);
+        const auto args = sema.getTemplateInstantiationArgs(instance,nullptr,true,std::nullopt,false,nullptr,true);
+        ConstraintSatisfaction satisfaction;
+        Expr* converted = nullptr;
+        AssociatedConstraint constraint(operand);
+        const bool error = sema.CheckConstraintSatisfaction(requirement,{constraint},args,operand->getSourceRange(),satisfaction,nullptr,&converted);
+        if (error || trap.hasErrorOccurred() || diagnostics.errors.hasErrorOccurred() || satisfaction.ContainsErrors || satisfaction.HasSubstitutionFailure()) {
+          operandReason = "conjunct evaluation unavailable"; dead = false; break;
+        }
+        if (!converted || converted->isValueDependent()) { operandReason = "conjunct evaluation unavailable"; dead = false; break; }
+        Portable substituted(a);
+        if (!substituted.expr(converted)) { operandReason = substituted.reason; dead = false; break; }
+        if (satisfaction.IsSatisfied) { operandReason = "conjunct satisfied in a specialization"; dead = false; break; }
+      }
+      if (dead) {
+        result.deadConjunct = *range; result.deadText = a.model.text.substr(range->begin,range->end-range->begin);
+        break;
+      }
+    }
+    if (reason.empty() && !result.deadConjunct) reason = operandReason;
+    result.wouldRemove = reason.empty(); result.reason = reason.empty() ? "dead conjunct" : reason;
+    a.model.constrainedConstructors.push_back(std::move(result));
+  }
+  // Conditions 2 and 3 apply to the whole proposed removal set. Preserve a
+  // deterministic survivor rather than approving mutually dependent removals.
+  for (std::size_t i = 0; i < found.candidates.size() && i < a.model.constrainedConstructors.size(); ++i) {
+    auto& result = a.model.constrainedConstructors[i];
+    if (!result.wouldRemove) continue;
+    const auto* c = found.candidates[i];
+    bool survivor = false, literal = false;
+    for (const auto* other : c->getParent()->ctors()) if (!other->isImplicit()) {
+      bool removed = false;
+      for (std::size_t j = 0; j < found.candidates.size() && j < a.model.constrainedConstructors.size(); ++j)
+        if (found.candidates[j] == other->getCanonicalDecl()) removed = a.model.constrainedConstructors[j].wouldRemove;
+      if (!removed) { survivor = true; literal |= other->isConstexpr() && !other->isCopyOrMoveConstructor(); }
+    }
+    if (!survivor) { result.wouldRemove = false; result.reason = "last user-declared constructor"; }
+    else if (c->isConstexpr() && !literal) { result.wouldRemove = false; result.reason = "literal-type constexpr constructor"; }
+  }
+}
+
 } // namespace
+void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance& compiler, clang::Sema& sema, const std::vector<EditRange>& macros) {
+  model.constrainedConstructors.clear();
+  if (!model.assumeConstrainedOutMembers) return;
+  Analysis analysis(model,compiler,macros);
+  analysis.tracing = false; analysis.constrainedAnalysis = true;
+  Constructors constructors(analysis);
+  constructors.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  if (constructors.candidates.empty()) return;
+  const auto targetEqual = model.discardedArmsTargetEqual;
+  model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
+  SystemEvaluations evaluations(analysis);
+  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  evaluations.finish();
+  ConstexprArms visitor(analysis,evaluations);
+  visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  visitor.resolveDependentReferences();
+  analysis.closeRecords(); closeSystem(analysis);
+  decideConstructors(analysis,sema,constructors);
+  model.discardedArmsTargetEqual = targetEqual;
+}
 void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
   // HandleTranslationUnit runs after Sema::ActOnEndOfTranslationUnit has
   // drained pending instantiations. Inspect that final AST without creating

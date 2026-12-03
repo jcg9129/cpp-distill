@@ -9,6 +9,7 @@ using FamilyId = std::size_t;
 inline constexpr FamilyId noFamily = std::numeric_limits<FamilyId>::max();
 inline constexpr std::string_view pruningPolicyVersion = "D3e";
 inline std::string_view assumptionLabel(std::string_view id) {
+  if (id == "A18") return "A18 constrained-out-members";
   if (id == "A16") return "A16 discarded-arms";
   if (id == "A11") return "A11 instantiation-effects";
   if (id == "A15") return "A15 library-spelled-names";
@@ -96,6 +97,17 @@ struct ConstexprArm {
   std::string reason;
   bool operator==(const ConstexprArm&) const = default;
 };
+// D3h analysis only: no retention/rendering consumer in part 1.
+struct ConstrainedConstructor {
+  std::vector<EditRange> declarations;
+  EditRange classDefinition;
+  std::optional<EditRange> deadConjunct;
+  std::string deadText, className, reason;
+  std::size_t specializationCount = 0;
+  bool wouldRemove = false;
+  std::optional<SourceLocation> original;
+  bool operator==(const ConstrainedConstructor&) const = default;
+};
 // One alternate dependency extraction, with all non-saving arms restored.
 // Ownership and policy identity stay in the enclosing immutable model.
 struct ArmRestoration {
@@ -107,6 +119,7 @@ struct ArmRestoration {
 };
 struct PruningModel {
   // Part of the serialized worker input/result identity, not a parse-target fact.
+  bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   std::string discardedArmsGate = "unverified", discardedArmsJudge = "unknown", discardedArmsChecking = "unknown";
   bool discardedArmsTargetEqual = false;
@@ -114,6 +127,7 @@ struct PruningModel {
   // the resolver's approximate-profile allowlist and judgeInitial stay intact.
   std::optional<std::pair<std::string,std::string>> discardedArmsCharacterTypes;
   std::vector<ConstexprArm> constexprArms;
+  std::vector<ConstrainedConstructor> constrainedConstructors;
   std::optional<ArmRestoration> armRestoration;
   // Optional D3g diagnostics only; never read by retention or rendering.
   std::vector<std::string> discardedArmsTrace;

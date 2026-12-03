@@ -267,6 +267,7 @@ struct Pipeline {
         m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
         m.assumeInstantiationEffects = options.assumeInstantiationEffects;
         m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
+        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
         m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
         m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
@@ -434,6 +435,7 @@ struct Pipeline {
       input.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
       input.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
       input.assumeInstantiationEffects = options.assumeInstantiationEffects;
+      input.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
       input.assumeDiscardedArms = options.assumeDiscardedArms;
       input.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
       input.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
