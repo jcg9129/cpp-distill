@@ -2,6 +2,7 @@
 #include "core/report/prune.h"
 #include "core/names/adl.h"
 #include "core/library/library.h"
+#include <algorithm>
 #include <iomanip>
 #include <numeric>
 #include <sstream>
@@ -18,15 +19,21 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
     out << "discarded-arms facts: " << (m.discardedArmsTargetEqual ? "target-equal" : "strict") << '\n';
     out << "discarded-arms gate: " << m.discardedArmsJudge << " CWG2518 " << m.discardedArmsGate
         << "; checking " << m.discardedArmsChecking << '\n';
-    std::size_t count = 0, bytes = 0, kept = 0;
-    for (const auto& a : m.constexprArms) {
-      if (a.wouldRemove) { ++count; bytes += a.arm.end-a.arm.begin; } else ++kept;
+    std::size_t count = 0, bytes = 0, tripwireBytes = 0, kept = 0;
+    auto replaced = [&](std::size_t i) { return std::find(r.replacedArms.begin(),r.replacedArms.end(),i) != r.replacedArms.end(); };
+    for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {
+      const auto& a = m.constexprArms[i];
+      if (replaced(i)) { ++count; bytes += a.arm.end-a.arm.begin; tripwireBytes += armTripwire(m,a).size(); } else ++kept;
     }
-    out << "discarded-arms: would-remove=" << count << " bytes=" << bytes << " kept=" << kept << '\n';
-    for (const auto& a : m.constexprArms) {
+    out << "discarded-arms: replaced=" << count << " bytes=" << bytes << " tripwire-bytes=" << tripwireBytes
+        << " restored=" << r.restoredArms << " kept=" << kept << '\n';
+    for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {
+      const auto& a = m.constexprArms[i];
       out << "arm " << (a.original ? a.original->file : "flat.cpp") << ':' << (a.original ? a.original->line : 0)
-          << (a.thenArm ? " then: " : " else: ") << (a.wouldRemove ? "would-remove" : "kept")
-          << " (" << a.reason << ")\n";
+          << (a.thenArm ? " then: " : " else: ") << (replaced(i) ? "replaced" : "kept")
+          << " (" << (a.wouldRemove && !replaced(i) ?
+              (!r.disabledReasons.empty() ? "pruning disabled" :
+               r.restoredArms && armTripwire(m,a).size() >= a.arm.end-a.arm.begin ? "restored (no gain)" : "enclosing declaration removed") : a.reason) << ")\n";
     }
     if (!m.discardedArmsTrace.empty()) {
       out << "D3g system-use trace (first discovery; R ids are local to this report):\n";

@@ -1847,10 +1847,10 @@ void decide(Analysis& a) {
       if (!range) continue;
       // SourceRange ends at the last expression token for expression/return
       // statements. A replacement also owns their terminating semicolon.
-      if (!isa<CompoundStmt>(arm)) {
-        auto p = range->end;
-        while (p < a.model.text.size() && (a.model.text[p] == ' ' || a.model.text[p] == '\t')) ++p;
-        if (p < a.model.text.size() && a.model.text[p] == ';') range->end = p+1;
+      if (!isa<CompoundStmt>(arm) && a.model.text[range->end-1] != ';') {
+        const auto next = Lexer::findNextToken(arm->getEndLoc(),a.sm,a.ast.getLangOpts());
+        if (next && next->is(tok::semi) && a.user(next->getLocation()) && !a.macro(next->getLocation()))
+          range->end = a.offset(next->getLocation())+1;
       }
       ConstexprArm result;
       result.ifOffset = at; result.arm = *range; result.condition = *condition;
@@ -1877,6 +1877,26 @@ void decide(Analysis& a) {
       if (reason.empty() && s->getConditionVariable()) reason = "condition declaration";
       if (reason.empty() && (a.macro(s->getIfLoc()) || a.macro(s->getCond()->getBeginLoc()) || a.macro(arm->getBeginLoc()) ||
                              a.crosses(*condition) || a.crosses(*range))) reason = "macro";
+      // A byte copy containing physical newlines cannot assign every inserted
+      // token the arm's first line without changing the written condition.
+      if (reason.empty() && a.model.text.substr(condition->begin,condition->end-condition->begin).find_first_of("\r\n") != std::string::npos)
+        reason = "multiline condition";
+      // The tripwire re-spells the condition at the arm's start. A directive
+      // between them (#define/#undef of a name the condition spells) could
+      // change its meaning there, so the copy would not assert the original.
+      if (reason.empty() && condition->end <= range->begin) {
+        const auto gap = std::string_view(a.model.text).substr(condition->end,range->begin-condition->end);
+        for (std::size_t at = 0; at != std::string_view::npos && reason.empty();) {
+          const auto first = gap.find_first_not_of(" \t\f\v",at);
+          if (first != std::string_view::npos && gap[first] == '#') reason = "directive before arm";
+          at = gap.find('\n',at);
+          if (at != std::string_view::npos) ++at;
+        }
+      }
+      if (reason.empty() && std::any_of(a.model.generatedMarkers.begin(),a.model.generatedMarkers.end(),[&](auto marker) {
+            return (range->begin < marker.end && marker.begin < range->end) ||
+                (condition->begin < marker.end && marker.begin < condition->end);
+          })) reason = "marker";
       if (reason.empty()) {
         bool templateContext = false, classReturn = false;
         for (auto* d : source->contexts) {

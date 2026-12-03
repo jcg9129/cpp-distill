@@ -1505,3 +1505,65 @@ records and validation logs are saved under `~/.cache/distill-build/d3g-opaque/`
 `top.rep`, `series.rep`). The downloaded SDK, temporary ATL worktrees and
 private clone were removed. A real CLI extraction/report still passed after
 SDK deletion. `git diff --check` passes. No commit was made.
+
+### Implementation notes (D3g part 2)
+
+Codex review (2026-12-03): a `#define`/`#undef` between the condition and
+the arm could change what the re-spelled condition means at the tripwire, so
+a violated A16 would assert the wrong value silently. Arms with any
+preprocessor directive between the condition and the arm are kept (`directive
+before arm`; fixture `tests/cases/discarded-arms/directive-gap.cpp`).
+
+Arm replacements now participate in lexical retention and AST dependency
+extraction. The worker skips entire replaced subtrees, including local
+declarations, dependent names, type edges and system-use edges. For arms whose
+tripwires are not shorter, it extracts one alternate dependency model with all
+such arms restored. Retention runs its fixpoint once on each model and restores
+all candidates only if every family's kept bit agrees. Nested decisions remain
+subsumed even if their outer range is subsequently restored; this conservative
+choice avoids a second eligibility/retention loop.
+
+The renderer preserves physical newlines inside replaced ranges, emits each
+tripwire at the arm's first token, and recomputes subsequent markers. This
+preserves later `__LINE__` observations even on the same source line. The
+rendering invariant independently derives polarity wrapper tokens and the
+condition's tokens from the immutable flat model. Raw/flat renderings never
+consume replacement decisions. Shortening's existing invariant checks both
+condition copies under the same spelling map.
+
+Conservative interpretation: a condition containing a physical newline is kept
+(`multiline condition`). The specification requires both a byte copy of the
+written condition and assignment of every inserted token to the arm's first
+logical line; without modifying that copy, these cannot both be guaranteed for
+multiline conditions, especially comments, splices and raw literals. Conditions
+or arms crossing generated markers are also kept. No design semantics were
+changed.
+
+The pipeline re-extracts and fully checks pruned output without A16 after any
+failed A16 candidate containing replacements, before using flat. The retry is
+sequential and bounded to one candidate. Worker protocol 17 adds the alternate
+dependency extraction; all existing policy input identity checks remain.
+Fixtures exercise both assertion polarities, nested ranges, jointly removed
+helper references, joint restoration, dependent return deduction, init-statements,
+user `operator!`, shared-line `__LINE__`, opt-out byte identity, the no-profile
+CWG2518 gate, and a forged live-arm certificate that fails an actual compiler
+assertion and falls back to pruned without A16 with both verification modes.
+
+The pre-existing `member_dependent_using` extraction fixture explicitly disables
+A16 so it continues testing D3e retention through a discarded statement. A new
+portable `dependent-using` runner fixture checks that A16 removes that statement's
+dependent type and member references. Fixture expectations for part 1's former
+analysis-only byte identity now require unchanged raw/flat bytes, opt-out byte
+identity and monotone retention, with both pruned variants compiled and run.
+
+Validation (2026-12-03): final full CTest **114/114**, zero failures,
+**300.36 seconds**, `-j2`; **288/288** existing discarded-arm cases,
+**28/28** new GCC/Clang pipeline fixture runs, **149/149** extraction corpus
+cases, **117/117** extraction-model cases (1,102 checks), and **74/74** CLI
+cases (637 checks). The final build used the existing
+`~/.cache/distill-build/d3g-opaque/build` setup, the release-SHA256SUMS-verified
+LLVM **23.1.5 Linux ARM64 SDK**, host Clang **22.1.8**, LLD,
+`-O1 -DNDEBUG`, `-j2`, and six-GiB address-space caps. Configure, build and
+full CTest had hard timeouts of 180, 900 and 1,200 seconds, respectively;
+CTest entry timeouts remain in force. `git diff --check` passes.
+Summary: `~/.cache/distill-build/d3g-part2/report.md`. No commit was made.

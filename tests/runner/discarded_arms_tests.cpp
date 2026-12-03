@@ -76,10 +76,13 @@ int main(int argc, char** argv) {
           disabled = take(extractPruning(disabled,options));
           const auto enabledRetention = take(computeRetention(m)), disabledRetention = take(computeRetention(disabled));
           if (enabledRetention.disabledReasons != disabledRetention.disabledReasons ||
-              take(renderSource(m,enabledRetention.disabledReasons.empty() ? &enabledRetention : nullptr)).provenance.text !=
-                take(renderSource(disabled,disabledRetention.disabledReasons.empty() ? &disabledRetention : nullptr)).provenance.text ||
               take(renderSource(m,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
-            throw Error{"analysis changed output bytes"};
+            throw Error{"D3g changed raw/flat bytes or pruning gates"};
+          if (enabledRetention.disabledReasons.empty()) {
+            const auto rendered = take(renderSource(m,&enabledRetention)).provenance.text;
+            take(renderingInvariant(m,&enabledRetention,rendered));
+            take(staticNameInvariant(m,enabledRetention,rendered));
+          }
           ++passed; std::cout << "PASS " << name << '\n';
         }
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
@@ -367,7 +370,7 @@ int main(int argc, char** argv) {
           const auto retention = take(computeRetention(m));
           return take(renderSource(m,retention.disabledReasons.empty() ? &retention : nullptr)).provenance.text;
         };
-        if (rendered(traced) != rendered(plain) || rendered(plain) != rendered(disabled))
+        if (rendered(traced) != rendered(plain) || take(renderSource(plain,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
           throw Error{"opaque analysis changed output bytes"};
         ++passed; std::cout << "PASS opaque helper graph/trace/bytes " << use << '\n';
       }
@@ -615,23 +618,26 @@ int main(int argc, char** argv) {
     test("variable template portable default","template<bool B=true>inline constexpr bool value=B;int main(){if constexpr(value<>)return 0;else return 1;}","would-remove");
     test("concept omitted default taint","struct U{};template<class T,bool B=(sizeof(long)==8)>concept C=B;int main(){if constexpr(C<U>)return 0;else return 1;}","sizeof");
     test("concept portable default","struct U{};template<class T,bool B=true>concept C=B;int main(){if constexpr(C<U>)return 0;else return 1;}","would-remove");
-    // The original and rendered outputs are compiled and run under both host
-    // compilers below, as well as comparing enabled/disabled rendering bytes.
-    // Disabling A16 must preserve retention and all rendered bytes.
+    // Compile/run original, A16 and opt-out bytes under both host compilers.
+    // Raw/flat identity and monotonicity remain required; part 2 deliberately
+    // changes pruned bytes when a certified arm drops the last helper use.
     for (const auto& fixture : {std::string("int unused(){return 9;}int helper(){return 7;}int main(){if constexpr(false)return helper();return 0;}"),dormantAlgorithm,reduce}) try {
       auto m = input(fixture);
       auto enabled = take(extractPruning(m,options)); m.assumeDiscardedArms = false;
       auto disabled = take(extractPruning(m,options));
       const auto a = take(computeRetention(enabled)), b = take(computeRetention(disabled));
-      bool same = !enabled.constexprArms.empty() && disabled.constexprArms.empty() && a.keptBytes == b.keptBytes && a.removedBytes == b.removedBytes;
-      same &= take(renderSource(enabled,&a)).provenance.text == take(renderSource(disabled,&b)).provenance.text;
-      same &= take(renderSource(enabled,nullptr)).provenance.text == take(renderSource(disabled,nullptr)).provenance.text;
-      if (!same) throw Error{"analysis changed output bytes"};
+      if (enabled.constexprArms.empty() || !disabled.constexprArms.empty() ||
+          take(renderSource(enabled,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
+        throw Error{"raw/flat identity or opt-out decisions changed"};
+      for (std::size_t i = 0; i < a.families.size(); ++i)
+        if (a.families[i].kept && !b.families[i].kept) throw Error{"A16 retention is not monotone"};
+      const auto rendered = take(renderSource(enabled,&a)).provenance.text;
+      take(renderingInvariant(enabled,&a,rendered)); take(staticNameInvariant(enabled,a,rendered));
       std::vector<std::string> compilers = {"g++"};
       if (resolveExecutable("clang++",work.path).ok()) compilers.push_back("clang++");
       else std::cout << "SKIP Clang runtime oracle: clang++ is not on PATH\n";
-      for (const auto& compiler : compilers) for (bool original : {true,false}) {
-        { std::ofstream f(work.path / "oracle.cpp"); f << (original ? m.text : take(renderSource(enabled,&a)).provenance.text); }
+      for (const auto& compiler : compilers) for (const auto& bytes : {m.text,rendered,take(renderSource(disabled,&b)).provenance.text}) {
+        { std::ofstream f(work.path / "oracle.cpp"); f << bytes; }
         ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(20);
         spec.argv = {compiler,"-std=c++20","oracle.cpp","-o",pathToUtf8(work.path / "oracle")};
         auto built = take(runProcess(spec)); if (built.exitCode || built.timedOut || built.signal) throw Error{built.stderrText};

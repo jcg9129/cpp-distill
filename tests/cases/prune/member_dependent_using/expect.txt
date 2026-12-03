@@ -1,2 +1,4 @@
+# Exercise D3e dependent using retention with the discarded arm kept.
+args | --no-assume=discarded-arms
 kept Base::hidden_hook | dependent name: hidden_hook
 kept Derived |

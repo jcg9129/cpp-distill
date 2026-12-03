@@ -257,58 +257,75 @@ struct Pipeline {
       result.diagnostic += "pruning disabled: --no-prune\n"; return;
     }
     const auto flatRuntime = result.runtime;
-    step("pruning analysis");
-    try {
-      auto m = take(preparePruning(*flatConfiguration,raw,result.resolution,options.profile,options.keep));
-      m.shortenNames = options.shortenNames;
-      m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
-      m.assumeInstantiationEffects = options.assumeInstantiationEffects;
-      m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-      m.assumeDiscardedArms = options.assumeDiscardedArms;
-      m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
-      m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
-      m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
-      PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
-      worker.timeout = options.stepTimeout; worker.deadline = deadline;
-      worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
-        result.processes.push_back({currentStep,spec}); return runner(spec);
-      };
-      if (worker.executable.empty()) m.disabledReasons.push_back("pruning worker executable unavailable");
-      else m = take(extractPruning(m,worker));
-      result.pruningModel = std::move(m);
-      result.retention = take(computeRetention(*result.pruningModel));
-      for (const auto& name : options.keep) {
-        const auto& families = result.pruningModel->families;
-        if (std::none_of(families.begin(),families.end(),[&](const auto& f) {
-              return f.names.contains(name) || (f.memberOf != noFamily && f.memberName == name);
-            }))
-          throw Error{"--keep " + name + ": no indexed declaration in checked flat source"};
+    bool withoutA16 = false;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      std::string check = "analysis";
+      step("pruning analysis");
+      try {
+        auto m = take(preparePruning(*flatConfiguration,raw,result.resolution,options.profile,options.keep));
+        m.shortenNames = options.shortenNames;
+        m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
+        m.assumeInstantiationEffects = options.assumeInstantiationEffects;
+        m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
+        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16;
+        m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
+        m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
+        m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
+        PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+        worker.timeout = options.stepTimeout; worker.deadline = deadline;
+        worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
+          result.processes.push_back({currentStep,spec}); return runner(spec);
+        };
+        if (worker.executable.empty()) m.disabledReasons.push_back("pruning worker executable unavailable");
+        else m = take(extractPruning(m,worker));
+        result.pruningModel = std::move(m);
+        result.retention = take(computeRetention(*result.pruningModel));
+        for (const auto& name : options.keep) {
+          const auto& families = result.pruningModel->families;
+          if (std::none_of(families.begin(),families.end(),[&](const auto& f) {
+                return f.names.contains(name) || (f.memberOf != noFamily && f.memberName == name);
+              }))
+            throw Error{"--keep " + name + ": no indexed declaration in checked flat source"};
+        }
+        if (Clock::now() >= deadline) throw Error{"pruning analysis deadline exceeded for flat.cpp"};
+        for (const auto& why : result.retention->disabledReasons) result.diagnostic += "pruning disabled: " + why + '\n';
+        if (!result.retention->disabledReasons.empty()) return;
+        if (options.noPrune) { result.diagnostic += "pruning disabled: --no-prune\n"; return; }
+        check = "rendering";
+        step("render pruned");
+        auto rendered = take(renderSource(*result.pruningModel,&*result.retention,options.stripComments || options.shortenNames));
+        result.retention->trimming = rendered.trimming;
+        const auto& bytes = rendered.provenance.text;
+        check = "rendering invariant";
+        take(renderingInvariant(*result.pruningModel,&*result.retention,bytes));
+        check = "static name invariant";
+        take(staticNameInvariant(*result.pruningModel,*result.retention,bytes));
+        if (Clock::now() >= deadline) throw Error{"pruned rendering deadline exceeded"};
+        const auto path = work.path / "pruned.cpp"; write(path,bytes);
+        step("pruned checks");
+        check = "build";
+        auto program = build(*flatConfiguration,path,true,"pruned");
+        check = "samples";
+        compareRuns(runs["flat"],execute(*flatConfiguration,program));
+        check = "artifact integrity";
+        checkedBytes(path,bytes);
+        result.checks.push_back({"pruned","passed",flatConfiguration,{}});
+        result.artifact = "pruned"; result.bytes = bytes;
+        result.assumptions.insert(result.retention->assumptions.begin(),result.retention->assumptions.end());
+        if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
+        return;
+      } catch (const Error& e) {
+        if (e.message.starts_with("--keep ")) throw;
+        result.runtime = flatRuntime;
+        result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
+        if (!withoutA16 && result.retention && !result.retention->replacedArms.empty()) {
+          result.diagnostic += "discarded-arms: candidate failed (" + check + "), retried without A16\n";
+          withoutA16 = true;
+          continue;
+        }
+        result.diagnostic += "pruned rejected: " + e.message + "; using flat\n";
+        return;
       }
-      if (Clock::now() >= deadline) throw Error{"pruning analysis deadline exceeded for flat.cpp"};
-      for (const auto& why : result.retention->disabledReasons) result.diagnostic += "pruning disabled: " + why + '\n';
-      if (!result.retention->disabledReasons.empty()) return;
-      if (options.noPrune) { result.diagnostic += "pruning disabled: --no-prune\n"; return; }
-      step("render pruned");
-      auto rendered = take(renderSource(*result.pruningModel,&*result.retention,options.stripComments || options.shortenNames));
-      result.retention->trimming = rendered.trimming;
-      const auto& bytes = rendered.provenance.text;
-      take(renderingInvariant(*result.pruningModel,&*result.retention,bytes));
-      take(staticNameInvariant(*result.pruningModel,*result.retention,bytes));
-      if (Clock::now() >= deadline) throw Error{"pruned rendering deadline exceeded"};
-      const auto path = work.path / "pruned.cpp"; write(path,bytes);
-      step("pruned checks");
-      auto program = build(*flatConfiguration,path,true,"pruned");
-      compareRuns(runs["flat"],execute(*flatConfiguration,program));
-      checkedBytes(path,bytes);
-      result.checks.push_back({"pruned","passed",flatConfiguration,{}});
-      result.artifact = "pruned"; result.bytes = bytes;
-      result.assumptions.insert(result.retention->assumptions.begin(),result.retention->assumptions.end());
-      if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
-    } catch (const Error& e) {
-      if (e.message.starts_with("--keep ")) throw;
-      result.runtime = flatRuntime;
-      result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
-      result.diagnostic += "pruned rejected: " + e.message + "; using flat\n";
     }
   }
   std::string markedRuntime;
