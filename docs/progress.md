@@ -14,6 +14,10 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   as squash merges unless splitting makes sense.
 - LLVM is only ever built on GitHub runners. The development VM is shared and
   small: one heavy job at a time.
+- Local build output (`~/.cache/distill-build/<task>/`: `build/`, the LLVM SDK
+  in `spike-work/`, `tmp/`, temporary atl clones) is deleted as soon as the
+  work it served is merged or abandoned (user, 2026-12-03). Reports and logs
+  may stay. Codex briefs that build locally must end with this cleanup.
 
 ## Milestones
 
