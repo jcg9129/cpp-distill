@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "support.h"
+#include "evaluate.h"
 #include "core/names/portable_traits.h"
 #include "core/prune/extract.h"
 #include "core/report/prune.h"
@@ -99,9 +100,11 @@ TEST(discarded_arms_cses_target_facts_and_type_specifiers) {
   CHECK_EQ(model.judgeInitial.at("__CHAR32_TYPE__").state,MacroState::unknown);
   CHECK(model.discardedArmsCharacterTypes.has_value());
   test::TempDirectory temp; temp.write("empty.cpp","");
+  const auto clang = testing::testClang();
+  if (!clang) throw test::Skip{"clang++ unavailable for cross-target predefines"};
   auto predefines = [&](const char* triple) {
     ProcessSpec spec; spec.cwd = temp.path; spec.timeout = std::chrono::seconds(20);
-    spec.argv = {"clang++","--target="+std::string(triple),"-std=c++23","-dM","-E","empty.cpp"};
+    spec.argv = {pathToUtf8(*clang),"--target="+std::string(triple),"-std=c++23","-dM","-E","empty.cpp"};
     auto result = runProcess(spec);
     if (!result.ok() || result.value().exitCode || result.value().timedOut || result.value().signal)
       throw std::runtime_error("Clang target predefines unavailable");

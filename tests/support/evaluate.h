@@ -16,4 +16,6 @@ public:
 // Differential evaluates every submitted synthetic input with both engines.
 std::unique_ptr<ConditionEvaluator> testEvaluator(const std::filesystem::path& root);
 std::optional<std::filesystem::path> testGcc();
+// DISTILL_TEST_CLANGXX or clang++, only when it identifies as Clang.
+std::optional<std::filesystem::path> testClang();
 } // namespace distill::testing

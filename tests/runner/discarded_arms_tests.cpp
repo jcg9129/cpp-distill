@@ -4,8 +4,10 @@
 #include "core/report/prune.h"
 #include "core/path.h"
 #include "core/temporary.h"
+#include "core/process/process.h"
 #include <algorithm>
 #include <fstream>
+#include <vector>
 #include <cstdlib>
 #include <optional>
 #include <iostream>
@@ -45,7 +47,9 @@ int main(int argc, char** argv) {
       if (cpp23) { m.dialect = "gnu++23"; for (auto& arg : m.parseArgv) if (arg == "-std=gnu++20") arg = "-std=gnu++23"; }
       if (targetEqual) {
         ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(20);
-        spec.argv = {"clang++","-std=c++20","-dM","-E","empty.cpp"};
+        // Host GCC stands in for the judge: same target as the parse, and its
+        // spellings exercise the GCC/Clang type-specifier normalization.
+        spec.argv = {"g++","-std=c++20","-dM","-E","empty.cpp"};
         auto p = take(runProcess(spec)); if (p.exitCode) throw Error{p.stderrText};
         for (const auto& [name,value] : take(parseMacros(p.stdoutText))) m.judgeInitial[name] = {MacroState::known,value,{FactOrigin::compilerBuiltin}};
         for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) if (!m.judgeInitial.contains(name)) m.judgeInitial[name] = {MacroState::undefined,{}, {FactOrigin::compilerBuiltin}};
@@ -623,7 +627,10 @@ int main(int argc, char** argv) {
       same &= take(renderSource(enabled,&a)).provenance.text == take(renderSource(disabled,&b)).provenance.text;
       same &= take(renderSource(enabled,nullptr)).provenance.text == take(renderSource(disabled,nullptr)).provenance.text;
       if (!same) throw Error{"analysis changed output bytes"};
-      for (const auto* compiler : {"g++","clang++"}) for (bool original : {true,false}) {
+      std::vector<std::string> compilers = {"g++"};
+      if (resolveExecutable("clang++",work.path).ok()) compilers.push_back("clang++");
+      else std::cout << "SKIP Clang runtime oracle: clang++ is not on PATH\n";
+      for (const auto& compiler : compilers) for (bool original : {true,false}) {
         { std::ofstream f(work.path / "oracle.cpp"); f << (original ? m.text : take(renderSource(enabled,&a)).provenance.text); }
         ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(20);
         spec.argv = {compiler,"-std=c++20","oracle.cpp","-o",pathToUtf8(work.path / "oracle")};
