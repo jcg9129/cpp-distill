@@ -131,3 +131,23 @@ accept A17 as written." The draft was not committed.
 Assessment: agreed. A17 is being redesigned as per-trait seed rules. First,
 an upper-bound measurement (exempting all user-named query traits) checks
 whether atl gains enough to justify that work.
+
+### Upper-bound measurement (2026-12-03)
+
+Experiment switch `DISTILL_D3G_EXPERIMENT_QUERY_EXEMPT=1` (Codex, not
+committed) exempted, generously and unsoundly, every reference made while
+evaluating a standard trait or concept named in user code. Report:
+`~/.cache/distill-build/d3g-query-ub/report.md` (VM-local).
+
+- Top-tree: `top_tree_impl` leaves R and the 41 "system instantiation"
+  decisions drop to 0, but every one of those arms is then kept by the
+  portable-condition classifier: builtin integer identity 14 (strict facts on
+  the ARM64 parse), type provenance unavailable 18, dependent member access 3,
+  requires-expression 2, library traits 4. Would-remove: 0.
+- Series: unchanged (10 system instantiation). `mod_int` joins R through
+  `std::_Destroy` (vector destruction) → `is_trivially_destructible` →
+  `__type_identity`, a library body: legitimate system use for any element
+  type of a `std::vector`.
+
+Decision: A17 is dropped. Even the unsound best case removes nothing on
+atl; per-trait seed rules would not pay for their soundness argument.
