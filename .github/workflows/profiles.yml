@@ -205,6 +205,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python ci/profiles/probe.py "data/judges/$env:PROFILE.toml" --compiler "$compiler" --distill out/profile-probe/distill.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Written only when every earlier step succeeded. The upload below runs
+      # even after a failure (then carrying the checked-out shipped bytes), so
+      # drift reproduction counts a profile as regenerated only with this marker.
+      - name: Mark profile regenerated
+        if: success()
+        shell: bash
+        run: printf 'regenerated\n' > "data/judges/$PROFILE-regenerated.marker"
       - if: always() && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -213,6 +220,7 @@ jobs:
             data/judges/${{ matrix.profile }}-predefined.txt
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
+            data/judges/${{ matrix.profile }}-regenerated.marker
           if-no-files-found: error
   # A separate job keeps container: absent for all existing runner rows.
   # Job-level if is evaluated before matrix expansion, so an empty partition
@@ -322,6 +330,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/profiles/probe.py "data/judges/$PROFILE.toml" --compiler "$SNAPSHOT_CXX" --distill out/profile-probe/distill
+      # Written only when every earlier step succeeded. The upload below runs
+      # even after a failure (then carrying the checked-out shipped bytes), so
+      # drift reproduction counts a profile as regenerated only with this marker.
+      - name: Mark profile regenerated
+        if: success()
+        shell: bash
+        run: printf 'regenerated\n' > "data/judges/$PROFILE-regenerated.marker"
       - if: always() && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -330,4 +345,5 @@ jobs:
             data/judges/${{ matrix.profile }}-predefined.txt
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
+            data/judges/${{ matrix.profile }}-regenerated.marker
           if-no-files-found: error

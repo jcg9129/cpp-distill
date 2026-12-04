@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from common import ROOT, profiles
-from reproduction import compare, difference, SUFFIXES
+from reproduction import compare, difference, downgrade, MARKER, SUFFIXES
 from common import envelope, result, summarize
 
 
@@ -85,7 +85,7 @@ class ReproductionTests(unittest.TestCase):
                 (artifact / filename).write_bytes((ROOT / 'data/judges' / filename).read_bytes())
             run = subprocess.run(command + ['--build-result', 'failure'], capture_output=True, text=True)
             self.assertEqual(run.returncode, 1)
-            self.assertIn('profile regeneration workflow failed', run.stdout)
+            self.assertIn('profile regeneration job failed or did not finish', run.stdout)
             self.assertTrue(all(row['status'] == 'build failure' for row in json.loads(output.read_text())['results']))
             filename = selected + SUFFIXES[1]
             (artifact / filename).write_bytes(b'changed\n')
@@ -95,6 +95,30 @@ class ReproductionTests(unittest.TestCase):
             self.assertIn('first differing line: 1', run.stdout)
             self.assertIn('--- shipped/' + filename, run.stdout)
             self.assertEqual(json.loads(output.read_text())['results'][1]['status'], 'different')
+
+    def test_failed_workflow_downgrades_only_profiles_without_marker(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            root = Path(directory)
+            shipped = root / 'shipped'
+            shipped.mkdir()
+            for name in ('ok', 'failed'):
+                artifact = root / ('snapshot-' + name)
+                artifact.mkdir()
+                for suffix in SUFFIXES:
+                    (shipped / (name + suffix)).write_bytes(b'same\n')
+                    (artifact / (name + suffix)).write_bytes(b'same\n')
+            (root / 'snapshot-ok' / ('ok' + MARKER)).write_bytes(b'regenerated\n')
+            data = compare(['ok', 'failed'], root, shipped)
+            downgrade(data, root)
+            by = {}
+            for row in data['results']:
+                by.setdefault(row['profile'], set()).add(row['status'])
+            self.assertEqual(by, {'ok': {'identical'}, 'failed': {'build failure'}})
+            # A marker never hides a real difference.
+            (root / 'snapshot-ok' / ('ok' + SUFFIXES[0])).write_bytes(b'changed\n')
+            data = compare(['ok'], root, shipped)
+            downgrade(data, root)
+            self.assertEqual([r['status'] for r in data['results']], ['different', 'identical'])
 
     def test_other_claims_also_log_classified_failures(self):
         for claim, status in [('evidence', 'extractor failure'), ('availability', 'integrity alert')]:
