@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <vector>
 
 namespace {
 using namespace distill;
@@ -23,7 +24,10 @@ int main(int argc, char** argv) {
     TemporaryDirectory work(".constrained-out-pipeline-",std::filesystem::current_path());
     write(work.path/"main.cpp","int main(){}\n"); write(work.path/"sample.in","");
     const auto gcc = testing::testGcc(), clang = testing::testClang();
-    check(bool(gcc) && bool(clang),"GCC and Clang runtime oracles required");
+    check(bool(gcc),"GCC runtime oracle required");
+    if (!clang) std::cout << "SKIP Clang pipeline runs: clang++ unavailable\n";
+    std::vector<std::filesystem::path> compilers = {*gcc};
+    if (clang) compilers.push_back(*clang);
     auto profile = take(testing::captureProfile(*gcc,work.path)); profile.check.clear();
     auto evaluator = testing::testEvaluator(work.path);
     DistillOptions options; options.profile = &profile; options.temporaryRoot = work.path;
@@ -47,7 +51,7 @@ int main(int argc, char** argv) {
       {"source positions","template<bool B> struct X { X(){} X(int) requires(B) "+body+"\n static int line(){return __LINE__;} };\nint main(){X<false>x;return X<false>::line()==2?0:1;}\n",1,1},
       {"no gain but dependency gain","struct DeadOnly{};\ntemplate<bool B> struct X { X(){} X(int)requires(B){DeadOnly x;} };\n"+main,1,1},
     };
-    for (const auto& compiler : {*gcc,*clang}) {
+    for (const auto& compiler : compilers) {
       const auto command = take(parseCompileCommand({pathToUtf8(compiler),"-std=c++23","main.cpp"},work.path));
       for (const auto& f : fixtures) {
         write(work.path/"main.cpp",f.text);
