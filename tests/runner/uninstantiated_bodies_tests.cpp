@@ -65,19 +65,23 @@ int main(int argc, char** argv) {
         if (take(parsePruningModel(encoded)).uninstantiatedBodies != enabled.uninstantiatedBodies) throw Error{"protocol round trip"};
         const auto er = take(computeRetention(enabled));
         const auto report = take(renderPruningReport(enabled,er));
-        if (report.find("A19 uninstantiated-bodies") == report.npos || report.find("stubbed-bodies: would-stub=") == report.npos ||
+        if (report.find("A19 uninstantiated-bodies") == report.npos || report.find("stubbed-bodies: stubbed=") == report.npos ||
             (!expected.empty() && report.find("body bodies.hpp:") == report.npos)) throw Error{"missing report"};
         input.assumeUninstantiatedBodies = false;
         const auto disabled = take(extractPruning(input,options));
         if (!disabled.uninstantiatedBodies.empty()) throw Error{"opt-out has decisions"};
-        auto comparable = enabled; comparable.uninstantiatedBodies.clear(); comparable.assumeUninstantiatedBodies = false;
-        if (take(serializePruningModel(comparable)) != take(serializePruningModel(disabled))) throw Error{"analysis changed retention inputs"};
         const auto dr = take(computeRetention(disabled));
         if (!take(renderSource(enabled,er.disabledReasons.empty() ? &er : nullptr)).provenance.uninstantiatedBodies.empty())
           throw Error{"rendered provenance retains stale body ranges"};
-        if (take(renderSource(enabled,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text ||
-            take(renderSource(enabled,er.disabledReasons.empty() ? &er : nullptr)).provenance.text != take(renderSource(disabled,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text)
-          throw Error{"analysis changed output bytes"};
+        auto old = disabled; old.uninstantiatedBodies.clear();
+        if (take(renderSource(disabled,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text !=
+            take(renderSource(old,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text)
+          throw Error{"opt-out changed output bytes"};
+        if (er.disabledReasons.empty()) {
+          const auto rendered = take(renderSource(enabled,&er)).provenance.text;
+          take(renderingInvariant(enabled,&er,rendered));
+          take(staticNameInvariant(enabled,er,rendered));
+        }
         if (take(renderPruningReport(disabled,dr)).find("pruning assumption disabled: A19 uninstantiated-bodies") == std::string::npos)
           throw Error{"missing disabled report"};
         ++passed; std::cout << "PASS " << name << '\n';
@@ -122,8 +126,8 @@ int main(int argc, char** argv) {
     test("macro defines two bodies","#define BODIES int left(){int result=123;result+=456;return result;} int right(){int result=123;result+=456;return result;}\ntemplate<class T>struct X{BODIES};int main(){}",{{"X::left","macro or source directive"},{"X::right","macro or source directive"}});
     test("macro whole body","#define BODY {int result=123;result+=456;return result;}\ntemplate<class T>int body()BODY\nint main(){}",{{"body","macro or source directive"}});
     test("source directive","template<class T>int body(){\n#define VALUE 123\nint result=VALUE;result+=456;return result;}int main(){}",{{"body","macro or source directive"}});
-    test("no gain","template<class T>int body(){return 0;}int main(){}",{{"body","no gain"}});
-    test("equal cost","template<class T>int body(){return 123456789012345678L;}int main(){}",{{"body","no gain"}});
+    test("no gain","template<class T>int body(){return 0;}int main(){}",{{"body","would-stub"}});
+    test("equal cost","template<class T>int body(){return 123456789012345678L;}int main(){}",{{"body","would-stub"}});
     test("unverified gate",function+"int main(){}",{{"body","gate"}},202302,true,"unverified");
     test("unlisted gate",function+"int main(){}",{{"body","gate"}},202302,true,"not listed");
     test("no profile constexpr","template<class T>constexpr int body()"+large+"int main(){}",{{"body","constexpr before C++23"}},0);

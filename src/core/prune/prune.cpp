@@ -193,7 +193,7 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
     }
     if ((b.wouldStub && !b.bodies.empty() && !bodyLocations.insert(b.bodies.front().begin).second) ||
         bytes != b.byteCount || b.entityName.empty() || b.reason.empty() ||
-        (b.wouldStub && (b.bodies.empty() || bytes <= uninstantiatedBodyStub.size() || m.discardedArmsGate != "applied")))
+        (b.wouldStub && (b.bodies.empty() || m.discardedArmsGate != "applied")))
       return invalid("invalid body decision",field+".wouldStub");
   }
   std::set<std::size_t> constructorLocations;
@@ -233,6 +233,15 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   }
   std::sort(decidedArms.begin(),decidedArms.end(),[](auto x,auto y) { return x.begin < y.begin; });
   for (std::size_t i = 1; i < decidedArms.size(); ++i) if (intersects(decidedArms[i-1],decidedArms[i])) return invalid("overlapping discarded arms","model.constexprArms");
+  // All certified replacements must be disjoint before they reach rendering.
+  auto edits = decidedArms;
+  for (const auto& c : m.constrainedConstructors) if (c.wouldRemove)
+    edits.insert(edits.end(),c.declarations.begin(),c.declarations.end());
+  for (const auto& b : m.uninstantiatedBodies) if (b.wouldStub) {
+    for (auto body : b.bodies) for (auto edit : edits)
+      if (intersects(body,edit)) return invalid("overlapping body replacement","model.uninstantiatedBodies");
+    edits.insert(edits.end(),b.bodies.begin(),b.bodies.end());
+  }
   std::vector<EditRange> ranges;
   for (std::size_t i = 0; i < n; ++i) {
     const auto& f = m.families[i];
@@ -299,7 +308,7 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
       return invalid("invalid position use","model.positionUses["+std::to_string(i)+"]");
   if (m.armRestoration) {
     const auto& a = *m.armRestoration;
-    if ((!m.assumeDiscardedArms && !m.assumeConstrainedOutMembers) || a.families.size() != m.families.size()) return invalid("invalid restoration model","model.armRestoration");
+    if ((!m.assumeDiscardedArms && !m.assumeConstrainedOutMembers && !m.assumeUninstantiatedBodies) || a.families.size() != m.families.size()) return invalid("invalid restoration model","model.armRestoration");
     auto alternate = m; alternate.armRestoration.reset();
     alternate.families = a.families; alternate.unions = a.unions;
     alternate.systemEntities = a.systemEntities; alternate.systemUses = a.systemUses;
@@ -623,6 +632,7 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
     out.assumptions.insert("A7");
     if (m.assumeDiscardedArms) out.assumptions.insert("A16");
     if (m.assumeConstrainedOutMembers) out.assumptions.insert("A18");
+    if (m.assumeUninstantiatedBodies) out.assumptions.insert("A19");
     if (m.assumeUnspelledFunctions) out.assumptions.insert("D3f");
     if (m.assumeInstantiationEffects) out.assumptions.insert("A11");
     if (m.assumeUnobservedGuardMacros) out.assumptions.insert("A14");
@@ -651,7 +661,17 @@ std::vector<std::size_t> constructorRestoreCandidates(const PruningModel& m) {
     result.insert(result.end(),g.indices.begin(),g.indices.end());
   return result;
 }
+std::vector<std::size_t> bodyRestoreCandidates(const PruningModel& m) {
+  std::vector<std::size_t> result;
+  if (m.assumeUninstantiatedBodies) for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i) {
+    const auto& b = m.uninstantiatedBodies[i];
+    if (b.wouldStub && b.byteCount <= uninstantiatedBodyStub.size()) result.push_back(i);
+  }
+  return result;
+}
 bool prunedTextContains(const PruningModel& m, std::size_t offset) {
+  if (m.assumeUninstantiatedBodies) for (const auto& b : m.uninstantiatedBodies)
+    if (b.wouldStub && std::any_of(b.bodies.begin(),b.bodies.end(),[&](auto r) { return contains(r,offset); })) return true;
   if (m.assumeConstrainedOutMembers) for (const auto& c : m.constrainedConstructors)
     if (c.wouldRemove && std::any_of(c.declarations.begin(),c.declarations.end(),[&](auto r) { return contains(r,offset); })) return true;
   return m.assumeDiscardedArms && std::any_of(m.constexprArms.begin(),m.constexprArms.end(),[&](const auto& a) {
@@ -671,25 +691,32 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     for (auto i : result.value().replacedArms) deleted.push_back(m.constexprArms[i].arm);
     for (auto i : result.value().removedConstructors) for (auto range : m.constrainedConstructors[i].declarations)
       deleted.push_back(range);
+    std::sort(deleted.begin(),deleted.end(),[](auto a,auto b) { return a.begin < b.begin; });
+    auto covered = [&](EditRange target) {
+      auto cursor = target.begin;
+      for (auto range : deleted) {
+        if (range.begin > cursor) break;
+        cursor = std::max(cursor,range.end);
+        if (cursor >= target.end) return true;
+      }
+      return false;
+    };
     std::erase_if(result.value().removedConstructors,[&](auto i) {
-      const auto cls = m.constrainedConstructors[i].classDefinition;
-      return std::any_of(deleted.begin(),deleted.end(),[&](auto d) { return d.begin <= cls.begin && cls.end <= d.end; });
+      return covered(m.constrainedConstructors[i].classDefinition);
+    });
+    // Body stubs inside removed declarations or replaced arms emit nothing.
+    std::erase_if(result.value().stubbedBodies,[&](auto i) {
+      const auto& bodies = m.uninstantiatedBodies[i].bodies;
+      return std::all_of(bodies.begin(),bodies.end(),covered);
     });
     // Arms themselves are excluded from this coverage test.
     deleted.clear();
     for (std::size_t i = 0; i < m.families.size(); ++i) if (!result.value().families[i].kept)
       deleted.insert(deleted.end(),m.families[i].ranges.begin(),m.families[i].ranges.end());
     for (auto i : result.value().removedConstructors) for (auto range : m.constrainedConstructors[i].declarations) deleted.push_back(range);
+    for (auto i : result.value().stubbedBodies) for (auto range : m.uninstantiatedBodies[i].bodies) deleted.push_back(range);
     std::sort(deleted.begin(),deleted.end(),[](auto a,auto b) { return a.begin < b.begin; });
-    std::erase_if(result.value().replacedArms,[&](auto i) {
-      auto cursor = m.constexprArms[i].arm.begin;
-      for (auto range : deleted) {
-        if (range.begin > cursor) break;
-        if (range.end > cursor) cursor = range.end;
-        if (cursor >= m.constexprArms[i].arm.end) return true;
-      }
-      return false;
-    });
+    std::erase_if(result.value().replacedArms,[&](auto i) { return covered(m.constexprArms[i].arm); });
     return result;
   };
   auto result = retentionPass(m);
@@ -704,12 +731,16 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
   }
   if (m.assumeConstrainedOutMembers) for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i)
     if (m.constrainedConstructors[i].wouldRemove) result.value().removedConstructors.push_back(i);
+  if (m.assumeUninstantiatedBodies) for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i)
+    if (m.uninstantiatedBodies[i].wouldStub) result.value().stubbedBodies.push_back(i);
+  const auto bodies = bodyRestoreCandidates(m);
   const auto constructors = constructorRestoreCandidates(m);
-  if ((candidates.empty() && constructors.empty()) || !m.armRestoration) return effective(std::move(result));
+  if ((candidates.empty() && constructors.empty() && bodies.empty()) || !m.armRestoration) return effective(std::move(result));
   auto restored = m;
   restored.armRestoration.reset();
   for (auto i : candidates) restored.constexprArms[i].wouldRemove = false;
   for (auto i : constructors) restored.constrainedConstructors[i].wouldRemove = false;
+  for (auto i : bodies) restored.uninstantiatedBodies[i].wouldStub = false;
   const auto& alternate = *m.armRestoration;
   restored.families = alternate.families; restored.unions = alternate.unions;
   restored.systemEntities = alternate.systemEntities; restored.systemUses = alternate.systemUses;
@@ -725,6 +756,9 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     retry.value().removedConstructors = result.value().removedConstructors;
     std::erase_if(retry.value().removedConstructors,[&](auto i) { return std::find(constructors.begin(),constructors.end(),i) != constructors.end(); });
     retry.value().restoredConstructors = constructors;
+    retry.value().stubbedBodies = result.value().stubbedBodies;
+    std::erase_if(retry.value().stubbedBodies,[&](auto i) { return std::find(bodies.begin(),bodies.end(),i) != bodies.end(); });
+    retry.value().restoredBodies = bodies;
     return effective(std::move(retry));
   }
   return effective(std::move(result));

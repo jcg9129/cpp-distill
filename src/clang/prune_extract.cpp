@@ -1622,6 +1622,37 @@ public:
     return true;
   }
 };
+// Resolve edit ownership on both the certification pass and the fresh parse.
+void subsumeEdits(PruningModel& model) {
+  // A constructor removal owns its whole spelling. Keep inner arms subsumed
+  // even if the constructor's class later becomes a no-gain restoration.
+  for (auto& arm : model.constexprArms) if (arm.wouldRemove)
+    for (const auto& c : model.constrainedConstructors) if (c.wouldRemove)
+      for (auto range : c.declarations) if (range.begin <= arm.arm.begin && arm.arm.end <= range.end) {
+        arm.wouldRemove = false; arm.reason = "subsumed by removed constructor";
+      }
+  // Constructor removals and outer arm replacements own enclosed bodies.
+  // Keep subsumption stable even if a no-gain edit is later restored.
+  for (auto& b : model.uninstantiatedBodies) if (b.wouldStub) {
+    auto covered = [&](auto range) {
+      return std::all_of(b.bodies.begin(),b.bodies.end(),[&](auto body) {
+        return range.begin <= body.begin && body.end <= range.end;
+      });
+    };
+    for (const auto& c : model.constrainedConstructors) if (c.wouldRemove)
+      for (auto range : c.declarations) if (covered(range)) {
+        b.wouldStub = false; b.reason = "subsumed by removed constructor";
+      }
+    for (const auto& arm : model.constexprArms) if (arm.wouldRemove && covered(arm.arm)) {
+      b.wouldStub = false; b.reason = "subsumed by replaced arm";
+    }
+  }
+  for (auto& arm : model.constexprArms) if (arm.wouldRemove)
+    for (const auto& b : model.uninstantiatedBodies) if (b.wouldStub)
+      for (auto range : b.bodies) if (range.begin <= arm.arm.begin && arm.arm.end <= range.end) {
+        arm.wouldRemove = false; arm.reason = "subsumed by stubbed body";
+      }
+}
 class Consumer final : public SemaConsumer {
   bool certifiedConstructors;
   Sema* sema = nullptr;
@@ -1641,13 +1672,7 @@ public:
     }
     e.normalizeRanges();
     analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
-    // A constructor removal owns its whole spelling. Keep inner arms subsumed
-    // even if the constructor's class later becomes a no-gain restoration.
-    for (auto& arm : e.model.constexprArms) if (arm.wouldRemove)
-      for (const auto& c : e.model.constrainedConstructors) if (c.wouldRemove)
-        for (auto range : c.declarations) if (range.begin <= arm.arm.begin && arm.arm.end <= range.end) {
-          arm.wouldRemove = false; arm.reason = "subsumed by removed constructor";
-        }
+    subsumeEdits(e.model);
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
     for (auto [d,id] : e.declarations) {
@@ -1665,7 +1690,8 @@ public:
       return arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin;
     });
     const auto constructors = constructorRestoreCandidates(e.model);
-    if (restore || !constructors.empty()) {
+    const auto bodies = bodyRestoreCandidates(e.model);
+    if (restore || !constructors.empty() || !bodies.empty()) {
       auto beforeDependencies = e.model;
       Dependencies dependencies(e); dependencies.run();
       auto filtered = std::move(e.model);
@@ -1673,6 +1699,7 @@ public:
       for (auto& arm : e.model.constexprArms)
         if (arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin) arm.wouldRemove = false;
       for (auto i : constructors) e.model.constrainedConstructors[i].wouldRemove = false;
+      for (auto i : bodies) e.model.uninstantiatedBodies[i].wouldStub = false;
       Dependencies restored(e); restored.run();
       ArmRestoration alternative{std::move(e.model.families),std::move(e.model.unions),std::move(e.model.systemEntities),
                                  std::move(e.model.systemUses),std::move(e.model.disabledReasons)};
@@ -1700,7 +1727,10 @@ public:
     }
     // D3h may substitute constraints. Run only after all retention inputs have
     // been extracted, so its additional instantiations cannot change output.
-    if (sema && !certifiedConstructors) analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
+    if (sema && !certifiedConstructors) {
+      analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
+      subsumeEdits(e.model);
+    }
   }
 };
 } // namespace

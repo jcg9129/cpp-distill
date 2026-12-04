@@ -79,6 +79,7 @@ int main(int argc, char** argv) {
         model.assumeInstantiationEffects = cli.assumeInstantiationEffects;
         model.assumeLibrarySpelledMembers = cli.assumeLibrarySpelledMembers;
         model.assumeDiscardedArms = cli.assumeDiscardedArms;
+        model.assumeUninstantiatedBodies = cli.assumeUninstantiatedBodies;
         model.assumeUnspelledFunctions = cli.assumeUnspelledFunctions;
         model.assumeIdempotentStandardHeaders = cli.assumeIdempotentStandardHeaders;
         model.assumeUnobservedGuardMacros = cli.assumeUnobservedGuardMacros;
