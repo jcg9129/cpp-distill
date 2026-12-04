@@ -2678,7 +2678,193 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
   } while (changed);
 }
 
+// D3i uses declaration identity, including definitions written out of line.
+// Follow member-template origins as well as function specializations: an
+// instantiated declaration with an attached pattern is not a completed body.
+const FunctionDecl* bodyPattern(const FunctionDecl* f) {
+  for (;;) {
+    const FunctionDecl* next = cast<FunctionDecl>(pattern(f));
+    if (const auto* t = f->getPrimaryTemplate()) next = cast<FunctionDecl>(pattern(t));
+    else if (const auto* from = f->getInstantiatedFromMemberFunction()) next = from->getCanonicalDecl();
+    if (next == f->getCanonicalDecl()) return next;
+    f = next;
+  }
+}
+bool explicitTemplateUse(TemplateSpecializationKind kind) {
+  return kind == TSK_ExplicitInstantiationDeclaration || kind == TSK_ExplicitInstantiationDefinition ||
+         kind == TSK_ExplicitSpecialization;
+}
+class Bodies final : public RecursiveASTVisitor<Bodies> {
+  Analysis& a;
+public:
+  std::vector<const FunctionDecl*> candidates;
+  std::set<const FunctionDecl*> instantiated, specialized;
+  std::set<const CXXRecordDecl*> explicitClasses;
+  explicit Bodies(Analysis& analysis) : a(analysis) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitCXXRecordDecl(CXXRecordDecl* r) {
+    if (!a.user(r->getLocation())) return true;
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+        spec && !isa<ClassTemplatePartialSpecializationDecl>(spec) && explicitTemplateUse(spec->getSpecializationKind())) {
+      explicitClasses.insert(constructorPattern(r));
+      // An explicit class specialization has its own identity. Keep the
+      // source primary too rather than infer a closed specialization set.
+      explicitClasses.insert(constructorPattern(spec->getSpecializedTemplate()->getTemplatedDecl()));
+      if (spec->getSpecializationKind() == TSK_ExplicitSpecialization) {
+        llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+        spec->getSpecializedTemplate()->getPartialSpecializations(partials);
+        for (const auto* partial : partials) explicitClasses.insert(constructorPattern(partial));
+      }
+    }
+    if (const auto* info = r->getMemberSpecializationInfo();
+        info && explicitTemplateUse(info->getTemplateSpecializationKind()))
+      explicitClasses.insert(constructorPattern(r));
+    return true;
+  }
+  bool VisitFunctionDecl(FunctionDecl* f) {
+    if (!a.user(f->getLocation()) || f->isImplicit()) return true;
+    const auto* key = bodyPattern(f);
+    if (explicitTemplateUse(f->getTemplateSpecializationKind())) specialized.insert(key);
+    const auto* definition = f->getDefinition();
+    if (f->getCanonicalDecl() != key && definition && !definition->isDependentContext() &&
+        !definition->instantiationIsPending() && !definition->willHaveBody() &&
+        !definition->isLateTemplateParsed() && definition->doesThisDeclarationHaveABody())
+      instantiated.insert(key);
+    if (f->getCanonicalDecl() != key || !f->doesThisDeclarationHaveABody() ||
+        f->isDefaulted() || f->isDeleted() || explicitTemplateUse(f->getTemplateSpecializationKind())) return true;
+    bool eligible = f->getDescribedFunctionTemplate();
+    for (auto* context = f->getDeclContext(); context; context = context->getParent()) {
+      if (context->isFunctionOrMethod()) return true; // Includes nested local classes.
+      if (const auto* r = dyn_cast<CXXRecordDecl>(context)) {
+        if (r->isLambda() || r->isLocalClass()) return true;
+        eligible |= r->getDescribedClassTemplate() || isa<ClassTemplatePartialSpecializationDecl>(r);
+      }
+    }
+    if (f->getFriendObjectKind() != Decl::FOK_None && isa<CXXRecordDecl>(f->getLexicalDeclContext())) return true;
+    if (eligible && std::find(candidates.begin(),candidates.end(),f) == candidates.end()) candidates.push_back(f);
+    return true;
+  }
+};
+// Like D3g, dropping definition-time instantiations requires A11. The
+// other arm vetoes concern substatements and do not apply to a whole body.
+class BodyEffects final : public RecursiveASTVisitor<BodyEffects> {
+public:
+  bool blocked = false;
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitDeclRefExpr(DeclRefExpr* e) {
+    if (e->isValueDependent()) return true;
+    if (isa<VarTemplateSpecializationDecl>(e->getDecl())) blocked = true;
+    if (const auto* f = dyn_cast<FunctionDecl>(e->getDecl()); f && f->getTemplateSpecializationArgs()) blocked = true;
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    if (!e->isTypeDependent() && isa<ClassTemplateSpecializationDecl>(e->getConstructor()->getParent())) blocked = true;
+    return true;
+  }
+  // Non-dependent member references (c.size(), x.op(), static members through
+  // an object) can instantiate members of class template specializations or
+  // member templates; removing the body would remove that instantiation.
+  bool VisitMemberExpr(MemberExpr* e) {
+    if (e->isTypeDependent() || e->isValueDependent()) return true;
+    const auto* d = e->getMemberDecl();
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      if (f->getTemplateSpecializationArgs() || f->getInstantiatedFromMemberFunction()) blocked = true;
+    } else if (const auto* v = dyn_cast<VarDecl>(d)) {
+      if (v->getInstantiatedFromStaticDataMember() || isa<VarTemplateSpecializationDecl>(v)) blocked = true;
+    }
+    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext()); owner && (isa<ClassTemplateSpecializationDecl>(owner) || owner->getInstantiatedFromMemberClass()))
+      blocked = true;
+    return true;
+  }
+  bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) {
+    if (!e->isValueDependent()) blocked = true;
+    return true;
+  }
+  bool VisitTypeLoc(TypeLoc l) {
+    if (!l.getType()->isDependentType() && (l.getType()->getAs<TemplateSpecializationType>() ||
+        isa_and_nonnull<ClassTemplateSpecializationDecl>(l.getType()->getAsCXXRecordDecl()))) blocked = true;
+    return true;
+  }
+};
+void decideBodies(Analysis& a, const Bodies& found) {
+  for (const auto* f : found.candidates) {
+    UninstantiatedBody result;
+    result.entityName = f->getQualifiedNameAsString();
+    const auto* body = f->getBody();
+    const auto range = a.range(body->getSourceRange());
+    std::string reason;
+    if (range) {
+      result.bodies.push_back(*range);
+      // In a constructor function-try-block, the initializer remains. The
+      // try token and the compound-statement plus handlers are separate spans.
+      if (const auto* t = dyn_cast<CXXTryStmt>(body); t && isa<CXXConstructorDecl>(f)) {
+        const auto keyword = a.range(SourceRange(t->getTryLoc()));
+        const auto block = a.range(SourceRange(t->getTryBlock()->getBeginLoc(),t->getEndLoc()));
+        if (keyword && block) result.bodies = {*keyword,*block};
+        else reason = "body range unavailable";
+      }
+    } else reason = "body range unavailable";
+    for (auto r : result.bodies) result.byteCount += r.end-r.begin;
+    const auto line = a.sm.getSpellingLineNumber(a.sm.getExpansionLoc(body->getBeginLoc()));
+    if (line && line <= a.model.lineMap.size()) result.original = a.model.lineMap[line-1];
+    const auto* key = bodyPattern(f);
+    if (reason.empty() && found.specialized.contains(key)) reason = "explicit specialization or instantiation";
+    if (reason.empty() && found.instantiated.contains(key)) reason = "instantiated definition";
+    if (reason.empty()) {
+      // Match D3g's first-discovery ordering across the function and every
+      // enclosing template, rather than declaration-pointer ordering.
+      std::set<const Decl*> contexts{pattern(f)};
+      for (auto* d = f->getDeclContext(); d; d = d->getParent())
+        if (const auto* declaration = dyn_cast<Decl>(d)) contexts.insert(pattern(declaration));
+      for (auto node : a.systemOrder) if (!node.specification && contexts.contains(node.decl)) {
+        reason = a.systemReason(node); break;
+      }
+    }
+    if (reason.empty() && f->getReturnType()->getContainedAutoType()) reason = "deduced return type";
+    if (reason.empty()) if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && m->isVirtual()) reason = "virtual member";
+    if (reason.empty() && isa<CoroutineBodyStmt>(body)) reason = "coroutine";
+    for (auto* d = f->getDeclContext(); d && reason.empty(); d = d->getParent())
+      if (const auto* r = dyn_cast<CXXRecordDecl>(d); r && found.explicitClasses.contains(constructorPattern(r)))
+        reason = "enclosing class explicit specialization or instantiation";
+    if (reason.empty() && (f->isConstexpr() || f->isConsteval()) && a.model.uninstantiatedBodiesJudgeCplusplus < 202302)
+      reason = "constexpr before C++23 judge dialect";
+    if (reason.empty() && (a.macro(body->getSourceRange()) ||
+        std::any_of(result.bodies.begin(),result.bodies.end(),[&](auto r) { return a.crosses(r); })))
+      reason = "macro or source directive";
+    if (reason.empty() && !a.model.assumeInstantiationEffects) {
+      BodyEffects effects; effects.TraverseStmt(const_cast<Stmt*>(body));
+      if (effects.blocked) reason = "instantiation-effects disabled";
+    }
+    if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
+    if (reason.empty() && result.byteCount <= uninstantiatedBodyStub.size()) reason = "no gain";
+    result.wouldStub = reason.empty();
+    result.reason = reason.empty() ? "never instantiated" : reason;
+    a.model.uninstantiatedBodies.push_back(std::move(result));
+  }
+  std::sort(a.model.uninstantiatedBodies.begin(),a.model.uninstantiatedBodies.end(),[](const auto& x,const auto& y) {
+    return (x.bodies.empty() ? 0 : x.bodies.front().begin) < (y.bodies.empty() ? 0 : y.bodies.front().begin);
+  });
+}
+
 } // namespace
+void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+  model.uninstantiatedBodies.clear();
+  if (!model.assumeUninstantiatedBodies) return;
+  Analysis analysis(model,compiler,macros);
+  analysis.tracing = false;
+  Bodies bodies(analysis);
+  bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  if (bodies.candidates.empty()) return;
+  SystemEvaluations evaluations(analysis);
+  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  evaluations.finish();
+  ConstexprArms visitor(analysis,evaluations);
+  visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  visitor.resolveDependentReferences();
+  analysis.closeRecords(); closeSystem(analysis);
+  decideBodies(analysis,bodies);
+}
 void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance& compiler, clang::Sema& sema, const std::vector<EditRange>& macros) {
   model.constrainedConstructors.clear();
   if (!model.assumeConstrainedOutMembers) return;
@@ -2706,7 +2892,10 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   // instantiations as a side effect of certification.
   model.constexprArms.clear();
   model.discardedArmsTrace.clear();
-  if (!model.assumeDiscardedArms) return;
+  model.uninstantiatedBodies.clear();
+  if (!model.assumeDiscardedArms) {
+    analyzeUninstantiatedBodies(model,compiler,macros); return;
+  }
   Analysis analysis{model,compiler,macros};
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
   SystemEvaluations evaluations(analysis);
@@ -2717,5 +2906,11 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   visitor.resolveDependentReferences();
   analysis.closeRecords();
   decide(analysis);
+  // Reuse the closed D3g graph. D3i records no retention inputs or edits.
+  if (model.assumeUninstantiatedBodies) {
+    Bodies bodies(analysis);
+    bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+    decideBodies(analysis,bodies);
+  }
 }
 } // namespace distill

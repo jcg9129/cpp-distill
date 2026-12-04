@@ -112,6 +112,7 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
     m.discardedArmsGate = target.second && checking.second ? "applied" :
         (judge->compiler.major && c.probe.identity.major ? "not listed" : "unverified");
   }
+  m.uninstantiatedBodiesJudgeCplusplus = judge ? judge->dialect.cplusplus : 0;
   m.judgeProfile = judge != nullptr; m.judgeComplete = judge && judge->reproduced;
   if (judge) {
     for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) m.judgeInitial[name] = judge->initialState(name);
@@ -256,6 +257,8 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().assumeInstantiationEffects != in.assumeInstantiationEffects ||
         model.value().assumeLibrarySpelledMembers != in.assumeLibrarySpelledMembers ||
         model.value().assumeUnspelledFunctions != in.assumeUnspelledFunctions ||
+        model.value().assumeUninstantiatedBodies != in.assumeUninstantiatedBodies ||
+        model.value().uninstantiatedBodiesJudgeCplusplus != in.uninstantiatedBodiesJudgeCplusplus ||
         model.value().assumeConstrainedOutMembers != in.assumeConstrainedOutMembers ||
         model.value().assumeDiscardedArms != in.assumeDiscardedArms ||
         model.value().discardedArmsGate != in.discardedArmsGate ||

@@ -8,6 +8,7 @@ Result<std::vector<RunSample>> collectRunSamples(const std::vector<std::string>&
                                                 const std::filesystem::path& cwd);
 struct DistillOptions {
   bool noPrune = false, mergeOnly = false, stripComments = false;
+  bool assumeUninstantiatedBodies = true;
   bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;

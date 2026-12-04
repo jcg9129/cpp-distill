@@ -9,6 +9,7 @@ using FamilyId = std::size_t;
 inline constexpr FamilyId noFamily = std::numeric_limits<FamilyId>::max();
 inline constexpr std::string_view pruningPolicyVersion = "D3e";
 inline std::string_view assumptionLabel(std::string_view id) {
+  if (id == "A19") return "A19 uninstantiated-bodies";
   if (id == "A18") return "A18 constrained-out-members";
   if (id == "A16") return "A16 discarded-arms";
   if (id == "A11") return "A11 instantiation-effects";
@@ -97,6 +98,16 @@ struct ConstexprArm {
   std::string reason;
   bool operator==(const ConstexprArm&) const = default;
 };
+// D3i report-only decisions, independent of retention and rendering.
+inline constexpr std::string_view uninstantiatedBodyStub = "{static_assert(false);throw;}";
+struct UninstantiatedBody {
+  std::string entityName, reason;
+  std::vector<EditRange> bodies;
+  std::size_t byteCount = 0;
+  bool wouldStub = false;
+  std::optional<SourceLocation> original;
+  bool operator==(const UninstantiatedBody&) const = default;
+};
 // D3h decisions in immutable flat coordinates.
 struct ConstrainedConstructor {
   std::vector<EditRange> declarations;
@@ -119,6 +130,7 @@ struct ArmRestoration {
 };
 struct PruningModel {
   // Part of the serialized worker input/result identity, not a parse-target fact.
+  bool assumeUninstantiatedBodies = true;
   bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   std::string discardedArmsGate = "unverified", discardedArmsJudge = "unknown", discardedArmsChecking = "unknown";
@@ -127,6 +139,8 @@ struct PruningModel {
   // the resolver's approximate-profile allowlist and judgeInitial stay intact.
   std::optional<std::pair<std::string,std::string>> discardedArmsCharacterTypes;
   std::vector<ConstexprArm> constexprArms;
+  std::vector<UninstantiatedBody> uninstantiatedBodies;
+  long uninstantiatedBodiesJudgeCplusplus = 0;
   std::vector<ConstrainedConstructor> constrainedConstructors;
   std::optional<ArmRestoration> armRestoration;
   // Optional D3g diagnostics only; never read by retention or rendering.

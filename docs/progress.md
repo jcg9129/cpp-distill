@@ -2064,3 +2064,102 @@ the empty `.checks` directory: **34 paths**, listed in
 `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, final reports, logs and
 measurement/verification records. No untracked repository files remain;
 `git diff --check` passes. No commit was made.
+
+### Implementation notes (D3i part 1)
+
+A19 `uninstantiated-bodies` is analysis only. The immutable worker input carries
+its opt-out and the profile's C++ language level independently of the checking
+configuration's dialect; protocol 19 carries body ranges, byte counts, qualified
+names and decisions. Reports print `would-stub` counts and reasons. A19 adds no
+retention assumptions, dependency filtering, rendering edits or output header
+text in this part, preserving enabled/disabled output bytes. Rendered provenance drops D3i ranges
+alongside the existing D3g/D3h ranges, since they belong to the immutable input.
+
+The analysis shares D3g's R/S1–S4 graph, completed-body cutoff and first-seed
+ordering. With A16 disabled it constructs the same graph independently. It runs
+after end-of-TU pending instantiations and before D3h constraint probes; if D3h
+requires a fresh extraction pass, D3i is recomputed on that unprobed AST. A
+completed definition must belong to an instantiated declaration, have its own
+body, and be neither pending nor awaiting late parsing. Source patterns and
+out-of-line definitions are grouped by canonical function/member-template
+identity. Instantiated bodies remain report rows with a kept reason. Lambda
+operators, local-class members, in-class friend definitions, and implicit,
+defaulted or deleted members are excluded from candidate rows entirely.
+
+An explicit class specialization conservatively vetoes the primary and all
+partial definitions of that template, even when a specialization would bypass
+one of them. Explicit class instantiations veto the selected definition and the
+primary. Unknown judge dialects keep constexpr/consteval bodies, and the shared
+CWG2518 gate still refuses all positive decisions without a qualifying profile.
+Unavailable body ranges are kept with a reason. Constructor function-try-blocks
+record the `try` token separately from the compound-statement and handlers, so
+ctor-initializers remain outside the recorded body spans. The stub costs exactly
+29 bytes; equal-cost and smaller bodies are kept as `no gain`. Multiple kept
+bodies may share a macro expansion range; positive decisions must have unique
+body locations. With A11
+opted out, the D3g veto for non-dependent template-specialization references
+also keeps bodies that could drop definition-time instantiation effects;
+dependent-only constructions and bodies without such references remain eligible.
+
+Measured public ATL `324792593d4c9d40463b4f6a9f25f9d927f71a1b`, freshly
+cloned into `~/.cache/distill-build/d3i-part1/atl`, with
+`--judge cses --shorten-names`:
+
+| Example | Would-stub | Body bytes | Stub bytes | Kept | Selected output |
+| --- | ---: | ---: | ---: | ---: | --- |
+| top-tree/basic | 2 | 132 | 58 | 240 | pruned |
+| top-tree/subtree | 2 | 132 | 58 | 210 | pruned |
+| top-tree/path | 2 | 132 | 58 | 210 | pruned |
+| top-tree/diameter | 2 | 132 | 58 | 203 | pruned |
+| discrete-log/quick | 23 | 4,036 | 667 | 164 | flat |
+| convolution/quick | 10 | 1,457 | 290 | 111 | pruned |
+| delaunay/quick | 77 | 33,691 | 2,233 | 161 | flat |
+
+Byte counts are the original flat source spans, before compaction, and include
+all analysis candidates independently of retention. They are not measured
+short-output savings. In each top-tree case the two positive bodies are
+`splay_links_base::pull_size` and `splay_links_base::node_count`; system-use
+reachability keeps most other dormant bodies. Discrete-log and Delaunay already
+select flat output: the checking ARM64 configuration disagrees with the judge's
+architecture-dependent conditionals in `hash_extensions.hpp:76` and
+`predicates_floating.hpp:34`, respectively. Their counts describe analysis only.
+No target equality is claimed: this VM is ARM64, and CSES targets x86-64.
+
+All **14** enabled/disabled generated outputs are byte-identical within their
+seven pairs. Each selected source compiled with native GCC **15.2.0**
+(`-std=c++23 -O2`), ran, and matched its checked-in `.out`. Exact commands,
+counters, hashes and output comparisons are retained in
+`d3i-part1/measurements.json`, beside all fourteen reports and run/build logs.
+
+Validation used the retained SHA256-verified LLVM **23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` and
+`ulimit -v 6000000`. Configure/build/full-suite hard limits were
+180/900/1,200 seconds; corpus invocations/builds/programs had
+300/300/30-second limits. Full CTest used `--timeout 400 -j2`, with
+`discarded_arms` marked `RUN_SERIAL` only in the generated build configuration;
+all source-defined individual timeouts were unchanged.
+
+Final complete CTest: **117/117 passed, zero failures, 348.70 seconds**.
+This includes **65/65 D3i cases**, **330/330 D3g cases**, **173/173 D3h cases**,
+**40/40 GCC/Clang D3h pipeline fixtures**, **30/30 GCC/Clang arm pipeline
+fixtures**, **149/149 extraction cases**, **117/117 extraction-model cases**
+(1,102 checks), and **76/76 CLI cases** (665 checks). The three unit entries
+total **384 passes**, zero failures and three platform skips (369 + 10 + 5).
+All **409 Python tooling tests passed** (200 library, 18 extensions, 66 profiles,
+55 drift, 10 LLVM, 20 release, 23 retry, 6 measurement and 11 matrix), using the
+repository's pinned test dependencies in an isolated environment. The D3i suite
+compares complete retention inputs and output bytes with A19 disabled for every
+fixture, and checks protocol round trips and removal of stale analysis ranges
+from rendered provenance. The final isolated D3g suite took **74.16 seconds**
+under its unchanged 120-second limit. Exact counts and full output remain in
+`d3i-part1/ctest-final{,-details}.log`, `ctest-final.xml`, `verification.json`
+and the Python tooling logs.
+
+Removed `d3i-part1/{build,sdk,atl,tmp,venv}`, all **14** generated corpus
+sources and **7** binaries, the two temporary measurement/test scripts, both
+repository Python cache directories and the empty `.checks` directory:
+**31 paths**, recorded in `d3i-part1/cleanup.json`. Kept the original SDK tarball
+at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, reports, logs and
+measurement/verification records. No untracked repository files remain;
+`git diff --check` passes. No commit was made.
