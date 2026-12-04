@@ -49,7 +49,7 @@ MARKER = '-regenerated.marker'
 
 
 def downgrade(data, directory):
-    """After a failed workflow, keep a profile's result only if its job finished.
+    """Keep a profile's result only if its own regeneration job finished.
 
     Failed jobs still upload, carrying the checked-out shipped bytes, so matching
     bytes alone must not turn green. The marker is written only after every
@@ -72,8 +72,9 @@ if __name__ == '__main__':
     args = build_parser().parse_args()
     selected = profiles(args.profiles)
     data = compare(selected, args.artifacts)
-    if args.build_result == 'failure':
-        downgrade(data, args.artifacts)
+    # Always: a cancelled or partial aggregate result must not let a profile
+    # without its marker pass on checked-out bytes.
+    downgrade(data, args.artifacts)
     write(args.output, data)
     summarize(data)
     raise SystemExit(0 if all(r['status'] == 'identical' for r in data['results']) else 1)

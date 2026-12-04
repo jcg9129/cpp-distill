@@ -120,6 +120,22 @@ class ReproductionTests(unittest.TestCase):
             downgrade(data, root)
             self.assertEqual([r['status'] for r in data['results']], ['different', 'identical'])
 
+    def test_cli_requires_marker_even_when_workflow_succeeded(self):
+        selected = 'timus-gcc13-cpp23'
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            root = Path(directory)
+            artifact = root / ('snapshot-' + selected)
+            artifact.mkdir()
+            for suffix in SUFFIXES:
+                (artifact / (selected + suffix)).write_bytes((ROOT / 'data/judges' / (selected + suffix)).read_bytes())
+            output = root / 'result.json'
+            command = [sys.executable, str(ROOT / 'ci/drift/reproduction.py'), '--profiles', selected,
+                       '--artifacts', str(root), '--output', str(output), '--build-result', 'success']
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
+            (artifact / (selected + MARKER)).write_bytes(b'regenerated\n')
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertTrue(all(r['status'] == 'identical' for r in json.loads(output.read_text())['results']))
+
     def test_other_claims_also_log_classified_failures(self):
         for claim, status in [('evidence', 'extractor failure'), ('availability', 'integrity alert')]:
             stream = io.StringIO()
