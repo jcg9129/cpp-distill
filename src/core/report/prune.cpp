@@ -73,6 +73,18 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
       }
     }
   } else out << "pruning assumption disabled: A18 constrained-out-members (--no-assume=constrained-out-members)\n";
+  if (m.assumeUninstantiatedBodies) {
+    out << "pruning assumption: A19 uninstantiated-bodies\n";
+    std::size_t count = 0, bytes = 0, kept = 0;
+    for (const auto& b : m.uninstantiatedBodies) {
+      if (b.wouldStub) { ++count; bytes += b.byteCount; } else ++kept;
+    }
+    out << "stubbed-bodies: would-stub=" << count << " bytes=" << bytes
+        << " stub-bytes=" << count*uninstantiatedBodyStub.size() << " kept=" << kept << '\n';
+    for (const auto& b : m.uninstantiatedBodies)
+      out << "body " << (b.original ? b.original->file : "flat.cpp") << ':' << (b.original ? b.original->line : 0)
+          << ' ' << b.entityName << ": " << (b.wouldStub ? "would-stub" : "kept") << " (" << b.reason << ")\n";
+  } else out << "pruning assumption disabled: A19 uninstantiated-bodies (--no-assume=uninstantiated-bodies)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';
   out << "library member inventory: " << embeddedLibraryData().memberInventoryProvenance << '\n';

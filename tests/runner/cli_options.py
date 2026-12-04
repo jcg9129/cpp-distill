@@ -527,6 +527,24 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
                 (root / 'ctors.txt').unlink()
             check(variants[0] == variants[1] == variants[2], variants)
         (root / 'main.cpp').write_bytes(saved)
+    with case('uninstantiated-bodies analysis and opt-out preserve published bytes'):
+        saved = (root / 'main.cpp').read_bytes()
+        (root / 'main.cpp').write_text('template<class T>struct X{int body(){int value=123;value+=456;return value;}};X<int> x;int main(){}\n')
+        for rendering in ([], ['--shorten-names']):
+            variants = []
+            for flags in ([], ['--no-assume=uninstantiated-bodies'],
+                          ['--no-assume=uninstantiated-bodies,uninstantiated-bodies']):
+                result = subprocess.run([binary, *rendering, *flags, '--judge', 'cses', '--report', 'bodies.txt',
+                                         'g++', '-std=c++23', 'main.cpp'], cwd=root,
+                                        capture_output=True, timeout=120)
+                check(result.returncode == 0, result.stderr)
+                variants.append(result.stdout)
+                report = (root / 'bodies.txt').read_text()
+                check(('pruning assumption disabled: A19 uninstantiated-bodies' if flags else
+                       'stubbed-bodies: would-stub=1') in report, report)
+                (root / 'bodies.txt').unlink()
+            check(variants[0] == variants[1] == variants[2], variants)
+        (root / 'main.cpp').write_bytes(saved)
     if os.name != 'nt':
         farm = root / 'symlink-farm'
         farm.mkdir()

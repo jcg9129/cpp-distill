@@ -3,6 +3,7 @@
 #include "core/prune/prune.h"
 namespace clang { class CompilerInstance; class Sema; }
 namespace distill {
+void analyzeUninstantiatedBodies(PruningModel&, clang::CompilerInstance&, const std::vector<EditRange>& macroInvocations);
 void analyzeConstrainedConstructors(PruningModel&, clang::CompilerInstance&, clang::Sema&, const std::vector<EditRange>& macroInvocations);
 void analyzeConstexprArms(PruningModel&, clang::CompilerInstance&, const std::vector<EditRange>& macroInvocations);
 }

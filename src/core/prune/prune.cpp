@@ -180,6 +180,22 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   if (!m.assumeDiscardedArms && !m.constexprArms.empty()) return invalid("discarded-arm opt-out has decisions","model.constexprArms");
   if (!m.assumeConstrainedOutMembers && !m.constrainedConstructors.empty())
     return invalid("constrained-out opt-out has decisions","model.constrainedConstructors");
+  if (!m.assumeUninstantiatedBodies && !m.uninstantiatedBodies.empty())
+    return invalid("uninstantiated-body opt-out has decisions","model.uninstantiatedBodies");
+  std::set<std::size_t> bodyLocations;
+  for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i) {
+    const auto& b = m.uninstantiatedBodies[i];
+    const auto field = "model.uninstantiatedBodies[" + std::to_string(i) + "]";
+    std::size_t bytes = 0, end = 0;
+    for (auto r : b.bodies) {
+      if (!valid(r) || r.begin < end) return invalid("invalid body range",field+".bodies");
+      bytes += r.end-r.begin; end = r.end;
+    }
+    if ((b.wouldStub && !b.bodies.empty() && !bodyLocations.insert(b.bodies.front().begin).second) ||
+        bytes != b.byteCount || b.entityName.empty() || b.reason.empty() ||
+        (b.wouldStub && (b.bodies.empty() || bytes <= uninstantiatedBodyStub.size() || m.discardedArmsGate != "applied")))
+      return invalid("invalid body decision",field+".wouldStub");
+  }
   std::set<std::size_t> constructorLocations;
   for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i) {
     const auto& c = m.constrainedConstructors[i];

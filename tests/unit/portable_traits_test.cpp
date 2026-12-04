@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-18 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-19 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -171,4 +171,52 @@ TEST(constrained_out_protocol_options_and_validation) {
     ProcessResult process; process.exitCode = 0; process.stdoutText = serializePruningModel(changed).value(); return process;
   };
   CHECK(extractPruning(bad,worker).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+}
+
+TEST(uninstantiated_bodies_protocol_options_and_validation) {
+  PruningModel m; m.text = "template<class T>int body(){int value=123;value+=456;return value;}";
+  m.dialect = "c++23"; m.discardedArmsGate = "applied";
+  m.uninstantiatedBodiesJudgeCplusplus = 202302;
+  UninstantiatedBody b; b.entityName = "body"; b.reason = "never instantiated";
+  b.bodies = {{27,m.text.size()}}; b.byteCount = m.text.size()-27; b.wouldStub = true;
+  b.original = SourceLocation{"bodies.hpp",1}; m.uninstantiatedBodies = {b};
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok());
+  const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok());
+  CHECK(decoded.value().uninstantiatedBodies == m.uninstantiatedBodies);
+  CHECK_EQ(decoded.value().uninstantiatedBodiesJudgeCplusplus,202302L);
+  auto prior = encoded.value(); prior.replace(0,16,"DISTILL-PRUNE-18"); CHECK(!parsePruningModel(prior).ok());
+  auto bad = m; bad.uninstantiatedBodies[0].byteCount++; CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.uninstantiatedBodies[0].bodies.clear(); CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.uninstantiatedBodies[0].bodies[0].end++; CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.uninstantiatedBodies[0].bodies.push_back(b.bodies[0]); CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.uninstantiatedBodies.push_back(b); CHECK(!serializePruningModel(bad).ok());
+  for (auto& body : bad.uninstantiatedBodies) { body.wouldStub = false; body.reason = "macro or source directive"; }
+  CHECK(serializePruningModel(bad).ok()); // One macro invocation may define multiple kept bodies.
+  bad = m; bad.discardedArmsGate = "unverified"; CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.assumeUninstantiatedBodies = false; CHECK(!serializePruningModel(bad).ok());
+  bad.uninstantiatedBodies.clear(); CHECK(serializePruningModel(bad).ok());
+  const auto options = parseDistillOptions({"--no-assume=uninstantiated-bodies,discarded-arms","a.cpp"});
+  CHECK(options.ok()); CHECK(!options.value().assumeUninstantiatedBodies); CHECK(!options.value().assumeDiscardedArms);
+  CHECK(!parseDistillOptions({"--merge-only","--no-assume=uninstantiated-bodies","a.cpp"}).ok());
+  CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=uninstantiated-bodies"}).ok());
+  CHECK_EQ(assumptionLabel("A19"),"A19 uninstantiated-bodies");
+  PruningResult r;
+  const auto report = renderPruningReport(m,r).value();
+  CHECK(report.find("stubbed-bodies: would-stub=1 bytes=" + std::to_string(b.byteCount) + " stub-bytes=29 kept=0") != report.npos);
+  CHECK(report.find("body bodies.hpp:1 body: would-stub (never instantiated)") != report.npos);
+  test::TempDirectory temp;
+  PruneWorkerOptions worker; worker.executable = test::helper; worker.temporaryRoot = temp.path;
+  auto changed = bad;
+  worker.runner = [&](const ProcessSpec&) -> Result<ProcessResult> {
+    ProcessResult process; process.exitCode = 0; process.stdoutText = serializePruningModel(changed).value(); return process;
+  };
+  changed.assumeUninstantiatedBodies = true;
+  CHECK(extractPruning(bad,worker).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+  changed = bad; changed.uninstantiatedBodiesJudgeCplusplus = 202002;
+  CHECK(extractPruning(bad,worker).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+  auto profile = lookupProfile("cses-gcc13-cpp23"); CHECK(profile.ok());
+  Configuration c; c.probe.dialect = {"c++20",false,202002};
+  const auto prepared = preparePruning(c,{},ResolveResult{},&profile.value()); CHECK(prepared.ok());
+  CHECK_EQ(prepared.value().uninstantiatedBodiesJudgeCplusplus,202302L);
+  CHECK_EQ(preparePruning(c,{},ResolveResult{}).value().uninstantiatedBodiesJudgeCplusplus,0L);
 }
