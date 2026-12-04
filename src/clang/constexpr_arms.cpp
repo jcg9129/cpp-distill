@@ -2762,6 +2762,21 @@ public:
     if (!e->isTypeDependent() && isa<ClassTemplateSpecializationDecl>(e->getConstructor()->getParent())) blocked = true;
     return true;
   }
+  // Non-dependent member references (c.size(), x.op(), static members through
+  // an object) can instantiate members of class template specializations or
+  // member templates; removing the body would remove that instantiation.
+  bool VisitMemberExpr(MemberExpr* e) {
+    if (e->isTypeDependent() || e->isValueDependent()) return true;
+    const auto* d = e->getMemberDecl();
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      if (f->getTemplateSpecializationArgs() || f->getInstantiatedFromMemberFunction()) blocked = true;
+    } else if (const auto* v = dyn_cast<VarDecl>(d)) {
+      if (v->getInstantiatedFromStaticDataMember() || isa<VarTemplateSpecializationDecl>(v)) blocked = true;
+    }
+    if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext()); owner && (isa<ClassTemplateSpecializationDecl>(owner) || owner->getInstantiatedFromMemberClass()))
+      blocked = true;
+    return true;
+  }
   bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) {
     if (!e->isValueDependent()) blocked = true;
     return true;

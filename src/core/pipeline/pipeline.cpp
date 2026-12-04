@@ -267,7 +267,7 @@ struct Pipeline {
         m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
         m.assumeInstantiationEffects = options.assumeInstantiationEffects;
         m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-        m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies;
+        m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16AndA18;
         m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16AndA18;
         m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16AndA18;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
