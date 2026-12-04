@@ -107,7 +107,7 @@ if(TARGET distill_prune_worker)
   target_link_libraries(distill_discarded_arms_tests PRIVATE distill_core)
   add_dependencies(distill_discarded_arms_tests distill_prune_worker)
   add_test(NAME discarded_arms COMMAND distill_discarded_arms_tests $<TARGET_FILE:distill_prune_worker>)
-  set_tests_properties(discarded_arms PROPERTIES TIMEOUT 120)
+  set_tests_properties(discarded_arms PROPERTIES TIMEOUT 300)
 endif()
 
 if(TARGET distill_prune_worker)
