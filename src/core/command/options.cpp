@@ -17,15 +17,16 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
     else if (a == "--no-assume" || a.starts_with("--no-assume=")) {
       std::string names;
       if (a == "--no-assume") {
-        if (++i == args.size()) return Error{"missing value for --no-assume; switchable names: instantiation-effects, library-spelled-members, library-macro-values, unspelled-functions, library-spelled-names, idempotent-standard-headers, unobserved-guard-macros, discarded-arms"};
+        if (++i == args.size()) return Error{"missing value for --no-assume; switchable names: instantiation-effects, library-spelled-members, library-macro-values, unspelled-functions, library-spelled-names, idempotent-standard-headers, unobserved-guard-macros, discarded-arms, constrained-out-members"};
         names = args[i];
       } else names = a.substr(12);
       for (std::size_t begin = 0;;) {
         const auto end = names.find(',',begin);
         const auto name = names.substr(begin,end == names.npos ? end : end-begin);
-        if (name != "discarded-arms" && name != "instantiation-effects" && name != "library-spelled-members" && name != "library-macro-values" && name != "unspelled-functions" && name != "library-spelled-names" && name != "idempotent-standard-headers" && name != "unobserved-guard-macros")
-          return Error{"unknown --no-assume name: " + name + "; switchable names: instantiation-effects, library-spelled-members, library-macro-values, unspelled-functions, library-spelled-names, idempotent-standard-headers, unobserved-guard-macros, discarded-arms"};
-        if (name == "discarded-arms") o.assumeDiscardedArms = false;
+        if (name != "constrained-out-members" && name != "discarded-arms" && name != "instantiation-effects" && name != "library-spelled-members" && name != "library-macro-values" && name != "unspelled-functions" && name != "library-spelled-names" && name != "idempotent-standard-headers" && name != "unobserved-guard-macros")
+          return Error{"unknown --no-assume name: " + name + "; switchable names: instantiation-effects, library-spelled-members, library-macro-values, unspelled-functions, library-spelled-names, idempotent-standard-headers, unobserved-guard-macros, discarded-arms, constrained-out-members"};
+        if (name == "constrained-out-members") o.assumeConstrainedOutMembers = false;
+        else if (name == "discarded-arms") o.assumeDiscardedArms = false;
         else if (name == "instantiation-effects") o.assumeInstantiationEffects = false;
         else if (name == "library-spelled-members") o.assumeLibrarySpelledMembers = false;
         else if (name == "library-macro-values") o.assumeLibraryMacroValues = false;
@@ -83,7 +84,7 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   }
   if (o.judgeProbe || o.judgeCheck) {
     if ((o.judgeProbe && o.judgeCheck) || o.judge || !o.compile.empty() || o.output || o.report ||
-        speedOptionSpecified || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
+        speedOptionSpecified || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
       return Error{"judge diagnostics cannot be combined with distillation options or a compile command"};
     if (o.part && !o.judgeProbe) return Error{"--part requires --judge-probe"};
     if (o.record && !o.judgeCheck) return Error{"--record requires --judge-check"};
@@ -98,7 +99,7 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
     else if (!o.keep.empty()) conflict = "--keep";
     else if (o.strict) conflict = "--strict";
     else if (o.verifyFinal) conflict = "--verify=final";
-    else if (!o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues ||
+    else if (!o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues ||
              !o.assumeUnspelledFunctions || !o.assumeLibrarySpelledNames ||
              !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros) conflict = "--no-assume";
     if (conflict) return Error{std::string("--merge-only cannot be combined with ") + conflict};
@@ -128,7 +129,7 @@ std::string distillHelp() {
       "                     cannot combine with --no-line-markers, --compact-whitespace,\n"
       "                     --shorten-names, --keep, --strict, --no-assume or --verify=final\n"
       "  --no-assume=<name> disable an assumption or policy (repeatable, comma lists accepted)\n"
-      "                     switchable names: discarded-arms (A16), instantiation-effects (A11), library-spelled-members (A12), library-spelled-names (A15), library-macro-values (A9 standard macros), unspelled-functions (D3f), idempotent-standard-headers (policy), unobserved-guard-macros (A14)\n"
+      "                     switchable names: constrained-out-members (A18), discarded-arms (A16), instantiation-effects (A11), library-spelled-members (A12), library-spelled-names (A15), library-macro-values (A9 standard macros), unspelled-functions (D3f), idempotent-standard-headers (policy), unobserved-guard-macros (A14)\n"
       "  --keep <name>      extra pruning root (repeatable indexed name)\n"
       "  --strip-comments   remove comments during checked rendering\n"
       "  --no-line-markers  omit #line markers from a pruned result when no user code\n"

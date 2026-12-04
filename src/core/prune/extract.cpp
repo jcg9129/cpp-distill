@@ -256,6 +256,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().assumeInstantiationEffects != in.assumeInstantiationEffects ||
         model.value().assumeLibrarySpelledMembers != in.assumeLibrarySpelledMembers ||
         model.value().assumeUnspelledFunctions != in.assumeUnspelledFunctions ||
+        model.value().assumeConstrainedOutMembers != in.assumeConstrainedOutMembers ||
         model.value().assumeDiscardedArms != in.assumeDiscardedArms ||
         model.value().discardedArmsGate != in.discardedArmsGate ||
         model.value().discardedArmsJudge != in.discardedArmsJudge ||

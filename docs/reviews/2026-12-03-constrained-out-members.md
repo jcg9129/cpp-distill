@@ -233,6 +233,18 @@ Second round (constructors only, 2026-12-03):
 | Instantiating a non-viable constructor's declaration instantiates its parameter types; removal can drop a friend injection (`stamp(Tag<T>)` example) | P0 unless excluded | Covered by A11 (friend-definition instantiation, CWG 2118) and A7, as for D3g: removal only drops instantiation triggers. The report lists A11 for every pruned artifact |
 | Tripwire must test constraint satisfaction, not the expression's value (overloaded `\|\|` in a disjunct) | P1 | Tripwire is now `static_assert(!requires { requires (C); });`. The D3g whitelist already admits only built-in operators on `bool`/integer atoms; the new form makes the guard independent of that |
 
+Third round (2026-12-03), after part 1 certified none of atl's top-tree
+constructors (all kept for "lambda-expression" or "inheriting constructors"):
+the lambda veto was narrowed to lambdas outside the constructor body and
+ctor-initializer, and the inheriting-constructor veto was replaced by
+per-derived-class checks (design §4.7 D3h condition 4). Codex review:
+
+| Finding | Severity | Disposition |
+|---|---|---|
+| A retained inherited `constexpr` constructor can be hidden by a constructor D declares, so removing the constrained-out one changes D's literal-type status | P1 (P0 on Clang) | Measured: Clang 22 0→1, GCC 15 unchanged. Rule: with a removed `constexpr` constructor, D declares no constructor of its own, or declares its own `constexpr` one |
+| The lambda argument is ABI closure numbering within the function's context, not the local-name discriminator; Clang's `$_N` and default-member-initializer numbering need their own treatment | P2 | Wording fixed; default member initializers are never part of removed text; `$_N` only names lambdas with no mangling context, which a constructor of a class template is not |
+| Removal must preserve observable source coordinates (`__builtin_LINE`, Clang lambda type names) | P1, pre-existing | Already handled for every edit by the location-builtin rules of design §4.4 |
+
 ## 7. Open points
 
 - Whether condition 1 (closed set) blocks `top_tree_impl`, whose constructor

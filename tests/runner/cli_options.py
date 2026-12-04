@@ -509,6 +509,24 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
             (root / 'arms.txt').unlink()
         check(variants[0] == variants[1], variants)
         (root / 'main.cpp').write_bytes(saved)
+    with case('constrained-out analysis and opt-out preserve published bytes'):
+        saved = (root / 'main.cpp').read_bytes()
+        (root / 'main.cpp').write_text('template<bool B>struct X{X(){} X(int)requires(B){}};int main(){X<false>x;}\n')
+        for rendering in ([], ['--shorten-names']):
+            variants = []
+            for flags in ([], ['--no-assume=constrained-out-members'],
+                          ['--no-assume=constrained-out-members,constrained-out-members']):
+                result = subprocess.run([binary, *rendering, *flags, '--report', 'ctors.txt',
+                                         'g++', '-std=gnu++20', 'main.cpp'], cwd=root,
+                                        capture_output=True, timeout=120)
+                check(result.returncode == 0, result.stderr)
+                variants.append(result.stdout)
+                report = (root / 'ctors.txt').read_text()
+                check(('pruning assumption disabled: A18 constrained-out-members' if flags else
+                       'constrained-out: would-remove=1') in report, report)
+                (root / 'ctors.txt').unlink()
+            check(variants[0] == variants[1] == variants[2], variants)
+        (root / 'main.cpp').write_bytes(saved)
     if os.name != 'nt':
         farm = root / 'symlink-farm'
         farm.mkdir()

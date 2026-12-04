@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/prune_extract.h"
 #include "clang/constexpr_arms.h"
+#include "clang/Sema/SemaConsumer.h"
 #include "core/names/names.h"
 #include "core/render/shorten_names.h"
 #include "core/library/library.h"
@@ -1621,11 +1622,14 @@ public:
     return true;
   }
 };
-class Consumer final : public ASTConsumer {
+class Consumer final : public SemaConsumer {
+  Sema* sema = nullptr;
   Extraction& e;
 public:
   Macros& macros;
   explicit Consumer(Extraction& x, Macros& m) : e(x), macros(m) {}
+  void InitializeSema(Sema& s) override { sema = &s; }
+  void ForgetSema() override { sema = nullptr; }
   void HandleTranslationUnit(ASTContext& context) override {
     macros.collectLibraryMemberNames();
     if (e.compiler.getDiagnostics().hasErrorOccurred()) { e.disable("Clang parse error"); return; }
@@ -1684,6 +1688,9 @@ public:
       if (owner == noFamily) e.disable("unbound keep annotation at byte " + std::to_string(offset));
       else e.model.annotations.push_back({offset,owner});
     }
+    // D3h may substitute constraints. Run only after all retention inputs have
+    // been extracted, so its additional instantiations cannot change output.
+    if (sema) analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
   }
 };
 } // namespace

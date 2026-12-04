@@ -1951,14 +1951,35 @@ constructor). It is kept, with the reason reported, unless all of these hold:
 3. If a removed constructor is `constexpr`, a `constexpr` constructor or
    constructor template that is not a copy or move constructor remains
    (literal-type status).
-4. No using-declaration in user code names a constructor of the class
-   (inheriting constructors) and the class has none for its bases.
+4. *Inheriting constructors* (amended 2026-12-03). The class has no
+   using-declaration for its bases' constructors. For every user class D that
+   inherits this class's constructors (`using X::X`, resolved per
+   specialization; an unresolvable dependent using-declarator keeps the
+   constructor): D is not the target of class template argument deduction
+   (including alias and inherited-constructor CTAD); after removal the class
+   keeps a constructor that is not a default, copy or move constructor, so D
+   still has inherited constructors; if a removed constructor is `constexpr`,
+   D declares no constructor of its own (none can hide a surviving inherited
+   one) and the class keeps a `constexpr` inheritable constructor, or D
+   declares its own `constexpr` constructor that is not a copy or move
+   constructor; no user class inherits D's constructors in turn; and the base
+   specialization D derives from is one of the class's formed
+   specializations. An inherited constructor keeps the base constructor's
+   constraints, so it is non-viable in D exactly where it is in the class
+   (measured: a hidden inherited `constexpr` constructor changes D's
+   literal-type status on Clang 22, hence the no-own-constructor rule).
 5. No class template argument deduction (including alias-template deduction)
    uses implicit guides formed from this definition's constructors.
 6. The constructor has no explicit specialization or explicit instantiation,
    and no friend declaration names it.
 7. The declaration and C cross no macro invocation and contain no source
-   directive; the declaration contains no lambda-expression anywhere.
+   directive; the declaration contains no lambda-expression outside the
+   constructor's function body and ctor-initializer (default arguments,
+   template parameters, constraints, parameter types). Closures in the body
+   and ctor-initializer are numbered within the constructor's own mangling
+   context (Itanium ABI), so removing the whole constructor renames no other
+   closure type (measured with GCC 15.2 and Clang 22: unchanged `typeid`
+   names for class-scope, member-initializer and namespace-scope lambdas).
 8. C names neither the class nor its injected-class-name and needs no complete
    class: only template parameters and static constexpr data members whose
    initializers obey the same rule.

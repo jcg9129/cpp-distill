@@ -12,6 +12,7 @@ struct CliOptions {
   std::optional<std::string> judgeProbe, judgeCheck, part, record;
   std::vector<std::string> judgeOutputs;
   bool noPrune = false, mergeOnly = false, stripComments = false, noLineMarkers = false, compactWhitespace = false;
+  bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;
   bool shortenNames = false;

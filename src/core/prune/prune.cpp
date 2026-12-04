@@ -178,6 +178,27 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   if (m.discardedArmsGate != "applied" && m.discardedArmsGate != "not listed" && m.discardedArmsGate != "unverified")
     return invalid("invalid discarded-arm gate","model.discardedArmsGate");
   if (!m.assumeDiscardedArms && !m.constexprArms.empty()) return invalid("discarded-arm opt-out has decisions","model.constexprArms");
+  if (!m.assumeConstrainedOutMembers && !m.constrainedConstructors.empty())
+    return invalid("constrained-out opt-out has decisions","model.constrainedConstructors");
+  std::set<std::size_t> constructorLocations;
+  for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i) {
+    const auto& c = m.constrainedConstructors[i];
+    const auto field = "model.constrainedConstructors[" + std::to_string(i) + "]";
+    if ((c.wouldRemove && c.declarations.empty()) ||
+        (!valid(c.classDefinition) && (c.wouldRemove || c.classDefinition != EditRange{})))
+      return invalid("invalid constructor range",field+".classDefinition");
+    for (auto r : c.declarations) if (!valid(r)) return invalid("invalid constructor range",field+".declarations");
+    if (c.wouldRemove && !constructorLocations.insert(c.declarations.front().begin).second)
+      return invalid("duplicate constructor",field+".declarations");
+    if (c.deadConjunct && (!valid(*c.deadConjunct) ||
+        !std::any_of(c.declarations.begin(),c.declarations.end(),[&](auto r) {
+          return r.begin <= c.deadConjunct->begin && c.deadConjunct->end <= r.end;
+        }) || c.deadText != m.text.substr(c.deadConjunct->begin,c.deadConjunct->end-c.deadConjunct->begin)))
+      return invalid("invalid dead conjunct",field+".deadConjunct");
+    if (c.reason.empty() || c.className.empty() || (!c.deadConjunct && !c.deadText.empty()) ||
+        (c.wouldRemove && (!c.deadConjunct || !c.specializationCount)))
+      return invalid("invalid constructor decision",field+".wouldRemove");
+  }
   std::set<std::size_t> armLocations;
   std::vector<EditRange> decidedArms;
   for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {

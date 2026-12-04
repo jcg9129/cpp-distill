@@ -41,6 +41,25 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
       out << "end D3g system-use trace\n";
     }
   } else out << "pruning assumption disabled: A16 discarded-arms (--no-assume=discarded-arms)\n";
+  if (m.assumeConstrainedOutMembers) {
+    out << "pruning assumption: A18 constrained-out-members\n";
+    std::size_t count = 0, bytes = 0, kept = 0;
+    std::set<std::pair<std::size_t,std::string>> tripwires;
+    for (const auto& c : m.constrainedConstructors) {
+      if (c.wouldRemove) {
+        ++count;
+        for (auto range : c.declarations) bytes += range.end-range.begin;
+        tripwires.emplace(c.classDefinition.begin,c.deadText);
+      } else ++kept;
+    }
+    out << "constrained-out: would-remove=" << count << " bytes=" << bytes << " tripwires=" << tripwires.size() << " kept=" << kept << '\n';
+    for (const auto& c : m.constrainedConstructors) {
+      out << "ctor " << (c.original ? c.original->file : "flat.cpp") << ':' << (c.original ? c.original->line : 0)
+          << ' ' << c.className << ": ";
+      if (c.wouldRemove) out << "would-remove (dead " << c.deadText << " in " << c.specializationCount << " specializations)\n";
+      else out << "kept (" << c.reason << ")\n";
+    }
+  } else out << "pruning assumption disabled: A18 constrained-out-members (--no-assume=constrained-out-members)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';
   out << "library member inventory: " << embeddedLibraryData().memberInventoryProvenance << '\n';

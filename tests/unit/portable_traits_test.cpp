@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-17 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-18 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -132,4 +132,43 @@ TEST(discarded_arms_cses_target_facts_and_type_specifiers) {
   CHECK(!discardedArmsTargetEqual(overridden,x86));
   overridden = model; overridden.judgeInitial["__SIZE_TYPE__"].provenance.push_back(FactOrigin::commandOperation);
   CHECK(!discardedArmsTargetEqual(overridden,x86));
+}
+
+TEST(constrained_out_protocol_options_and_validation) {
+  PruningModel m; m.text = "template<bool B> struct X { X(int) requires(B); };";
+  m.dialect = "c++20";
+  ConstrainedConstructor c;
+  c.classDefinition = {0,m.text.size()}; c.declarations = {{27,46}};
+  c.deadConjunct = EditRange{42,43}; c.deadText = m.text.substr(42,1);
+  c.className = "X"; c.specializationCount = 2; c.wouldRemove = true;
+  c.reason = "dead conjunct"; c.original = SourceLocation{"input.hpp",10};
+  m.constrainedConstructors = {c};
+  auto encoded = serializePruningModel(m); CHECK(encoded.ok());
+  auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok());
+  CHECK(decoded.value().assumeConstrainedOutMembers);
+  CHECK(decoded.value().constrainedConstructors == m.constrainedConstructors);
+  auto prior = encoded.value(); prior.replace(0,16,"DISTILL-PRUNE-17"); CHECK(!parsePruningModel(prior).ok());
+  auto bad = m; bad.constrainedConstructors[0].deadText = "wrong"; CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.constrainedConstructors[0].declarations.clear(); CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.constrainedConstructors[0].specializationCount = 0; CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.constrainedConstructors[0].deadConjunct.reset(); CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.assumeConstrainedOutMembers = false; CHECK(!serializePruningModel(bad).ok());
+  bad.constrainedConstructors.clear(); CHECK(serializePruningModel(bad).ok());
+  auto options = parseDistillOptions({"--no-assume=constrained-out-members,discarded-arms","a.cpp"});
+  CHECK(options.ok()); CHECK(!options.value().assumeConstrainedOutMembers); CHECK(!options.value().assumeDiscardedArms);
+  CHECK(!parseDistillOptions({"--merge-only","--no-assume=constrained-out-members","a.cpp"}).ok());
+  CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=constrained-out-members"}).ok());
+  CHECK_EQ(assumptionLabel("A18"),"A18 constrained-out-members");
+  PruningResult r;
+  auto report = renderPruningReport(m,r).value();
+  CHECK(report.find("constrained-out: would-remove=1 bytes=19 tripwires=1 kept=0") != report.npos);
+  CHECK(report.find("ctor input.hpp:10 X: would-remove (dead ") != report.npos);
+  CHECK(renderPruningReport(bad,r).value().find("pruning assumption disabled: A18 constrained-out-members") != std::string::npos);
+  test::TempDirectory temp;
+  PruneWorkerOptions worker; worker.executable = test::helper; worker.temporaryRoot = temp.path;
+  worker.runner = [&](const ProcessSpec&) -> Result<ProcessResult> {
+    auto changed = bad; changed.assumeConstrainedOutMembers = true;
+    ProcessResult process; process.exitCode = 0; process.stdoutText = serializePruningModel(changed).value(); return process;
+  };
+  CHECK(extractPruning(bad,worker).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
 }

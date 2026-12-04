@@ -1581,3 +1581,84 @@ LLVM **23.1.5 Linux ARM64 SDK**, host Clang **22.1.8**, LLD,
 full CTest had hard timeouts of 180, 900 and 1,200 seconds, respectively;
 CTest entry timeouts remain in force. `git diff --check` passes.
 Summary: `~/.cache/distill-build/d3g-part2/report.md`. No commit was made.
+
+### Implementation notes (D3h part 1)
+
+A18 `constrained-out-members` now reports potential constructor removals,
+bytes and distinct class/conjunct tripwires. Protocol 18 carries the immutable
+setting and candidate records, including out-of-line definitions. Retention
+and rendering do not consume these records. Sema checks each conjunct as a
+separate nested requirement with the specialization's multi-level arguments,
+after all existing retention inputs have been extracted. Concept-ids and
+disjunctions stay whole. Portability, argument provenance, target-equal facts
+and the R/S1–S4 graph reuse D3g. Current-specialization provenance requires
+unchanged arguments in the written pattern; folded equality is insufficient.
+
+Conservative keeps, for consideration in part 2:
+
+- Declared specializations whose primary/partial selection is unresolved do
+  not trigger definition instantiation: potentially affected constructors are
+  kept with `specialization definition unavailable`.
+- Parameter-dependent partial-specialization CTAD without a D3g source
+  certificate is kept with `not portable: argument provenance unavailable`.
+  Partial constructors with literal false conjuncts can still be certified.
+- Unbound `using T::T` keeps all candidates in that translation unit
+  (`inheriting constructors: unresolved`). Dependent bases that could select
+  a partial specialization keep constructors of the primary and every partial.
+  A dependent derived template without formed specializations, or with a
+  declared specialization whose inheriting using-declarator is unavailable,
+  is also kept: its base specialization cannot be certified against the formed
+  base set. Resolved derived specializations use condition 4's CTAD, survivor,
+  literal-type and chain checks after all per-candidate decisions. These checks
+  repeat when a keep changes the removal set; the first candidate needing a
+  survivor is kept deterministically in AST discovery order. A dependent
+  constructor friend without a resolved overload identity keeps the named
+  class's constructors.
+- Direct references to class constexpr functions and user non-member
+  variables are kept under the incomplete-class/name restriction; permitted
+  static constexpr flags and their initializers still need the D3g proof.
+- Unavailable evaluation or declaration ranges keep a diagnostic record.
+  Suppressed probe diagnostics remain visible to Clang's diagnostic error
+  trap, so hard errors in nested instantiations keep the constructor without
+  changing the original parse's success or its retention inputs.
+
+Condition 7's lambda check now excludes each constructor redeclaration's body
+and ctor-initializer, including out-of-line definitions. Other shared D3g
+vetoes still inspect those expressions; lambdas in declarators, defaults and
+constraints still keep the constructor. Retention and output remain unchanged.
+
+The task's minimal `Impl`/`Pub` example leaves only `Impl()` after removal,
+so it conflicts with condition 4's non-default/copy/move survivor requirement.
+The implementation follows that requirement: the exact example is kept with
+`inheriting constructors: no inheritable survivor`; the alias-based variant
+with a surviving `Impl(double)` reports would-remove.
+
+Original part 1 validation (2026-12-03), with fixed final binaries:
+**115/115 CTest entries passed, zero failures** (351.42 seconds, `-j2`): **383 unit passes, zero
+failures and three platform skips**; **149/149 extraction corpus cases**;
+**117/117 extraction-model cases** (1,102 checks); **288/288 D3g cases**;
+**67/67 D3h cases**; **30/30 discarded-arm pipeline fixtures** (GCC and Clang);
+and **75/75 CLI-options cases** (651 checks). All **398 Python tooling tests
+passed**, including 200 library tests. D3h fixtures compare enabled/disabled
+retention inputs and flat/pruned bytes, round-trip the protocol, and cover all
+eight conditions and the proposal's constructor review examples. CLI checks
+also compare ordinary and shortened output bytes with A18 enabled/disabled.
+
+Amended conditions 4/7 validation (2026-12-03): **115/115 CTest entries
+passed, zero failures** (352.07 seconds, `--timeout 400 -j2`, with a
+1,200-second hard suite timeout). This includes **96/96 D3h cases**, checking
+enabled/disabled retention inputs and output bytes, **288/288 D3g cases**,
+**149/149 extraction cases**, **117/117 extraction-model cases** (1,102 checks),
+**30/30 discarded-arm pipeline fixtures**, and **75/75 CLI-options cases**
+(651 checks). The same SDK, compiler, build flags and address-space cap below
+were used; build/configure commands also had hard timeouts.
+
+Built with the SHA256SUMS-verified LLVM **23.1.5 Linux ARM64 SDK** (SHA256
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps,
+and hard configure/build/test timeouts. The build, extracted SDK and temporary
+Python environment were removed. The SDK tarball alone is retained for part 2
+at `~/.cache/distill-build/a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`,
+alongside verification logs and `verification.json`. Generated repository
+caches were removed; no untracked files remain. `git diff --check` passes.
+No commit was made.
