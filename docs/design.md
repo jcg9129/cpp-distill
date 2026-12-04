@@ -2054,7 +2054,10 @@ unless all of these hold:
 6. The body crosses no macro invocation and contains no source directive.
 7. The CWG2518 gate holds for the judge and the checking compiler, as for D3g.
 
-A body is replaced only if the stub is shorter. Retention skips the replaced
+Bodies whose stub is not shorter are restore candidates, decided as for D3g
+arms: after the fixpoint they are restored together if restoring them leaves
+the kept set unchanged, so a short body stays stubbed only when that frees
+declarations. Retention skips the replaced
 statement as it skips replaced D3g arms; ctor-initializers, default
 arguments, exception specifications, constraints, `explicit(bool)`,
 attributes and default member initializers keep their references. Removing a
