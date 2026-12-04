@@ -31,6 +31,7 @@ struct Input {
   ScanResult scan;
   std::vector<EditRange> deletions, markers, trimmedDirectives;
   std::map<std::size_t,std::string> replacements;
+  std::map<std::size_t,std::vector<std::size_t>> constructorInsertions;
   TrimmingStats trimming;
   std::vector<SourceLocation> locations;
   std::map<std::size_t, SourceLocation> markerAt; // Parsed generated markers by begin offset.
@@ -42,7 +43,24 @@ struct Input {
       for (FamilyId id = 0; id < m.families.size(); ++id) if (!r->families[id].kept)
         deletions.insert(deletions.end(),m.families[id].ranges.begin(),m.families[id].ranges.end());
     }
+    if (r) for (auto index : r->removedConstructors) {
+      if (index >= m.constrainedConstructors.size()) throw Error{"invalid constructor removal index"};
+      const auto& c = m.constrainedConstructors[index];
+      if (!m.assumeConstrainedOutMembers || !c.wouldRemove) throw Error{"uncertified constructor removal"};
+      deletions.insert(deletions.end(),c.declarations.begin(),c.declarations.end());
+    }
     joinDeletions();
+    if (r) for (auto index : r->removedConstructors) {
+      const auto& c = m.constrainedConstructors[index];
+      if (deleted(c.classDefinition)) continue;
+      std::optional<std::size_t> close;
+      for (const auto& l : scan.lines) for (const auto& t : l.tokens)
+        if (t.end == c.classDefinition.end && (t.text == "}" || t.text == "%>")) close = t.begin;
+      if (!close) throw Error{"constructor class has no closing brace"};
+      auto& indices = constructorInsertions[*close];
+      if (std::none_of(indices.begin(),indices.end(),[&](auto i) { return m.constrainedConstructors[i].deadText == c.deadText; }))
+        indices.push_back(index);
+    }
     if (r) for (auto index : r->replacedArms) {
       if (index >= m.constexprArms.size()) throw Error{"invalid arm replacement index"};
       const auto& arm = m.constexprArms[index];
@@ -569,6 +587,21 @@ std::vector<InvariantToken> intended(const Input& in) {
     const auto at = in.locations.at(l.firstLine-1);
     if (l.directive) out.push_back({"<directive-start>",TokenKind::punctuation,at,1});
     for (const auto& t : l.tokens) {
+      if (auto insertion = in.constructorInsertions.find(t.begin); insertion != in.constructorInsertions.end()) {
+        std::string expected;
+        for (auto index : insertion->second) {
+          const auto& c = in.model.constrainedConstructors[index];
+          // Derive from the recorded input range, independently of the renderer.
+          expected += "static_assert(!requires { requires (";
+          expected += in.model.text.substr(c.deadConjunct->begin,c.deadConjunct->end-c.deadConjunct->begin);
+          expected += "); });";
+        }
+        const auto scan = take(scanDirectives(expected));
+        for (const auto& line : scan.lines) for (const auto& token : line.tokens) {
+          auto location = in.locations.at(t.line-1); location.line += token.line-1;
+          out.push_back({token.text,token.kind,location,0});
+        }
+      }
       if (auto replacement = in.replacements.find(t.begin); replacement != in.replacements.end()) {
         // Derive the expected wrapper and condition independently of the
         // renderer's inserted string. A wrong polarity or copied condition
@@ -605,6 +638,7 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
     p.text.clear(); p.lineMap.clear(); p.generatedMarkers.clear(); p.sourceDirectives.clear();
     p.keepOffsets.clear(); p.annotations.clear(); p.expansions.clear();
     p.armRestoration.reset();
+    p.constrainedConstructors.clear();
     p.constexprArms.clear(); // Analysis ranges belong to the immutable flat buffer.
     SourceLocation current{"",1};
     auto append = [&](std::string_view bytes, std::optional<SourceLocation> at) {
@@ -666,6 +700,11 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
         replacement += newlines(std::string_view(m.text).substr(cursor,d.end-cursor));
         edits.push_back({d,std::move(replacement)});
       }
+      for (auto it = in.constructorInsertions.lower_bound(l.begin); it != in.constructorInsertions.end() && it->first < l.end; ++it) {
+        std::string text;
+        for (auto index : it->second) text += constructorTripwire(m.constrainedConstructors[index]);
+        edits.push_back({{it->first,it->first},std::move(text)});
+      }
       if (strip) for (auto c : comments) if (!in.deleted({c.begin,c.end})) {
         const auto nl = newlines(std::string_view(m.text).substr(c.begin,c.end-c.begin));
         // Do not create a directive in a phase-3 line that used to have code
@@ -698,6 +737,15 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
       for (const auto& edit : edits) {
         copy(begin,edit.range.begin);
         append(edit.replacement,in.locations.at(physical-1));
+        if (edit.range.begin == edit.range.end && edit.replacement.find('\n') != std::string::npos) {
+          // C is copied byte for byte, including newlines. Restore the original
+          // position before copying the closing brace and following tokens.
+          append("\n",{});
+          current = in.locations.at(physical-1);
+          const auto markerBegin = p.text.size(); append(presumed.marker(current),{});
+          p.generatedMarkers.push_back({markerBegin,p.text.size()});
+          current = in.locations.at(physical-1);
+        }
         physical += std::count(m.text.begin()+edit.range.begin,m.text.begin()+edit.range.end,'\n');
         begin = edit.range.end;
       }

@@ -159,10 +159,10 @@ TEST(constrained_out_protocol_options_and_validation) {
   CHECK(!parseDistillOptions({"--merge-only","--no-assume=constrained-out-members","a.cpp"}).ok());
   CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=constrained-out-members"}).ok());
   CHECK_EQ(assumptionLabel("A18"),"A18 constrained-out-members");
-  PruningResult r;
+  PruningResult r; r.removedConstructors = {0};
   auto report = renderPruningReport(m,r).value();
-  CHECK(report.find("constrained-out: would-remove=1 bytes=19 tripwires=1 kept=0") != report.npos);
-  CHECK(report.find("ctor input.hpp:10 X: would-remove (dead ") != report.npos);
+  CHECK(report.find("constrained-out: removed=1 bytes=19 tripwires=1 tripwire-bytes=43 restored=0 kept=0") != report.npos);
+  CHECK(report.find("ctor input.hpp:10 X: removed (dead ") != report.npos);
   CHECK(renderPruningReport(bad,r).value().find("pruning assumption disabled: A18 constrained-out-members") != std::string::npos);
   test::TempDirectory temp;
   PruneWorkerOptions worker; worker.executable = test::helper; worker.temporaryRoot = temp.path;

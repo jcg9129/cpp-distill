@@ -1177,11 +1177,11 @@ public:
   // A discarded pattern and its concrete instances have the same written
   // offsets. Skip the entire subtree, including local declarations and types.
   bool dataTraverseStmtPre(Stmt* s) {
-    return !e.user(s->getBeginLoc()) || !replacedArmContains(e.model,e.offset(s->getBeginLoc()));
+    return !e.user(s->getBeginLoc()) || !prunedTextContains(e.model,e.offset(s->getBeginLoc()));
   }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
-    if (e.user(d->getBeginLoc()) && replacedArmContains(e.model,e.offset(d->getBeginLoc()))) return true;
+    if (e.user(d->getBeginLoc()) && prunedTextContains(e.model,e.offset(d->getBeginLoc()))) return true;
     if (++visits > 2000000) { e.disable("AST traversal limit: " + e.describe(d)); return false; }
     const auto saved = current;
     if (const auto id = e.owner(d); id != noFamily) current = id;
@@ -1623,11 +1623,12 @@ public:
   }
 };
 class Consumer final : public SemaConsumer {
+  bool certifiedConstructors;
   Sema* sema = nullptr;
   Extraction& e;
 public:
   Macros& macros;
-  explicit Consumer(Extraction& x, Macros& m) : e(x), macros(m) {}
+  explicit Consumer(Extraction& x, Macros& m, bool certified) : certifiedConstructors(certified), e(x), macros(m) {}
   void InitializeSema(Sema& s) override { sema = &s; }
   void ForgetSema() override { sema = nullptr; }
   void HandleTranslationUnit(ASTContext& context) override {
@@ -1640,6 +1641,13 @@ public:
     }
     e.normalizeRanges();
     analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
+    // A constructor removal owns its whole spelling. Keep inner arms subsumed
+    // even if the constructor's class later becomes a no-gain restoration.
+    for (auto& arm : e.model.constexprArms) if (arm.wouldRemove)
+      for (const auto& c : e.model.constrainedConstructors) if (c.wouldRemove)
+        for (auto range : c.declarations) if (range.begin <= arm.arm.begin && arm.arm.end <= range.end) {
+          arm.wouldRemove = false; arm.reason = "subsumed by removed constructor";
+        }
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
     for (auto [d,id] : e.declarations) {
@@ -1656,13 +1664,15 @@ public:
     const bool restore = std::any_of(e.model.constexprArms.begin(),e.model.constexprArms.end(),[&](const auto& arm) {
       return arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin;
     });
-    if (restore) {
+    const auto constructors = constructorRestoreCandidates(e.model);
+    if (restore || !constructors.empty()) {
       auto beforeDependencies = e.model;
       Dependencies dependencies(e); dependencies.run();
       auto filtered = std::move(e.model);
       e.model = std::move(beforeDependencies);
       for (auto& arm : e.model.constexprArms)
         if (arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin) arm.wouldRemove = false;
+      for (auto i : constructors) e.model.constrainedConstructors[i].wouldRemove = false;
       Dependencies restored(e); restored.run();
       ArmRestoration alternative{std::move(e.model.families),std::move(e.model.unions),std::move(e.model.systemEntities),
                                  std::move(e.model.systemUses),std::move(e.model.disabledReasons)};
@@ -1690,11 +1700,11 @@ public:
     }
     // D3h may substitute constraints. Run only after all retention inputs have
     // been extracted, so its additional instantiations cannot change output.
-    if (sema) analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
+    if (sema && !certifiedConstructors) analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
   }
 };
 } // namespace
-Result<PruningModel> extractPruningInWorker(PruningModel model) {
+static Result<PruningModel> extractPass(PruningModel model, bool certifiedConstructors) {
   auto invocation = std::make_shared<CompilerInvocation>();
   auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
   auto overlay = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
@@ -1726,7 +1736,7 @@ Result<PruningModel> extractPruningInWorker(PruningModel model) {
   auto callbacks = std::make_unique<Macros>(extraction); auto* watcher = callbacks.get();
   compiler.getPreprocessor().setTokenWatcher([watcher](const clang::Token& token) { watcher->finalToken(token); });
   compiler.getPreprocessor().addPPCallbacks(std::move(callbacks));
-  Consumer consumer(extraction,*watcher);
+  Consumer consumer(extraction,*watcher,certifiedConstructors);
   diagnostics->getClient()->BeginSourceFile(compiler.getLangOpts(),&compiler.getPreprocessor());
   ParseAST(compiler.getPreprocessor(),&consumer,compiler.getASTContext());
   diagnostics->getClient()->EndSourceFile();
@@ -1766,5 +1776,16 @@ Result<PruningModel> extractPruningInWorker(PruningModel model) {
   }
   auto valid = validatePruningModel(extraction.model); if (!valid.ok()) return valid.error();
   return std::move(extraction.model);
+}
+Result<PruningModel> extractPruningInWorker(PruningModel model) {
+  auto first = extractPass(model,false);
+  // Dependency blockers from this pass may occur only in removable text.
+  if (!first.ok() ||
+      std::none_of(first.value().constrainedConstructors.begin(),first.value().constrainedConstructors.end(),
+                   [](const auto& c) { return c.wouldRemove; })) return first;
+  // Constraint probes may instantiate AST nodes. Dependency extraction must
+  // use a fresh, unprobed AST, with certificates in immutable input coordinates.
+  model.constrainedConstructors = std::move(first.value().constrainedConstructors);
+  return extractPass(std::move(model),true);
 }
 } // namespace distill

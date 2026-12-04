@@ -509,7 +509,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
             (root / 'arms.txt').unlink()
         check(variants[0] == variants[1], variants)
         (root / 'main.cpp').write_bytes(saved)
-    with case('constrained-out analysis and opt-out preserve published bytes'):
+    with case('constrained-out restoration and opt-out preserve published bytes'):
         saved = (root / 'main.cpp').read_bytes()
         (root / 'main.cpp').write_text('template<bool B>struct X{X(){} X(int)requires(B){}};int main(){X<false>x;}\n')
         for rendering in ([], ['--shorten-names']):
@@ -523,7 +523,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
                 variants.append(result.stdout)
                 report = (root / 'ctors.txt').read_text()
                 check(('pruning assumption disabled: A18 constrained-out-members' if flags else
-                       'constrained-out: would-remove=1') in report, report)
+                       'constrained-out: removed=0') in report, report)
                 (root / 'ctors.txt').unlink()
             check(variants[0] == variants[1] == variants[2], variants)
         (root / 'main.cpp').write_bytes(saved)

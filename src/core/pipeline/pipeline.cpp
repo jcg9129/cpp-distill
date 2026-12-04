@@ -257,7 +257,7 @@ struct Pipeline {
       result.diagnostic += "pruning disabled: --no-prune\n"; return;
     }
     const auto flatRuntime = result.runtime;
-    bool withoutA16 = false;
+    bool withoutA16AndA18 = false;
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
       std::string check = "analysis";
       step("pruning analysis");
@@ -267,8 +267,8 @@ struct Pipeline {
         m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
         m.assumeInstantiationEffects = options.assumeInstantiationEffects;
         m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
-        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16;
+        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16AndA18;
+        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16AndA18;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
         m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
         m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
@@ -319,9 +319,10 @@ struct Pipeline {
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
         result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
-        if (!withoutA16 && result.retention && !result.retention->replacedArms.empty()) {
-          result.diagnostic += "discarded-arms: candidate failed (" + check + "), retried without A16\n";
-          withoutA16 = true;
+        if (!withoutA16AndA18 && result.retention && (!result.retention->replacedArms.empty() || !result.retention->removedConstructors.empty())) {
+          result.diagnostic += std::string(result.retention->removedConstructors.empty() ? "discarded-arms" : "constrained-out") +
+              ": candidate failed (" + check + "), retried without A16 and A18\n";
+          withoutA16AndA18 = true;
           continue;
         }
         result.diagnostic += "pruned rejected: " + e.message + "; using flat\n";

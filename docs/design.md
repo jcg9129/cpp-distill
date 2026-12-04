@@ -1351,13 +1351,14 @@ never as a proven bug. If `raw` differs from the baseline, nothing is written
 (exit 1) and the files are kept for a bug report.
 
 No repair loop in the first version: a failed candidate falls back to `flat`.
-One bounded exception (D3g, user 2026-12-02): if a pruned candidate with
-discarded-arm replacements (§4.7) fails its build, a pruned check or a sample,
-the same pipeline renders and fully checks the pruned candidate of a second
-retention computed without A16 (all arms kept, otherwise the same policies)
-before falling back to `flat`. The ladder is pruned with A16 → pruned without
-A16 → `flat`; the second candidate gets every pruned check of its own and is
-reported as `discarded-arms: candidate failed (<check>), retried without A16`.
+One bounded exception (D3g/D3h): if a pruned candidate with
+discarded-arm replacements or constructor removals (§4.7) fails its build, a
+pruned check or a sample, the same pipeline renders and fully checks the pruned candidate of a second
+retention computed without A16 and A18 (all arms and constructors kept,
+otherwise the same policies) before falling back to `flat`. The ladder is
+pruned → pruned without A16 and A18 → `flat`; the second candidate gets every
+pruned check of its own and is reported as `discarded-arms: candidate failed (<check>), retried without A16 and A18`
+(or `constrained-out: …` when constructor removals were present).
 It is not a repair loop: no information from the failure is used except that
 it occurred, and at most one extra candidate is built. `--verify=final`
 step-back applies within each candidate's renderings; `--jobs` does not batch
@@ -2350,7 +2351,7 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   `guard-defines-removed: lines=N bytes=B`, counting unique deleted input
   physical lines and bytes separately from family ownership. Enabled/disabled
   policy and A14 names are reported alongside A11/A12/D3f.
-- **Arm replacements** (D3g, §4.7) are the only edit kind that inserts text: a
+- **Arm replacements** (D3g, §4.7): a
   byte range (the dead arm, or `else`-chain after `else`) replaced by
   `static_assert(!static_cast<bool>(` C `));` or
   `static_assert(static_cast<bool>(` C `));`, C copied from the
@@ -2360,6 +2361,12 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   marker left inside); inserted tokens take the logical file and line of the
   arm's first token. Compaction treats them like other text; `--shorten-names`
   maps both copies of C by spelling.
+- **Constructor removals and tripwires** (D3h, §4.7): all recorded declaration
+  ranges are deleted; each distinct class/conjunct tripwire is inserted just
+  before the class definition's closing brace. Constructor removals subsume
+  enclosed arm replacements. Inserted tokens take the closing brace's location;
+  copied conjunct newlines advance it, and a generated marker restores the
+  closing brace's original location afterward.
 - `#line` markers (§4.4) are recomputed from the D2 provenance after deletion
   and inserted only at line starts outside directives, comments and raw
   strings, in the short form `#line N` where §4.4 allows it.
@@ -2367,8 +2374,9 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   surviving token must have its intended logical file and line, and the
   retained source directives must keep their token sequence and order.
   Failure rejects the candidate.
-  With D3g the expected token sequence is the input minus deletions plus the
-  tripwire tokens at their replacement positions, each with its assigned line.
+  With D3g/D3h the expected token sequence is the input minus deletions
+  (including constructor declarations) plus tripwire tokens at their replacement
+  or insertion positions, each with its assigned line.
 - **Marker-free output** (`--no-line-markers`, §4.4): derived only from a
   `pruned` artifact that passed every check, by deleting exactly the
   renderer's generated marker lines (each a whole `#line` line). An
@@ -2538,7 +2546,15 @@ such as `both values`, `never instantiated`, `system instantiation`,
 `not portable: sizeof`, `not portable: library trait sized_range`,
 `capture-default lambda`, `implicit constexpr before C++23`, `consteval
 reference`, `macro`, `restored (no gain)`, `gate`. A fallback adds
-`discarded-arms: candidate failed (<check>), retried without A16` (§4.6).
+`discarded-arms: candidate failed (<check>), retried without A16 and A18` (§4.6).
+With D3h enabled the header lists `A18 constrained-out-members` and
+`constrained-out: removed=N bytes=B tripwires=T tripwire-bytes=TB restored=R kept=K`.
+B counts removed declaration bytes, T distinct class/conjunct tripwires, TB
+inserted bytes, and R restored constructors. Per-constructor lines read
+`ctor <file>:<line> <class>: removed (dead C in K specializations; <reasons>)`
+or `kept (<reason>)`, retaining conjunct reasons and `restored (no gain)`.
+A fallback involving constructor removals adds
+`constrained-out: candidate failed (<check>), retried without A16 and A18`.
 
 D2e: the report keeps the resolution's own provenance separate from the
 facts each configuration's rerun observed (matching decisions need not use

@@ -97,7 +97,7 @@ struct ConstexprArm {
   std::string reason;
   bool operator==(const ConstexprArm&) const = default;
 };
-// D3h analysis only: no retention/rendering consumer in part 1.
+// D3h decisions in immutable flat coordinates.
 struct ConstrainedConstructor {
   std::vector<EditRange> declarations;
   EditRange classDefinition;
@@ -108,7 +108,7 @@ struct ConstrainedConstructor {
   std::optional<SourceLocation> original;
   bool operator==(const ConstrainedConstructor&) const = default;
 };
-// One alternate dependency extraction, with all non-saving arms restored.
+// One alternate dependency extraction, with all non-saving edit groups restored.
 // Ownership and policy identity stay in the enclosing immutable model.
 struct ArmRestoration {
   std::vector<PruneFamily> families;
@@ -175,6 +175,7 @@ struct TrimmingStats {
   std::size_t includeLines = 0, includeBytes = 0, guardLines = 0, guardBytes = 0;
 };
 struct PruningResult {
+  std::vector<std::size_t> removedConstructors, restoredConstructors;
   std::vector<std::size_t> replacedArms;
   std::size_t restoredArms = 0;
   TrimmingStats trimming;
@@ -187,7 +188,9 @@ struct PruningResult {
   std::size_t rule3UnkeptDeclarations = 0, rule3UnkeptBytes = 0;
 };
 std::string armTripwire(const PruningModel&, const ConstexprArm&);
-bool replacedArmContains(const PruningModel&, std::size_t);
+std::string constructorTripwire(const ConstrainedConstructor&);
+std::vector<std::size_t> constructorRestoreCandidates(const PruningModel&);
+bool prunedTextContains(const PruningModel&, std::size_t);
 Result<PruningResult> computeRetention(const PruningModel&);
 Result<bool> staticNameInvariant(const PruningModel&, const PruningResult&, std::string_view rendered);
 // Private bounded worker protocol. Parsing is strict and validates all indices/ranges.

@@ -283,7 +283,7 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
       return invalid("invalid position use","model.positionUses["+std::to_string(i)+"]");
   if (m.armRestoration) {
     const auto& a = *m.armRestoration;
-    if (!m.assumeDiscardedArms || a.families.size() != m.families.size()) return invalid("invalid restoration model","model.armRestoration");
+    if ((!m.assumeDiscardedArms && !m.assumeConstrainedOutMembers) || a.families.size() != m.families.size()) return invalid("invalid restoration model","model.armRestoration");
     auto alternate = m; alternate.armRestoration.reset();
     alternate.families = a.families; alternate.unions = a.unions;
     alternate.systemEntities = a.systemEntities; alternate.systemUses = a.systemUses;
@@ -439,6 +439,11 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
     } else keep(id,why,cause);
   };
   auto tokens = pruningIdentifiers(m.text); if (!tokens.ok()) return tokens.error();
+  // The replacement names exactly C, not the rest of the constructor.
+  if (m.assumeConstrainedOutMembers) for (const auto& c : m.constrainedConstructors) if (c.wouldRemove) {
+    auto names = pruningIdentifiers(c.deadText); if (!names.ok()) return names.error();
+    for (auto t : names.value()) { t.begin = c.classDefinition.end-1; tokens.value().push_back(std::move(t)); }
+  }
   std::map<std::string, std::vector<FamilyId>, std::less<>> index, callables;
   std::map<std::string, std::vector<FamilyId>, std::less<>> effectIndex, effectCallables;
   std::vector<std::vector<FamilyId>> associations(n);
@@ -466,7 +471,7 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
   std::sort(ownership.begin(), ownership.end());
   std::vector<std::vector<std::string>> lexical(n);
   for (const auto& t : tokens.value()) {
-    if (replacedArmContains(m,t.begin)) continue;
+    if (prunedTextContains(m,t.begin)) continue;
     if (std::any_of(m.generatedMarkers.begin(), m.generatedMarkers.end(), [&](auto r) { return contains(r,t.begin); })) continue;
     const auto it = std::upper_bound(ownership.begin(), ownership.end(), std::tuple{t.begin, std::numeric_limits<std::size_t>::max(), noFamily});
     FamilyId owner = noFamily;
@@ -601,6 +606,7 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
   if (out.disabledReasons.empty()) {
     out.assumptions.insert("A7");
     if (m.assumeDiscardedArms) out.assumptions.insert("A16");
+    if (m.assumeConstrainedOutMembers) out.assumptions.insert("A18");
     if (m.assumeUnspelledFunctions) out.assumptions.insert("D3f");
     if (m.assumeInstantiationEffects) out.assumptions.insert("A11");
     if (m.assumeUnobservedGuardMacros) out.assumptions.insert("A14");
@@ -612,7 +618,26 @@ std::string armTripwire(const PruningModel& m, const ConstexprArm& arm) {
   return std::string("static_assert(") + (arm.thenArm ? "!" : "") + "static_cast<bool>(" +
       m.text.substr(arm.condition.begin,arm.condition.end-arm.condition.begin) + "));";
 }
-bool replacedArmContains(const PruningModel& m, std::size_t offset) {
+std::string constructorTripwire(const ConstrainedConstructor& c) {
+  return "static_assert(!requires { requires (" + c.deadText + "); });";
+}
+std::vector<std::size_t> constructorRestoreCandidates(const PruningModel& m) {
+  struct Group { std::size_t bytes = 0, tripwireBytes = 0; std::set<std::string> texts; std::vector<std::size_t> indices; };
+  std::map<std::size_t,Group> groups;
+  if (m.assumeConstrainedOutMembers) for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i) {
+    const auto& c = m.constrainedConstructors[i]; if (!c.wouldRemove) continue;
+    auto& g = groups[c.classDefinition.begin]; g.indices.push_back(i);
+    for (auto r : c.declarations) g.bytes += r.end-r.begin;
+    if (g.texts.insert(c.deadText).second) g.tripwireBytes += constructorTripwire(c).size();
+  }
+  std::vector<std::size_t> result;
+  for (const auto& [key,g] : groups) if (g.tripwireBytes >= g.bytes)
+    result.insert(result.end(),g.indices.begin(),g.indices.end());
+  return result;
+}
+bool prunedTextContains(const PruningModel& m, std::size_t offset) {
+  if (m.assumeConstrainedOutMembers) for (const auto& c : m.constrainedConstructors)
+    if (c.wouldRemove && std::any_of(c.declarations.begin(),c.declarations.end(),[&](auto r) { return contains(r,offset); })) return true;
   return m.assumeDiscardedArms && std::any_of(m.constexprArms.begin(),m.constexprArms.end(),[&](const auto& a) {
     return a.wouldRemove && contains(a.arm,offset);
   });
@@ -625,6 +650,20 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     std::vector<EditRange> deleted;
     for (std::size_t i = 0; i < m.families.size(); ++i) if (!result.value().families[i].kept)
       deleted.insert(deleted.end(),m.families[i].ranges.begin(),m.families[i].ranges.end());
+    // A removed class (including one inside another edited range) needs no
+    // constructor edits or tripwires. Constructor removals subsume inner arms.
+    for (auto i : result.value().replacedArms) deleted.push_back(m.constexprArms[i].arm);
+    for (auto i : result.value().removedConstructors) for (auto range : m.constrainedConstructors[i].declarations)
+      deleted.push_back(range);
+    std::erase_if(result.value().removedConstructors,[&](auto i) {
+      const auto cls = m.constrainedConstructors[i].classDefinition;
+      return std::any_of(deleted.begin(),deleted.end(),[&](auto d) { return d.begin <= cls.begin && cls.end <= d.end; });
+    });
+    // Arms themselves are excluded from this coverage test.
+    deleted.clear();
+    for (std::size_t i = 0; i < m.families.size(); ++i) if (!result.value().families[i].kept)
+      deleted.insert(deleted.end(),m.families[i].ranges.begin(),m.families[i].ranges.end());
+    for (auto i : result.value().removedConstructors) for (auto range : m.constrainedConstructors[i].declarations) deleted.push_back(range);
     std::sort(deleted.begin(),deleted.end(),[](auto a,auto b) { return a.begin < b.begin; });
     std::erase_if(result.value().replacedArms,[&](auto i) {
       auto cursor = m.constexprArms[i].arm.begin;
@@ -647,10 +686,14 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
       if (armTripwire(m,a).size() >= a.arm.end-a.arm.begin) candidates.push_back(i);
     }
   }
-  if (candidates.empty() || !m.armRestoration) return effective(std::move(result));
+  if (m.assumeConstrainedOutMembers) for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i)
+    if (m.constrainedConstructors[i].wouldRemove) result.value().removedConstructors.push_back(i);
+  const auto constructors = constructorRestoreCandidates(m);
+  if ((candidates.empty() && constructors.empty()) || !m.armRestoration) return effective(std::move(result));
   auto restored = m;
   restored.armRestoration.reset();
   for (auto i : candidates) restored.constexprArms[i].wouldRemove = false;
+  for (auto i : constructors) restored.constrainedConstructors[i].wouldRemove = false;
   const auto& alternate = *m.armRestoration;
   restored.families = alternate.families; restored.unions = alternate.unions;
   restored.systemEntities = alternate.systemEntities; restored.systemUses = alternate.systemUses;
@@ -663,6 +706,9 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     retry.value().replacedArms = result.value().replacedArms;
     std::erase_if(retry.value().replacedArms,[&](auto i) { return std::find(candidates.begin(),candidates.end(),i) != candidates.end(); });
     retry.value().restoredArms = candidates.size();
+    retry.value().removedConstructors = result.value().removedConstructors;
+    std::erase_if(retry.value().removedConstructors,[&](auto i) { return std::find(constructors.begin(),constructors.end(),i) != constructors.end(); });
+    retry.value().restoredConstructors = constructors;
     return effective(std::move(retry));
   }
   return effective(std::move(result));

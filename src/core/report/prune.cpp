@@ -43,25 +43,34 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
   } else out << "pruning assumption disabled: A16 discarded-arms (--no-assume=discarded-arms)\n";
   if (m.assumeConstrainedOutMembers) {
     out << "pruning assumption: A18 constrained-out-members\n";
-    std::size_t count = 0, bytes = 0, kept = 0;
+    std::size_t count = 0, bytes = 0, kept = 0, tripwireBytes = 0;
     std::set<std::pair<std::size_t,std::string>> tripwires;
-    for (const auto& c : m.constrainedConstructors) {
-      if (c.wouldRemove) {
+    auto removed = [&](auto i) { return std::find(r.removedConstructors.begin(),r.removedConstructors.end(),i) != r.removedConstructors.end(); };
+    for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i) {
+      const auto& c = m.constrainedConstructors[i];
+      if (removed(i)) {
         ++count;
         for (auto range : c.declarations) bytes += range.end-range.begin;
-        tripwires.emplace(c.classDefinition.begin,c.deadText);
+        if (tripwires.emplace(c.classDefinition.begin,c.deadText).second) tripwireBytes += constructorTripwire(c).size();
       } else ++kept;
     }
-    out << "constrained-out: would-remove=" << count << " bytes=" << bytes << " tripwires=" << tripwires.size() << " kept=" << kept << '\n';
-    for (const auto& c : m.constrainedConstructors) {
+    out << "constrained-out: removed=" << count << " bytes=" << bytes << " tripwires=" << tripwires.size()
+        << " tripwire-bytes=" << tripwireBytes << " restored=" << r.restoredConstructors.size() << " kept=" << kept << '\n';
+    for (std::size_t i = 0; i < m.constrainedConstructors.size(); ++i) {
+      const auto& c = m.constrainedConstructors[i];
       out << "ctor " << (c.original ? c.original->file : "flat.cpp") << ':' << (c.original ? c.original->line : 0)
           << ' ' << c.className << ": ";
-      if (c.wouldRemove) {
-        out << "would-remove (dead " << c.deadText << " in " << c.specializationCount << " specializations";
+      if (removed(i)) {
+        out << "removed (dead " << c.deadText << " in " << c.specializationCount << " specializations";
         if (c.reason.starts_with("tried:")) out << "; " << c.reason;
         out << ")\n";
+      } else {
+        out << "kept (";
+        if (c.wouldRemove) out << (!r.disabledReasons.empty() ? "pruning disabled" :
+            std::find(r.restoredConstructors.begin(),r.restoredConstructors.end(),i) != r.restoredConstructors.end() ?
+            "restored (no gain)" : "enclosing declaration removed") << "; ";
+        out << c.reason << ")\n";
       }
-      else out << "kept (" << c.reason << ")\n";
     }
   } else out << "pruning assumption disabled: A18 constrained-out-members (--no-assume=constrained-out-members)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
