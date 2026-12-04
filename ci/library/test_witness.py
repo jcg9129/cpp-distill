@@ -391,6 +391,11 @@ STACK_BASE = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>', '0/F': '#
      '#define _POP pop_macro\n_PRAGMA(_PUSH("__cpp_lib_X"))\n#include <F>\n_PRAGMA(_POP("__cpp_lib_X"))', False),
     # Direct pragmas continued with backslash-newline: recognised, the name is stacked.
     ('#pragma push_\\\nmacro("__cpp_lib_X")\n#include <F>\n#pragma pop_macro(\\\n"__cpp_lib_X")', True),
+    # Codex round 4: words split by backslash-newline, absent from the raw text.
+    ('#pragma push_ma\\\ncro("__cpp_lib_X")\n#include <F>\n#pragma pop_ma\\\ncro("__cpp_lib_X")', True),
+    ('_Pra\\\ngma("push_macro(\\"__cpp_lib_X\\")")\n#include <F>\n_Pra\\\ngma("pop_macro(\\"__cpp_lib_X\\")")', True),
+    ('#define P(x) _Pra\\\ngma(x)', False),
+    ('#define Q push_ma\\\ncro', False),
     # Literal _Pragma operands: recognised, the name is stacked.
     ('_Pragma("push_macro(\\"__cpp_lib_X\\")")\n#include <F>\n_Pragma("pop_macro(\\"__cpp_lib_X\\")")', True),
     # Other unboundable forms: non-literal operand, stray text, wrong parameter.
@@ -417,3 +422,11 @@ def test_stringizing_pragma_wrappers_stay_bounded(g):
     data = classify({**STACK_BASE, '0/G': g}, PREDEFINES, roots=['H'], trusted_inputs=HOSTED)
     assert 'witness_disabled' not in data
     assert data['roots']['H']['macros']['__cpp_lib_X']['pairs']['1L']['independent']
+
+
+def test_special_name_split_in_an_unparsed_file_fails_closed():
+    # G is unparseable (stray #endif); its spliced text still defines `true`.
+    files = {'0/H': '#if !SWITCH\n#include <F>\n#endif\n#if true\n#include <F>\n#endif',
+             '0/F': '#define __cpp_lib_X 1L', '0/G': '#define tr\\\nue 0\n#endif'}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert not found['independent'] and 'witness' not in found

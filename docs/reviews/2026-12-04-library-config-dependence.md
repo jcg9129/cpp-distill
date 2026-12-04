@@ -646,6 +646,13 @@ every other form textually (user decision 2026-12-04)." This is the only
 assumption change in this revision; the earlier "no assumption is added"
 statements above are superseded on this point.
 
+A fifth Codex review found that a raw-text prefilter skipped files whose
+`push_ma\<newline>cro` only appears after splicing. The prefilter now runs on
+spliced text, and so do the unparsed-file names used for the special-name
+check; tests cover split `push_macro`, `_Pragma` and `true`. Trigraphs are not
+decoded: GCC ignores them in gnu++ modes and C++17 removed them, so the C++23
+profile builds never see them.
+
 Local GCC 13.3 check: no build-wide blocker, `witness_disabled` absent, the
 4,350 witnessed pairs unchanged; `__cpp_lib_to_chars` after
 `<chrono>`/`<format>` stays independent with requirements `[_GLIBCXX_HOSTED]`.

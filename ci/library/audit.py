@@ -648,8 +648,14 @@ def stack_pragmas(text):
     recognised forms (identifiers, strings, macro bodies, arguments), is a
     problem: the stack effects of the build are then unbounded.
     """
+    # Every textual check runs on spliced text: `push_ma\\<newline>cro` or
+    # `_Pra\\<newline>gma` must not hide a pragma. Trigraphs (`??/` as a
+    # backslash) are not decoded: GCC ignores them in gnu++ modes, and C++17
+    # removed them, so the C++23 profile builds never see them.
     spliced = directive_text(text)
     names, problems, kept = set(), [], []
+    if 'push_macro' not in spliced and 'pop_macro' not in spliced and '_Pragma' not in spliced:
+        return names, problems
     for line in spliced.splitlines():
         match = re.fullmatch(r'\s*#\s*pragma\s' + STACK_PRAGMA, line)
         if match:
@@ -712,7 +718,8 @@ class Witnesses:
             self.keys.setdefault(self.content[key], []).append(key)
         self.unparsed_names = set()
         for file in unparsed:
-            self.unparsed_names.update(re.findall(NAME, files[file]))
+            # Spliced, so a name split by backslash-newline is still seen.
+            self.unparsed_names.update(re.findall(NAME, directive_text(files[file])))
         written = {n for n, ws in writes.items() if ws}
         self.stable = set(compiler_inputs) - written - self.unparsed_names
         # Names a header or the command line may define as macros.
@@ -720,12 +727,11 @@ class Witnesses:
         # Names a macro-stack pragma may restore. Any stack pragma whose name
         # cannot be bounded disables every witness of this build.
         self.stacked, self.unbounded = set(), []
-        for key in sorted(files):
-            text = files[key]
-            if 'push_macro' in text or 'pop_macro' in text or '_Pragma' in text:
-                names, problems = stack_pragmas(text)
-                self.stacked |= names
-                self.unbounded += [key + ': ' + problem for problem in problems]
+        # No raw-text prefilter: stack_pragmas filters after line splicing.
+        for cid, keys in sorted(self.keys.items()):
+            names, problems = stack_pragmas(files[keys[0]])
+            self.stacked |= names
+            self.unbounded += [keys[0] + ': ' + problem for problem in problems]
         self._structure, self._targets, self._always, self._closure = {}, {}, {}, {}
         self._completed, self._settled, self._edges = {}, {}, {}
         self._compiler, self._found, self._reach = {}, {}, None
