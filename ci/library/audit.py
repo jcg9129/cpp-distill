@@ -438,7 +438,12 @@ def integer_value(token):
     return value if value < INTMAX else None
 
 
-def evaluate(expression, lookup):
+SPECIAL_NAMES = frozenset({'true', 'false', 'defined', '__has_include', '__has_include_next',
+                           '__has_builtin', '__has_attribute', '__has_cpp_attribute', '__has_feature',
+                           '__has_extension'})
+
+
+def evaluate(expression, lookup, macros=frozenset()):
     """`#if` evaluation: an int when proven, else None. Fails closed.
 
     lookup(name) returns UNDEFINED, ('def', value-or-None) or None (unknown).
@@ -450,7 +455,9 @@ def evaluate(expression, lookup):
     such as `__has_include(...)`/`__has_builtin(...)` or function-like macros,
     character literals, unsigned or out-of-range literals (all accepted values
     are signed intmax_t, so no signed/unsigned mixing can occur), overflow,
-    division by zero, and `?:` or `,`.
+    division by zero, and `?:` or `,`. Names given special meaning here
+    (`true`, `false`, `defined`, `__has_*`) are unknown when `macros` says a
+    header or the command line may define them: GCC replaces macros first.
     """
     tokens, position = [], 0
     while position < len(expression):
@@ -462,6 +469,8 @@ def evaluate(expression, lookup):
         position = match.end()
         kind = match.lastgroup
         if kind == 'char' or kind == 'op' and match[kind] in ('?', ':', ','):
+            return None
+        if kind == 'name' and match[kind] in SPECIAL_NAMES and match[kind] in macros:
             return None
         tokens.append((kind, match[kind]))
     tokens.append(('end', None))
@@ -645,6 +654,8 @@ class Witnesses:
             self.unparsed_names.update(re.findall(NAME, files[file]))
         written = {n for n, ws in writes.items() if ws}
         self.stable = set(compiler_inputs) - written - self.unparsed_names
+        # Names a header or the command line may define as macros.
+        self.macros = frozenset(written | self.unparsed_names | set(predefines) | set(blocked))
         self.stacked = set()  # names mentioned on any push_macro/pop_macro line
         for text in set(files.values()):
             if 'push_macro' in text or 'pop_macro' in text:
@@ -654,6 +665,9 @@ class Witnesses:
         self._structure, self._targets, self._always, self._closure = {}, {}, {}, {}
         self._completed, self._settled, self._edges = {}, {}, {}
         self._compiler, self._found, self._reach = {}, {}, None
+
+    def evaluate(self, expression, lookup):
+        return evaluate(expression, lookup, self.macros)
 
     # ---- lexical structure and include resolution
     def events(self, cid):
@@ -801,7 +815,7 @@ class Witnesses:
         def test(expression, index, levels):
             def lookup(n):
                 return state if n == name else lookup_at(n, cid, index, levels)
-            return evaluate(expression, lookup)
+            return self.evaluate(expression, lookup)
 
         for i, op, body, levels in self.events(cid):
             flags = [g[0] for g in groups]
@@ -885,7 +899,7 @@ class Witnesses:
             for i, op, _, levels in self.events(cid) or ():
                 if op in ('include', 'include_next') and all(
                         (wrapper and self.wrapper(cid, wrapper)) or
-                        all(holds(evaluate(t, self.compiler)) for t in tests)
+                        all(holds(self.evaluate(t, self.compiler)) for t in tests)
                         for _, _, tests, wrapper in levels):
                     target = self.target_content(cid, i)
                     if target is not None:
@@ -923,7 +937,7 @@ class Witnesses:
                 while shared < min(len(levels), len(shape)) and levels[shared][:2] == shape[shared]:
                     shared += 1
                 if not all((wrapper and self.wrapper(cid, wrapper)) or
-                           all(holds(evaluate(t, self.compiler)) for t in tests)
+                           all(holds(self.evaluate(t, self.compiler)) for t in tests)
                            for _, _, tests, wrapper in levels[shared:]):
                     continue
                 target = self.target_content(cid, i)
@@ -959,7 +973,7 @@ class Witnesses:
                 for depth, (start, _, tests, wrapper) in enumerate(levels):
                     if wrapper and self.wrapper(cid, wrapper):
                         continue
-                    if not all(holds(evaluate(t, lambda n: lookup_at(n, cid, start, levels[:depth])))
+                    if not all(holds(self.evaluate(t, lambda n: lookup_at(n, cid, start, levels[:depth])))
                                for t in tests):
                         ok = False
                         break
@@ -969,9 +983,13 @@ class Witnesses:
             self._edges[cid] = result
         return self._edges[cid]
 
-    def target(self, cid, name):
-        """(literal, names read) after processing this content's writes of name."""
-        key = (cid, name)
+    def target(self, cid, name, prior=None):
+        """(literal, names read) after processing this content's writes of name.
+
+        The name starts undefined or, when prior is a literal, possibly already
+        defined as prior by another header; the result must not depend on it.
+        """
+        key = (cid, name, prior)
         if key not in self._found:
             result = None
             events = self.events(cid)
@@ -982,20 +1000,30 @@ class Witnesses:
                 again = self.simulate(cid, name, lookup_at, False, first) if ok else (False, None)
                 if ok and again == (True, first) and first != UNDEFINED:
                     result = (first[2], frozenset(used))
+                if result and prior is not None:
+                    state = ('def', integer_value(prior), prior)
+                    if self.simulate(cid, name, lookup_at, True, state) != (True, first):
+                        result = None
             self._found[key] = result
         return self._found[key]
 
     def prove(self, start, writes, name, value):
-        """Witness for (start, name, value), or None; writes are all reachable writes."""
-        if (name in self.blocked or name in self.predefines or not writes or
-                any(w['value'] is None or w['function_like'] or not INTEGER.fullmatch(w['value'])
-                    for w in writes)):
+        """Witness for (start, name, value), or None; writes are all reachable writes.
+
+        Every write of the name in the whole build (any header may be included
+        first) must be the same object-like literal, with no undef or macro
+        stack pragma, so each admitted prior state is undefined or value.
+        """
+        everywhere = self.writes.get(name, [])
+        if (name in self.blocked or name in self.predefines or not writes or name in self.unparsed_names
+                or name in self.stacked or integer_value(value) is None
+                or any(w['value'] != value or w['function_like'] for w in everywhere)):
             return None
         contents = {self.content[w['file']] for w in writes}
         if len(contents) != 1:
             return None
         cid = contents.pop()
-        found = self.target(cid, name)
+        found = self.target(cid, name, value)
         if found is None or found[0] != value:
             return None
         # Breadth-first executable chain over spellings, edges proven per content.

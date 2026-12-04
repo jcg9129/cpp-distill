@@ -7,7 +7,7 @@ all-path dependency, so only a witness could make it independent.
 """
 import pytest
 
-from audit import classify, evaluate, parse, UNDEFINED
+from audit import classify, evaluate, parse, UNDEFINED, Witnesses
 
 HOSTED = {'_GLIBCXX_HOSTED': dict(rule='all-major-builds-hosted', builds=['a'])}
 # Real GCC predefine spellings, including parenthesized negative exponents.
@@ -230,12 +230,53 @@ def test_second_target_file_or_conflicting_reachable_write_fails_closed():
         assert found is None or not found['independent'] and 'witness' not in found
 
 
+def simulated(text, name='__cpp_lib_X'):
+    """Final literal of one file's writes of name, through the witness simulation."""
+    files = {'0/F': text}
+    writes = {}
+    for w in parse(text, '0/F')[0]:
+        writes.setdefault(w['name'], []).append(w)
+    prover = Witnesses(files, writes, parse(text, '0/F')[2], lambda *_: None, PREDEFINES, set(), set(PREDEFINES), {})
+    found = prover.target(prover.content['0/F'], name)
+    return found and found[0]
+
+
 def test_own_ifndef_and_sequential_writes_select_one_value():
-    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>',
-             '0/F': '#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#endif\n'
-                    '#ifndef __cpp_lib_X\n#define __cpp_lib_X 2L\n#endif'}
+    text = ('#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#endif\n'
+            '#ifndef __cpp_lib_X\n#define __cpp_lib_X 2L\n#endif')
+    assert simulated(text) == '1L'
+    # Changed (Codex round 2, finding 1): another value anywhere in the build
+    # could be defined first, so a file writing two values gets no witness.
+    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>', '0/F': text}
     data = classify(files, PREDEFINES, roots=['H'])['roots']['H']['macros']['__cpp_lib_X']
-    assert data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
+    assert not data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
+
+
+@pytest.mark.parametrize('f', ['#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#endif',
+                               '#ifndef _F_G\n#define _F_G\n#define __cpp_lib_X 1L\n#endif',
+                               '#pragma once\n#define __cpp_lib_X 1L'])
+def test_codex_round2_1_another_header_writes_the_target(f):
+    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>', '0/F': f}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert found['independent'] and 'witness' in found  # control
+    # G is another installed header, never reached from H.
+    for g in ['#define __cpp_lib_X 2L', '#define __cpp_lib_X 1', '#undef __cpp_lib_X',
+              '#define __cpp_lib_X(x) 1L', '#pragma push_macro("__cpp_lib_X")']:
+        _, found = pair({**files, '0/G': g}, 'H', '__cpp_lib_X', '1L')
+        assert not found['independent'] and 'witness' not in found, g
+    # The same literal elsewhere is an admitted prior state and keeps the value.
+    _, found = pair({**files, '0/G': '#define __cpp_lib_X 1L // G'}, 'H', '__cpp_lib_X', '1L')
+    assert found['independent'] and 'witness' in found
+
+
+def test_witness_must_hold_from_a_prior_definition():
+    # Starting undefined gives 1L, but an earlier `#define __cpp_lib_X 1L`
+    # elsewhere makes the #ifdef branch undefine it.
+    text = '#ifdef __cpp_lib_X\n#undef __cpp_lib_X\n#else\n#define __cpp_lib_X 1L\n#endif'
+    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>',
+             '0/F': '#ifndef _F_G\n#define _F_G\n' + text + '\n#endif'}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert not found['independent'] and 'witness' not in found
 
 
 def test_witness_needs_untainted_root():
@@ -286,11 +327,10 @@ def test_codex_review_1_group_decided_once_in_execution_order():
         assert not found['independent'] and 'witness' not in found
     # #elif after a taken branch is never evaluated, even once its operand changes.
     elif_ = '#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#elif __cpp_lib_X == 1\n#define __cpp_lib_X 2L\n#endif'
-    files['0/F'] = '#ifndef _F_G\n#define _F_G\n' + elif_ + '\n#endif'
-    data = classify(files, PREDEFINES, roots=['H'])['roots']['H']['macros']['__cpp_lib_X']
-    assert data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
+    assert simulated('#ifndef _F_G\n#define _F_G\n' + elif_ + '\n#endif') == '1L'
     # Unguarded, a second entry (only with SWITCH) does take the #elif: no witness.
     files['0/F'] = elif_
+    assert simulated(elif_) is None
     data = classify(files, PREDEFINES, roots=['H'])['roots']['H']['macros']['__cpp_lib_X']
     assert not data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
 
@@ -322,3 +362,21 @@ def test_hosted_alias_only_to_a_stable_predefine(gcc13, hosted):
     gcc13['0/other'] = '#define __glibcxx_hosted 1'
     _, found = pair(gcc13, 'chrono')
     assert not found['independent'] and 'witness' not in found
+
+
+@pytest.mark.parametrize('special', ['#define true 0\n#if true', '#define false 1\n#if !false',
+                                     '#undef true\n#if true', '#define defined 1\n#if !defined(__STRICT_ANSI__)'])
+def test_codex_round2_2_special_names_defined_as_macros(special):
+    files = {'0/H': '#if !SWITCH\n#include <F>\n#endif\n' + special + '\n#include <F>\n#endif',
+             '0/F': '#define __cpp_lib_X 1L'}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert not found['independent'] and 'witness' not in found
+    # Defined in another header only: still fails closed.
+    define, test = special.split('\n')
+    files['0/H'] = '#if !SWITCH\n#include <F>\n#endif\n' + test + '\n#include <F>\n#endif'
+    files['0/G'] = define
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert not found['independent'] and 'witness' not in found
+    del files['0/G']
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert found['independent'] and 'witness' in found  # control: the keyword or operator

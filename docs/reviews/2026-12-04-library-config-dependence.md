@@ -597,5 +597,28 @@ _GLIBCXX_HAVE_POSIX_SEMAPHORE`, and `__cpp_lib_allocator_traits_is_always_equal`
 in 15 roots); `__cpp_lib_to_chars` after `<chrono>`/`<format>` stays
 independent with requirements `[_GLIBCXX_HOSTED]`.
 
+### Third Codex review (of `027824b`)
+
+Two more P1 bugs, fixed fail closed and tested
+(`test_codex_round2_1_another_header_writes_the_target`,
+`test_witness_must_hold_from_a_prior_definition`,
+`test_codex_round2_2_special_names_defined_as_macros`):
+
+1. Target writer uniqueness was checked only in H's closure, but an earlier
+   permitted header can define n first, and F's `#ifndef n` or guard then
+   keeps that value. Now every write of n in the **whole build file set** must
+   be the same object-like literal v, with no undef, `push_macro` or
+   `pop_macro` anywhere, so each prior state is undefined or v; the simulation
+   must reach v from both. GCC 13.3 writes `__cpp_lib_to_chars` only as
+   `201611L` (`<charconv>` and `<version>`).
+2. `true`/`false` were constants before macro replacement. Names with special
+   meaning in the evaluator (`true`, `false`, `defined`, `__has_*`) now make
+   the expression unknown when any header or the command line may define them.
+
+Local GCC 13.3 check: 57 more witnessed pairs lost (4,350 of 4,407 remain;
+54 are `__cpp_lib_array_constexpr`, whose headers write two values);
+`__cpp_lib_to_chars` after `<chrono>`/`<format>` stays independent with
+requirements `[_GLIBCXX_HOSTED]`.
+
 The production baseline is regenerated only by `library.yml` and reviewed as
 documented in `ci/library/README.md`.

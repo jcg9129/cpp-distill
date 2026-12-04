@@ -824,7 +824,10 @@ unproven operand, call, character or unsigned literal, `?:` or overflow makes
 the whole test unknown, with no short-circuit rescue), reading only
 stable compiler inputs and macros completed lexically earlier in the same file;
 every reachable write of the name in F's content, as object-like integer
-literals with no reachable undef or unsupported write, with conditions that
+literals with no reachable undef or unsupported write (and in the whole build
+file set every write of the name is that same literal, with no undef or
+macro-stack pragma, and the simulation also holds when another header defined
+it first), with conditions that
 read only stable compiler inputs and settled macros and select one value
 (conditional groups simulated once each, in execution order). A
 settled support macro has, in the **whole** build file set, only literal
