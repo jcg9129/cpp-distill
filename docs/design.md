@@ -202,6 +202,20 @@ these, and only these; the report lists each one an output depended on, and
   [`reviews/2026-12-02-compile-time-dead-code.md`](reviews/2026-12-02-compile-time-dead-code.md),
   [`-codex.md`](reviews/2026-12-02-compile-time-dead-code-codex.md).
 
+- **A18 (`constrained-out-members`)** (user, 2026-12-03) For every constructor
+  that distill removes (§4.7 policy D3h), the judge's compiler instantiates no
+  definition of the enclosing class template, for a specialization, in which
+  the removed constructor's dead conjunct is satisfied. distill removes a
+  constructor only when a top-level conjunct of its requires-clause is
+  unsatisfied in every specialization its parse forms, the conjunct is
+  portable, and the conditions of §4.7 D3h hold; each class definition with
+  removals gets a tripwire `static_assert(!requires { requires (C); });`, so a
+  violation is a compile error, never a behaviour change. Enabled pruned
+  artifacts report `A18 constrained-out-members`, even without a removal;
+  `--no-assume=constrained-out-members` keeps every constructor. Raw and flat
+  artifacts are unchanged. Proposal and two review rounds:
+  [`reviews/2026-12-03-constrained-out-members.md`](reviews/2026-12-03-constrained-out-members.md).
+
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
 
@@ -1917,6 +1931,54 @@ setting is part of the serialized worker input (protocol 14), like A11, A12 and
 D3f. Enabled analyses report `A16 discarded-arms` and the counts of §4.9 even
 without a replacement.
 
+**Constrained-out constructors (policy D3h, A18).** A constructor or
+constructor template of a user class template (primary, partial specialization
+or member class of one), other than a default, copy or move constructor, is
+*removed* together with its out-of-line definitions (by Clang declaration
+identity) when a top-level `&&` operand C of its requires-clause (trailing or
+on its own template head; parentheses are looked through, concept-ids and
+type-constraints are not opened) depends only on the enclosing class
+templates' parameters, is portable under the D3g condition and argument rules
+(including target-equal facts), has a value in at least one specialization,
+and is unsatisfied in every specialization of that class definition the parse
+forms (instantiated or only declared; one that cannot be evaluated keeps the
+constructor). It is kept, with the reason reported, unless all of these hold:
+
+1. *Closed specialization set* (risk control): the class template is not an S3
+   seed, and no entity reachable from the D3g seeds names it with arguments
+   other than those of the current specialization.
+2. At least one user-declared constructor remains in the class definition.
+3. If a removed constructor is `constexpr`, a `constexpr` constructor or
+   constructor template that is not a copy or move constructor remains
+   (literal-type status).
+4. No using-declaration in user code names a constructor of the class
+   (inheriting constructors) and the class has none for its bases.
+5. No class template argument deduction (including alias-template deduction)
+   uses implicit guides formed from this definition's constructors.
+6. The constructor has no explicit specialization or explicit instantiation,
+   and no friend declaration names it.
+7. The declaration and C cross no macro invocation and contain no source
+   directive; the declaration contains no lambda-expression anywhere.
+8. C names neither the class nor its injected-class-name and needs no complete
+   class: only template parameters and static constexpr data members whose
+   initializers obey the same rule.
+
+For each class definition with removals and each distinct C, the tripwire
+`static_assert(!requires { requires (C); });` is inserted before the
+definition's closing brace; it tests satisfaction exactly as the constraint
+does and runs whenever that definition is instantiated, which every use of a
+constructor requires. A constructor that is non-viable in every
+specialization is never selected and, unlike an ordinary member function, has
+no name an expression can use as an overload set; conditions 2–6 cover the
+remaining observations (implicit members, aggregates, literal types,
+inheriting constructors, CTAD). Removal drops only text and instantiation
+triggers (A7, A11). Retention skips removed ranges as for replaced D3g arms.
+The fallback ladder's second rung is "pruned without A16 and A18".
+`--no-assume=constrained-out-members` gives byte-identical output to the
+policy without D3h. Ordinary member functions are out of scope: their names
+denote overload sets observable through `decltype`, address-of and deduction
+(review findings with GCC and Clang repros).
+
 **Keep rules**, to a fixpoint:
 
 1. **Roots:** `main`; `// distill: keep`; `--keep`; anything referenced from
@@ -2413,7 +2475,7 @@ Clarifications from D3b (implementation, reviewed):
 
 Header: result (artifact, verification level, runtime status), the
 configuration used per artifact and the facts it satisfied, profile and its
-date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, and A9 for L1c) the output relied on. Then one
+date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, A18 for constrained-out constructors, and A9 for L1c) the output relied on. Then one
 line per conditional directive (`#if`/`#elif`/`#else`/`#endif`:
 `resolved false (ONLINE_JUDGE: profile)`, `kept (unknown: __has_include)`,
 `dead region` for directives inside removed text; `#else` reports
