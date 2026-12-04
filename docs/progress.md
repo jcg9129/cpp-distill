@@ -60,8 +60,10 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 
 ## Current state (2026-12-04)
 
-main is at 84aec45 (#150). All CI green on the merged heads. The latest
-release is still v0.1.1 (2026-11-17); A16, A18 and A19 are only on main.
+main is at 84aec45 (#150) plus docs and the `discarded_arms` timeout fix
+(#152). v0.2.0 (2026-12-04) is the first release with D3f, A16, A18, A19 and
+the speed and shortening options; release dry run 47366233704 green on all five
+platforms.
 
 Merged since the previous state: D3f unspelled-functions (#125), pruned
 preprocessor trimming and A14 guard removal (#129), opt-in readable
@@ -91,8 +93,8 @@ The atl library itself is being shrunk by a separate session (goal: every
 example under 48 KiB `short` on CSES) using the atl-sweep workflow; sweep
 branches are temporary and deleted after each run.
 
-Open items: the Codeforces MSYS2 profile CI failure; the decision on PR #132;
-a v0.1.2 release carrying A16/A18/A19.
+Open items: the Codeforces MSYS2 profile CI failure. PR #132 (large-example
+analysis) is merged as a record.
 
 ## D1 findings (2026-11-15)
 
