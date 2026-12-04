@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Exercise D3f retention with dormant bodies preserved.
+args | --no-assume=uninstantiated-bodies
 kept associated_helper | instantiation effect:
 kept Carrier | instantiation effect:
 kept dormant | instantiation effect:

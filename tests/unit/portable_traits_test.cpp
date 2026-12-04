@@ -190,6 +190,9 @@ TEST(uninstantiated_bodies_protocol_options_and_validation) {
   bad = m; bad.uninstantiatedBodies[0].bodies[0].end++; CHECK(!serializePruningModel(bad).ok());
   bad = m; bad.uninstantiatedBodies[0].bodies.push_back(b.bodies[0]); CHECK(!serializePruningModel(bad).ok());
   bad = m; bad.uninstantiatedBodies.push_back(b); CHECK(!serializePruningModel(bad).ok());
+  bad = m; auto overlapping = b; overlapping.bodies[0].begin++; overlapping.byteCount--;
+  bad.uninstantiatedBodies.push_back(overlapping); CHECK(!serializePruningModel(bad).ok());
+  bad = m; bad.uninstantiatedBodies.push_back(b);
   for (auto& body : bad.uninstantiatedBodies) { body.wouldStub = false; body.reason = "macro or source directive"; }
   CHECK(serializePruningModel(bad).ok()); // One macro invocation may define multiple kept bodies.
   bad = m; bad.discardedArmsGate = "unverified"; CHECK(!serializePruningModel(bad).ok());
@@ -200,10 +203,10 @@ TEST(uninstantiated_bodies_protocol_options_and_validation) {
   CHECK(!parseDistillOptions({"--merge-only","--no-assume=uninstantiated-bodies","a.cpp"}).ok());
   CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=uninstantiated-bodies"}).ok());
   CHECK_EQ(assumptionLabel("A19"),"A19 uninstantiated-bodies");
-  PruningResult r;
+  PruningResult r; r.stubbedBodies = {0};
   const auto report = renderPruningReport(m,r).value();
-  CHECK(report.find("stubbed-bodies: would-stub=1 bytes=" + std::to_string(b.byteCount) + " stub-bytes=29 kept=0") != report.npos);
-  CHECK(report.find("body bodies.hpp:1 body: would-stub (never instantiated)") != report.npos);
+  CHECK(report.find("stubbed-bodies: stubbed=1 bytes=" + std::to_string(b.byteCount) + " stub-bytes=29 restored=0 kept=0") != report.npos);
+  CHECK(report.find("body bodies.hpp:1 body: stubbed (never instantiated)") != report.npos);
   test::TempDirectory temp;
   PruneWorkerOptions worker; worker.executable = test::helper; worker.temporaryRoot = temp.path;
   auto changed = bad;

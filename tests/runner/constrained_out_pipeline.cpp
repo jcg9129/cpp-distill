@@ -102,6 +102,7 @@ int main(int argc, char** argv) {
       check(filtered.artifact == "pruned" && filtered.retention->removedConstructors.size() == 1 &&
             filtered.runtime == "compared 1 samples","removed subtree disabled pruning\n"+filtered.report);
       auto unfilteredOptions = options; unfilteredOptions.assumeConstrainedOutMembers = false;
+      unfilteredOptions.assumeUninstantiatedBodies = false;
       const auto unfiltered = take(distillProgram(command,unfilteredOptions,*evaluator));
       check(unfiltered.artifact == "flat" && unfiltered.report.find("GNU statement expression") != unfiltered.report.npos &&
             unfiltered.runtime == "compared 1 samples","opt-out lost subtree gate\n"+unfiltered.report);
@@ -121,8 +122,15 @@ int main(int argc, char** argv) {
             if (m.assumeConstrainedOutMembers) {
               auto& c = m.constrainedConstructors.at(0); c.wouldRemove = true; c.reason = "test certificate";
               const auto at = m.text.find("!B"); c.deadConjunct = EditRange{at,at+2}; c.deadText = "!B"; c.specializationCount = 1;
+              // The forged removal must also subsume its A19 body, as the
+              // real certification pass does before serializing the model.
+              for (auto& b : m.uninstantiatedBodies) if (b.wouldStub)
+                for (auto range : c.declarations)
+                  if (range.begin <= b.bodies.front().begin && b.bodies.back().end <= range.end) {
+                    b.wouldStub = false; b.reason = "subsumed by removed constructor";
+                  }
               m.armRestoration.reset(); result.value().stdoutText = take(serializePruningModel(m));
-            } else check(!m.assumeDiscardedArms,"retry must disable A16 and A18 together");
+            } else check(!m.assumeDiscardedArms && !m.assumeUninstantiatedBodies,"retry must disable A16, A18 and A19 together");
           }
           if (result.value().exitCode && result.value().stderrText.find("static assertion failed") != std::string::npos) failedAssertion = true;
           return result;
@@ -131,9 +139,10 @@ int main(int argc, char** argv) {
         check(extractions == 2 && failedAssertion,"tripwire did not force exactly one retry\n"+fallback.report);
         check(fallback.artifact == "pruned" && fallback.exitCode == 0 && fallback.runtime == "compared 1 samples","second rung failed\n"+fallback.report);
         check(!fallback.assumptions.contains("A16") && !fallback.assumptions.contains("A18"),"fallback assumptions");
-        check(fallback.report.find("constrained-out: candidate failed (build), retried without A16 and A18") != fallback.report.npos,"missing failed check");
+        check(fallback.report.find("constrained-out: candidate failed (build), retried without A16, A18 and A19") != fallback.report.npos,"missing failed check");
         check(std::count_if(fallback.checks.begin(),fallback.checks.end(),[](const auto& c) { return c.artifact == "pruned"; }) == 2,"candidate check records");
         auto disabledOptions = options; disabledOptions.assumeConstrainedOutMembers = false; disabledOptions.assumeDiscardedArms = false;
+        disabledOptions.assumeUninstantiatedBodies = false;
         check(fallback.bytes == take(distillProgram(command,disabledOptions,*evaluator)).bytes,"fallback differs from opt-out");
         ++passed;
       }

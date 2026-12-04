@@ -75,15 +75,21 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
   } else out << "pruning assumption disabled: A18 constrained-out-members (--no-assume=constrained-out-members)\n";
   if (m.assumeUninstantiatedBodies) {
     out << "pruning assumption: A19 uninstantiated-bodies\n";
-    std::size_t count = 0, bytes = 0, kept = 0;
-    for (const auto& b : m.uninstantiatedBodies) {
-      if (b.wouldStub) { ++count; bytes += b.byteCount; } else ++kept;
-    }
-    out << "stubbed-bodies: would-stub=" << count << " bytes=" << bytes
-        << " stub-bytes=" << count*uninstantiatedBodyStub.size() << " kept=" << kept << '\n';
-    for (const auto& b : m.uninstantiatedBodies)
+    std::size_t bytes = 0;
+    for (auto i : r.stubbedBodies) bytes += m.uninstantiatedBodies[i].byteCount;
+    out << "stubbed-bodies: stubbed=" << r.stubbedBodies.size() << " bytes=" << bytes
+        << " stub-bytes=" << r.stubbedBodies.size()*uninstantiatedBodyStub.size()
+        << " restored=" << r.restoredBodies.size() << " kept=" << m.uninstantiatedBodies.size()-r.stubbedBodies.size() << '\n';
+    for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i) {
+      const auto& b = m.uninstantiatedBodies[i];
+      const bool stubbed = std::find(r.stubbedBodies.begin(),r.stubbedBodies.end(),i) != r.stubbedBodies.end();
       out << "body " << (b.original ? b.original->file : "flat.cpp") << ':' << (b.original ? b.original->line : 0)
-          << ' ' << b.entityName << ": " << (b.wouldStub ? "would-stub" : "kept") << " (" << b.reason << ")\n";
+          << ' ' << b.entityName << ": " << (stubbed ? "stubbed" : "kept") << " (";
+      if (!stubbed && b.wouldStub) out << (!r.disabledReasons.empty() ? "pruning disabled" :
+          std::find(r.restoredBodies.begin(),r.restoredBodies.end(),i) != r.restoredBodies.end() ?
+          "restored (no gain)" : "enclosing declaration removed") << "; ";
+      out << b.reason << ")\n";
+    }
   } else out << "pruning assumption disabled: A19 uninstantiated-bodies (--no-assume=uninstantiated-bodies)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';

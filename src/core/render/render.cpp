@@ -61,6 +61,17 @@ struct Input {
       if (std::none_of(indices.begin(),indices.end(),[&](auto i) { return m.constrainedConstructors[i].deadText == c.deadText; }))
         indices.push_back(index);
     }
+    if (r) for (auto index : r->stubbedBodies) {
+      if (index >= m.uninstantiatedBodies.size()) throw Error{"invalid body stub index"};
+      const auto& b = m.uninstantiatedBodies[index];
+      if (!m.assumeUninstantiatedBodies || !b.wouldStub || b.bodies.empty()) throw Error{"uncertified body stub"};
+      if (deleted(b.bodies.back())) continue;
+      // Constructor function-try-blocks keep their initializer between the
+      // removed try keyword and the compound-statement plus handlers.
+      replacements.emplace(b.bodies.back().begin,uninstantiatedBodyStub);
+      deletions.insert(deletions.end(),b.bodies.begin(),b.bodies.end());
+      joinDeletions();
+    }
     if (r) for (auto index : r->replacedArms) {
       if (index >= m.constexprArms.size()) throw Error{"invalid arm replacement index"};
       const auto& arm = m.constexprArms[index];
@@ -608,7 +619,16 @@ std::vector<InvariantToken> intended(const Input& in) {
         // must fail even if the same rendering code produced both artifacts.
         const auto arm = std::find_if(in.model.constexprArms.begin(),in.model.constexprArms.end(),
                                       [&](const auto& a) { return a.arm.begin == t.begin; });
-        if (arm == in.model.constexprArms.end()) throw Error{"replacement without arm provenance"};
+        if (arm == in.model.constexprArms.end()) {
+          const auto body = std::find_if(in.model.uninstantiatedBodies.begin(),in.model.uninstantiatedBodies.end(),
+              [&](const auto& b) { return b.wouldStub && !b.bodies.empty() && b.bodies.back().begin == t.begin; });
+          if (body == in.model.uninstantiatedBodies.end()) throw Error{"replacement without body or arm provenance"};
+          // Independent expected token sequence, including both tripwires.
+          const auto scan = take(scanDirectives("{static_assert(false);throw;}"));
+          for (const auto& line : scan.lines) for (const auto& token : line.tokens)
+            out.push_back({token.text,token.kind,in.locations.at(t.line-1),0});
+          continue;
+        }
         for (const auto& part : {std::string(arm->thenArm ? "static_assert(!static_cast<bool>(" : "static_assert(static_cast<bool>("),
                                 in.model.text.substr(arm->condition.begin,arm->condition.end-arm->condition.begin),std::string("));")}) {
           const auto scan = take(scanDirectives(part));

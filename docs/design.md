@@ -1363,14 +1363,16 @@ never as a proven bug. If `raw` differs from the baseline, nothing is written
 (exit 1) and the files are kept for a bug report.
 
 No repair loop in the first version: a failed candidate falls back to `flat`.
-One bounded exception (D3g/D3h): if a pruned candidate with
-discarded-arm replacements or constructor removals (§4.7) fails its build, a
-pruned check or a sample, the same pipeline renders and fully checks the pruned candidate of a second
-retention computed without A16 and A18 (all arms and constructors kept,
-otherwise the same policies) before falling back to `flat`. The ladder is
-pruned → pruned without A16 and A18 → `flat`; the second candidate gets every
-pruned check of its own and is reported as `discarded-arms: candidate failed (<check>), retried without A16 and A18`
-(or `constrained-out: …` when constructor removals were present).
+One bounded exception (D3g/D3h/D3i): if a pruned candidate with
+discarded-arm replacements, constructor removals or body stubs (§4.7) fails its
+build, a pruned check or a sample, the same pipeline renders and fully checks
+the pruned candidate of a second retention computed without A16, A18 and A19
+(all arms, constructors and bodies kept, otherwise the same policies) before
+falling back to `flat`. The ladder is pruned → pruned without A16, A18 and A19
+→ `flat`; the second candidate gets every pruned check of its own and is
+reported as `discarded-arms: candidate failed (<check>), retried without A16, A18 and A19`
+(or `constrained-out: …` when constructor removals were present, or
+`stubbed-bodies: …` when body stubs were present).
 It is not a repair loop: no information from the failure is used except that
 it occurred, and at most one extra candidate is built. `--verify=final`
 step-back applies within each candidate's renderings; `--jobs` does not batch
@@ -2052,7 +2054,10 @@ unless all of these hold:
 6. The body crosses no macro invocation and contains no source directive.
 7. The CWG2518 gate holds for the judge and the checking compiler, as for D3g.
 
-A body is replaced only if the stub is shorter. Retention skips the replaced
+Bodies whose stub is not shorter are restore candidates, decided as for D3g
+arms: after the fixpoint they are restored together if restoring them leaves
+the kept set unchanged, so a short body stays stubbed only when that frees
+declarations. Retention skips the replaced
 statement as it skips replaced D3g arms; ctor-initializers, default
 arguments, exception specifications, constraints, `explicit(bool)`,
 attributes and default member initializers keep their references. Removing a
@@ -2414,6 +2419,12 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   enclosed arm replacements. Inserted tokens take the closing brace's location;
   copied conjunct newlines advance it, and a generated marker restores the
   closing brace's original location afterward.
+- **Body stubs** (D3i, §4.7): recorded body ranges are replaced by exactly
+  `{static_assert(false);throw;}`. For a constructor function-try-block the
+  `try` token is deleted separately and the compound-statement and handlers
+  are replaced, preserving the intervening ctor-initializer. Constructor
+  removals subsume body stubs, and body stubs subsume enclosed arm replacements.
+  Stub tokens take the replaced statement's first token location.
 - `#line` markers (§4.4) are recomputed from the D2 provenance after deletion
   and inserted only at line starts outside directives, comments and raw
   strings, in the short form `#line N` where §4.4 allows it.
@@ -2421,9 +2432,10 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
   surviving token must have its intended logical file and line, and the
   retained source directives must keep their token sequence and order.
   Failure rejects the candidate.
-  With D3g/D3h the expected token sequence is the input minus deletions
-  (including constructor declarations) plus tripwire tokens at their replacement
-  or insertion positions, each with its assigned line.
+  With D3g/D3h/D3i the expected token sequence is the input minus deletions
+  (including constructor declarations and stubbed bodies) plus tripwire and
+  stub tokens at their replacement or insertion positions, each with its
+  assigned line.
 - **Marker-free output** (`--no-line-markers`, §4.4): derived only from a
   `pruned` artifact that passed every check, by deleting exactly the
   renderer's generated marker lines (each a whole `#line` line). An
@@ -2593,7 +2605,7 @@ such as `both values`, `never instantiated`, `system instantiation`,
 `not portable: sizeof`, `not portable: library trait sized_range`,
 `capture-default lambda`, `implicit constexpr before C++23`, `consteval
 reference`, `macro`, `restored (no gain)`, `gate`. A fallback adds
-`discarded-arms: candidate failed (<check>), retried without A16 and A18` (§4.6).
+`discarded-arms: candidate failed (<check>), retried without A16, A18 and A19` (§4.6).
 With D3h enabled the header lists `A18 constrained-out-members` and
 `constrained-out: removed=N bytes=B tripwires=T tripwire-bytes=TB restored=R kept=K`.
 B counts removed declaration bytes, T distinct class/conjunct tripwires, TB
@@ -2601,7 +2613,15 @@ inserted bytes, and R restored constructors. Per-constructor lines read
 `ctor <file>:<line> <class>: removed (dead C in K specializations; <reasons>)`
 or `kept (<reason>)`, retaining conjunct reasons and `restored (no gain)`.
 A fallback involving constructor removals adds
-`constrained-out: candidate failed (<check>), retried without A16 and A18`.
+`constrained-out: candidate failed (<check>), retried without A16, A18 and A19`.
+
+With D3i enabled the header lists `A19 uninstantiated-bodies` and
+`stubbed-bodies: stubbed=N bytes=B stub-bytes=S restored=R kept=K`.
+B counts the stubbed bodies' disjoint flat ranges, S inserted stub bytes, and
+R bodies restored for no gain. Per-body lines read
+`body <file>:<line> <entity>: stubbed (<reason>)` or `kept (<reason>)`.
+A fallback involving stubs adds
+`stubbed-bodies: candidate failed (<check>), retried without A16, A18 and A19`.
 
 D2e: the report keeps the resolution's own provenance separate from the
 facts each configuration's rerun observed (matching decisions need not use

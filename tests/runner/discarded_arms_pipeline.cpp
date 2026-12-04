@@ -129,11 +129,12 @@ int main(int argc, char** argv) {
         check(forced && failedAssertion && extractions == 2,"tripwire did not force exactly one retry\n"+fallback.report);
         check(fallback.artifact == "pruned" && fallback.exitCode == 0,"fallback was not pruned\n"+fallback.report);
         check(!fallback.assumptions.contains("A16") && fallback.retention->replacedArms.empty(),"fallback retained A16");
-        check(fallback.report.find("discarded-arms: candidate failed (build), retried without A16 and A18") != fallback.report.npos &&
-              fallback.report.find("), retried without A16 and A18") != fallback.report.npos,"retry report missing");
+        check(fallback.report.find("discarded-arms: candidate failed (build), retried without A16, A18 and A19") != fallback.report.npos &&
+              fallback.report.find("), retried without A16, A18 and A19") != fallback.report.npos,"retry report missing");
         check(std::count_if(fallback.checks.begin(),fallback.checks.end(),[](const auto& c) {return c.artifact == "pruned";}) == 2,
               "each candidate must get its own checks");
         auto disabledOptions = options; disabledOptions.assumeDiscardedArms = false;
+        disabledOptions.assumeConstrainedOutMembers = false; disabledOptions.assumeUninstantiatedBodies = false;
         check(fallback.bytes == take(distillProgram(command,disabledOptions,*evaluator)).bytes,"fallback differs from opt-out");
         ++passed;
       }

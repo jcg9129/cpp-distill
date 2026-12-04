@@ -2163,3 +2163,99 @@ repository Python cache directories and the empty `.checks` directory:
 at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, reports, logs and
 measurement/verification records. No untracked repository files remain;
 `git diff --check` passes. No commit was made.
+
+### Implementation notes (D3i part 2)
+
+A19 now replaces retained eligible bodies by exactly
+`{static_assert(false);throw;}`. Each definition uses its own immutable flat
+ranges. Constructor initializers remain; constructor function-try-blocks lose
+only the recorded `try` token and compound-statement plus handlers. Constructor
+removals subsume body stubs, and stubs subsume enclosed D3g arms. Subsumption runs
+both after initial analysis and after D3h certification, before the fresh parse.
+Protocol validation rejects overlapping certified body edits. Edits inside
+removed declarations are excluded from actual stub counts and fallback triggers.
+
+Dependency extraction and rule 2 skip stubbed statement text through the same
+predicate as D3g/D3h. Signatures, ctor-initializers and other spelling outside
+the recorded ranges keep their dependencies. No-gain body decisions are now
+deferred to the post-fixpoint restoration comparison: each body is a candidate
+when its source spans cost no more than the stub. The existing alternate
+extraction restores these bodies together with non-saving arms and constructor
+sets. As in D3g, restoration applies only when the kept-family set is identical;
+otherwise dependency gains retain the edits. The worker schema remains version
+19; its existing alternate-model field carries the restored dependency inputs.
+
+The rendering invariant independently derives the exact stub token sequence,
+and the normal marker path preserves subsequent source positions. A19 appears
+in the artifact assumptions even without an edit. Reports print actual
+`stubbed-bodies: stubbed=N bytes=B stub-bytes=S restored=R kept=K` counts and
+per-body `stubbed`/`kept` decisions. Any A16, A18 or A19 edit can trigger one
+second candidate without all three assumptions, with the failed check named in
+the diagnostic. A19 opt-out retains the previous policy's output bytes.
+
+Added GCC-mandatory, Clang-optional runtime pipeline tests for class members,
+function templates, out-of-line definitions, ordinary and function-try-block
+constructors, retained initializers and signature references, body-only ordinary
+and dependent references, no-gain/equal-cost restoration, dependency gains,
+D3g/D3h interactions, independent A19 operation/restoration without A16,
+shortening, opt-out byte identity, protocol round trips, corrupted stubs and
+`__LINE__` after multiline replacements. A worker-boundary forged certificate
+makes a real stub fire in the checking compiler and verifies exactly one
+successful second-rung retry under both verification modes. Existing D3g/D3h
+fallback expectations now name all three disabled assumptions; the D3h hook
+also subsumes its forged constructor's body. Two D3f spelling/effect fixtures
+explicitly opt out of A19, and their runner now honors that option; the CLI
+fixture checks actual stubs and repeated opt-out byte identity. The final
+part-1 non-dependent
+member-call fixture now expects its already-instantiated `C::size` row.
+
+Freshly cloned public ATL at
+`d1c53c392886c8a6d0c6722ab39f7f75329b15e2` into
+`~/.cache/distill-build/d3i-part2/atl`. Ran the four top-tree examples with
+`--judge cses --shorten-names`, comparing `--no-assume=uninstantiated-bodies`
+with the default:
+
+| Example | Short bytes without A19 | Short bytes default | Stubbed | Restored |
+| --- | ---: | ---: | ---: | ---: |
+| basic | 69,255 | 62,609 | 29 | 13 |
+| subtree | 67,886 | 58,717 | 30 | 13 |
+| path | 61,235 | 57,568 | 25 | 12 |
+| diameter | 59,941 | 54,344 | 27 | 13 |
+
+All eight selected outputs are pruned, compiled with native GCC 15.2.0 using
+`g++ -std=c++23 -O2`, ran and matched their checked-in `.out`. These are local
+ARM64 checks; CSES targets x86-64, so local checking is not target-equal.
+Exact commands, counters, source hashes and output comparisons are retained in
+`d3i-part2/measurements.json`, beside all eight reports and build/run logs.
+
+Built under `~/.cache/distill-build/d3i-part2` using the retained SHA256-verified
+LLVM 23.1.5 Linux ARM64 SDK tarball
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang 22.1.8, LLD, `-O1 -DNDEBUG`, `-j2` and `ulimit -v 6000000`.
+Configure/build/full-suite hard limits were 180/900/1,200 seconds; corpus
+invocations/builds/programs had 300/300/30-second limits. Full CTest uses
+`--timeout 400 -j2`, with `discarded_arms` marked `RUN_SERIAL` only in the
+generated build configuration; source-defined individual timeouts are unchanged.
+
+Final full CTest: **118/118 passed, zero failures, 362.55 seconds**.
+This includes **66/66 D3i analysis cases**, **42/42 GCC/Clang D3i pipeline
+fixtures**, **330/330 D3g cases**, **173/173 D3h cases**, **30/30 arm pipeline
+fixtures**, **40/40 constructor pipeline fixtures**, **149/149 extraction
+cases**, **117/117 extraction-model cases** (1,102 checks), and **76/76 CLI
+cases** (669 checks). The three unit entries total **384 passes**, zero failures
+and three platform skips (369 + 10 + 5 passes). The D3g suite took **74.47
+seconds** under its unchanged 120-second limit. All **409 CI tooling tests**
+passed (200 library, 18 extensions, 66 profiles, 55 drift, 10 LLVM, 20 release,
+23 retry, 6 measurement and 11 matrix), plus **12 measurement-analysis tests**,
+with the repository's pinned test dependencies in an isolated environment.
+Exact counts and complete output remain in `d3i-part2/ctest-final{,-details}.log`,
+`ctest-final.xml`, `verification.json` and the per-group Python logs.
+
+Removed `d3i-part2/{build,sdk,atl,venv,pip-cache,tmp}`, all eight generated
+corpus sources, eight binaries, eight program-output files, the temporary
+measurement script, both repository Python cache directories and the empty
+`.checks` directory: **34 paths**, recorded in `d3i-part2/cleanup.json`.
+Kept the original SDK tarball at
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, reports, build/run logs and
+measurement/verification records. No untracked repository files remain;
+`git diff --check` passes. No commit was made.

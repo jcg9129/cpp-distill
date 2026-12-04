@@ -98,7 +98,7 @@ struct ConstexprArm {
   std::string reason;
   bool operator==(const ConstexprArm&) const = default;
 };
-// D3i report-only decisions, independent of retention and rendering.
+// D3i decisions in immutable flat coordinates.
 inline constexpr std::string_view uninstantiatedBodyStub = "{static_assert(false);throw;}";
 struct UninstantiatedBody {
   std::string entityName, reason;
@@ -190,6 +190,7 @@ struct TrimmingStats {
 };
 struct PruningResult {
   std::vector<std::size_t> removedConstructors, restoredConstructors;
+  std::vector<std::size_t> stubbedBodies, restoredBodies;
   std::vector<std::size_t> replacedArms;
   std::size_t restoredArms = 0;
   TrimmingStats trimming;
@@ -204,6 +205,7 @@ struct PruningResult {
 std::string armTripwire(const PruningModel&, const ConstexprArm&);
 std::string constructorTripwire(const ConstrainedConstructor&);
 std::vector<std::size_t> constructorRestoreCandidates(const PruningModel&);
+std::vector<std::size_t> bodyRestoreCandidates(const PruningModel&);
 bool prunedTextContains(const PruningModel&, std::size_t);
 Result<PruningResult> computeRetention(const PruningModel&);
 Result<bool> staticNameInvariant(const PruningModel&, const PruningResult&, std::string_view rendered);

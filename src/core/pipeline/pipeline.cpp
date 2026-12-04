@@ -257,7 +257,7 @@ struct Pipeline {
       result.diagnostic += "pruning disabled: --no-prune\n"; return;
     }
     const auto flatRuntime = result.runtime;
-    bool withoutA16AndA18 = false;
+    bool withoutA16A18A19 = false;
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
       std::string check = "analysis";
       step("pruning analysis");
@@ -267,9 +267,9 @@ struct Pipeline {
         m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
         m.assumeInstantiationEffects = options.assumeInstantiationEffects;
         m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-        m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16AndA18;
-        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16AndA18;
-        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16AndA18;
+        m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16A18A19;
+        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16A18A19;
+        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16A18A19;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
         m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
         m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
@@ -320,10 +320,10 @@ struct Pipeline {
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
         result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
-        if (!withoutA16AndA18 && result.retention && (!result.retention->replacedArms.empty() || !result.retention->removedConstructors.empty())) {
-          result.diagnostic += std::string(result.retention->removedConstructors.empty() ? "discarded-arms" : "constrained-out") +
-              ": candidate failed (" + check + "), retried without A16 and A18\n";
-          withoutA16AndA18 = true;
+        if (!withoutA16A18A19 && result.retention && (!result.retention->replacedArms.empty() || !result.retention->removedConstructors.empty() || !result.retention->stubbedBodies.empty())) {
+          result.diagnostic += std::string(!result.retention->stubbedBodies.empty() ? "stubbed-bodies" : result.retention->removedConstructors.empty() ? "discarded-arms" : "constrained-out") +
+              ": candidate failed (" + check + "), retried without A16, A18 and A19\n";
+          withoutA16A18A19 = true;
           continue;
         }
         result.diagnostic += "pruned rejected: " + e.message + "; using flat\n";

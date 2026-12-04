@@ -2837,7 +2837,6 @@ void decideBodies(Analysis& a, const Bodies& found) {
       if (effects.blocked) reason = "instantiation-effects disabled";
     }
     if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
-    if (reason.empty() && result.byteCount <= uninstantiatedBodyStub.size()) reason = "no gain";
     result.wouldStub = reason.empty();
     result.reason = reason.empty() ? "never instantiated" : reason;
     a.model.uninstantiatedBodies.push_back(std::move(result));
@@ -2906,7 +2905,7 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   visitor.resolveDependentReferences();
   analysis.closeRecords();
   decide(analysis);
-  // Reuse the closed D3g graph. D3i records no retention inputs or edits.
+  // Reuse the closed D3g graph for D3i body decisions.
   if (model.assumeUninstantiatedBodies) {
     Bodies bodies(analysis);
     bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
