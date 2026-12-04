@@ -202,6 +202,11 @@ these, and only these; the report lists each one an output depended on, and
   unchanged. Proposal, measurements and review:
   [`reviews/2026-12-02-compile-time-dead-code.md`](reviews/2026-12-02-compile-time-dead-code.md),
   [`-codex.md`](reviews/2026-12-02-compile-time-dead-code-codex.md).
+  Scope (user, 2026-12-04, wording unchanged): A16 is also relied on for
+  specializations formed by class template argument deduction, including
+  closure-type arguments (§4.7 argument rule, *CTAD provenance*). A judge
+  that deduces differently forms a different specialization, so a violation
+  is still a compile error, as for any judge-only overload difference.
 
 - **A18 (`constrained-out-members`)** (user, 2026-12-03) For every constructor
   that distill removes (§4.7 policy D3h), the judge's compiler instantiates no
@@ -216,6 +221,11 @@ these, and only these; the report lists each one an output depended on, and
   `--no-assume=constrained-out-members` keeps every constructor. Raw and flat
   artifacts are unchanged. Proposal and two review rounds:
   [`reviews/2026-12-03-constrained-out-members.md`](reviews/2026-12-03-constrained-out-members.md).
+  Scope (user, 2026-12-04, wording unchanged): as for A16, also for
+  CTAD-formed specializations; D3h conditions 4 and 5 use the arity rule.
+  Proposal, Codex review and Stage 1 record:
+  [`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md),
+  [`-codex.md`](reviews/2026-12-05-ctad-provenance-codex.md).
 
 - **A19 (`uninstantiated-bodies`)** (user, 2026-12-03) For every function body
   that distill replaces (§4.7 policy D3i), the judge's compiler instantiates no
@@ -1921,6 +1931,59 @@ Eligibility is decided from the AST before retention and does not depend on it:
   integer types other than `char`/`wchar_t`, since target renaming of
   `std::int64_t` (`long` vs `long long`) preserves category and signedness.
   Identity atoms admit builtin integer types only when target-equal.
+- *CTAD provenance* (user, 2026-12-04, Stage 1 of
+  [`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md)).
+  A specialization formed by class template argument deduction is certified
+  through every attempt in the TU that deduced it: variable declarations
+  (parenthesized, braced, copy or none), functional casts, temporary objects,
+  dependent constructions and `new`, each with its *source* arguments (never
+  the selected constructor's arguments after default insertion). Every
+  placeholder must belong to such an attempt, otherwise its specialization
+  (or template) has no provenance (`CTAD: unaccounted placeholder`). Clang
+  does not record the selected guide, so every used guide specialization
+  returning the specialization that accepts the attempt's argument count is
+  certified: a *user guide* (not from a macro) has its parameters bound to the
+  source arguments as for a function template call (qualified dependent names
+  supply nothing, aliases are looked through, packs and anything else fail),
+  each source certified as a deduction source and the written return type
+  certified with the deduced values substituted (so `range_value_t<R>` needs a
+  registered container); an *implicit guide* of a constructor of the primary
+  template binds the class parameters from the constructor's written
+  parameters or the class template's written defaults; the *copy deduction
+  candidate* certifies its argument. Braced attempts are certified only for
+  the element phase (no `std::initializer_list` parameter). Out, with the
+  reason reported: alias templates and aggregate deduction (`CTAD: alias
+  template`, `CTAD: aggregate deduction`), range-for declarations (deduced from
+  `*begin`, no written argument: `CTAD: range-for declaration`), pack
+  expansions, designated initializers, array `new` and attempts in system
+  code. Enclosing instances are traced as for written sites. Deduction
+  sources additionally admit a *lambda-expression*, directly or through an
+  `auto` local (or a copy of one): its closure type is a unique class whose
+  identity and category the language fixes, and everything an implementation
+  may vary is observable only through tainted traits. Not admitted: a
+  capture-default, or a lambda in a default argument, default member
+  initializer, template head or requires-clause, alias template, or
+  unevaluated operand (`decltype`, `sizeof`, `noexcept`, `typeid`,
+  requires-expressions, concept-ids). Closure identity is the
+  lambda-expression in its enclosing specialization; captured values never
+  gain provenance. Library types stay unstable (`std::plus<>`,
+  `std::vector<T>` outside the element rows).
+  *Inherited-guide gate* (risk control): with C++23 P2582, GCC ≥ 14 forms
+  guides from inherited constructors and base guides; the parse's Clang does
+  not (Clang ≤ 22.1.8 measured; the LLVM 23.1.5 AST has no inherited guide
+  kind). An attempt on a class that inherits constructors is certified only if
+  (a) the judge forms none (`inherited-CTAD gate: absent on judge`: GCC ≤ 13,
+  or GCC in a dialect before C++23, or Clang ≤ 22), (b) the checking compiler
+  forms them (`formed by checking compiler`: GCC ≥ 14 with `__cplusplus` ≥
+  202302L), or (c) every inherited candidate (each base constructor, each
+  base guide, and arities 0 and 1 for the base's copy and default candidates;
+  no inheritance chains) is arity-dead at the attempt; otherwise
+  `CTAD: inherited-guide gate`. The gate uses the profile's compiler major and
+  dialect, not `__cpp_deduction_guides`, whose recorded value (201907L for the
+  shipped GCC 14.2 and 15.2 profiles) does not track P2582 (2026-12-04 probes:
+  GCC 13.5 none; GCC 14.4, 15.3, 16.2 in C++23 only). Treating a compiler as
+  forming them only withholds provenance. The gate is part of the serialized
+  worker input (protocol 20) and reported as `inherited-CTAD gate: <value>`.
 - *Target-equal facts.* With a profile snapshot, the worker compares Clang's
   parse predefines with the judge's initial facts for
   `__SIZEOF_{SHORT,INT,LONG,LONG_LONG,POINTER,SIZE_T,WCHAR_T,FLOAT,DOUBLE,LONG_DOUBLE}__`, `__CHAR_BIT__`,
@@ -2035,8 +2098,9 @@ constructor). It is kept, with the reason reported, unless all of these hold:
    using-declaration for its bases' constructors. For every user class D that
    inherits this class's constructors (`using X::X`, resolved per
    specialization; an unresolvable dependent using-declarator keeps the
-   constructor): D is not the target of class template argument deduction
-   (including alias and inherited-constructor CTAD); after removal the class
+   constructor): the constructor's inherited guide is *arity-dead* at every
+   class template argument deduction attempt on D (including alias CTAD;
+   rule below, amended 2026-12-04); after removal the class
    keeps a constructor that is not a default, copy or move constructor, so D
    still has inherited constructors; if a removed constructor is `constexpr`,
    D declares no constructor of its own (none can hide a surviving inherited
@@ -2048,8 +2112,26 @@ constructor). It is kept, with the reason reported, unless all of these hold:
    constraints, so it is non-viable in D exactly where it is in the class
    (measured: a hidden inherited `constexpr` constructor changes D's
    literal-type status on Clang 22, hence the no-own-constructor rule).
-5. No class template argument deduction (including alias-template deduction)
-   uses implicit guides formed from this definition's constructors.
+5. The implicit guide formed from the constructor (for the primary
+   template) is *arity-dead* at every class template argument deduction
+   attempt on the class, including alias-template deduction (amended
+   2026-12-04, replacing "no CTAD"). An implicit or inherited guide has the
+   constructor's function parameters, so a guide that cannot accept an
+   attempt's argument count is never viable there, on any compiler, with or
+   without P2582. The accepted counts are a conservative superset: a guide
+   accepts its required parameters (after defaults on any redeclaration) up
+   to all; a constructor with a function parameter pack or `...` is never
+   arity-dead; an attempt counts its source arguments, a braced initializer
+   both its element count and 1. Attempts are counted everywhere in the TU
+   (uninstantiated, discarded and unevaluated code included); every
+   placeholder must belong to a recognized attempt, and a pack expansion,
+   designated initializer, range-for declaration, class-type non-type
+   template parameter, array `new`, attempt in system code, guide
+   specialization without a recognized attempt, or template-template
+   parameter placeholder (all templates passed as template-template arguments)
+   makes the target's arity unknown (`class template argument deduction:
+   unknown arity`). Reasons: `class template argument deduction: arity N`,
+   `… parameter pack or ellipsis`, `inheriting constructors: CTAD on D (…)`.
 6. The constructor has no explicit specialization or explicit instantiation,
    and no friend declaration names it.
 7. The declaration and C cross no macro invocation and contain no source
@@ -2648,6 +2730,7 @@ check, or one `line markers kept: <reason>` line per reason (at most ten).
 With D3g enabled the header lists `A16 discarded-arms` and
 `discarded-arms facts: target-equal|strict`,
 `discarded-arms gate: <compiler> <version> CWG2518 applied|not listed|unverified`,
+`inherited-CTAD gate: absent on judge|formed by checking compiler|possible`,
 and `discarded-arms: replaced=N bytes=B tripwire-bytes=T restored=R kept=K`
 (bytes are the replaced arms' disjoint flat ranges; T the inserted bytes).
 One line per decided location: `arm <file>:<line> then|else: replaced

@@ -177,6 +177,8 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   auto valid = [&](EditRange r) { return r.begin < r.end && r.end <= m.text.size(); };
   if (m.discardedArmsGate != "applied" && m.discardedArmsGate != "not listed" && m.discardedArmsGate != "unverified")
     return invalid("invalid discarded-arm gate","model.discardedArmsGate");
+  if (m.inheritedCtadGate != "absent on judge" && m.inheritedCtadGate != "formed by checking compiler" && m.inheritedCtadGate != "possible")
+    return invalid("invalid inherited-CTAD gate","model.inheritedCtadGate");
   if (!m.assumeDiscardedArms && !m.constexprArms.empty()) return invalid("discarded-arm opt-out has decisions","model.constexprArms");
   if (!m.assumeConstrainedOutMembers && !m.constrainedConstructors.empty())
     return invalid("constrained-out opt-out has decisions","model.constrainedConstructors");

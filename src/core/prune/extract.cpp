@@ -113,6 +113,19 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
         (judge->compiler.major && c.probe.identity.major ? "not listed" : "unverified");
   }
   m.uninstantiatedBodiesJudgeCplusplus = judge ? judge->dialect.cplusplus : 0;
+  // P2582 inherited deduction guides, by compiler major and dialect (the
+  // __cpp_deduction_guides value is not reliable in the profiles). Measured
+  // 2026-12-04: GCC 13.5 forms none; GCC 14.4, 15.3 and 16.2 form them in
+  // C++23 only; Clang 22.1.8 forms none. Unknown compilers count as forming
+  // them, which only withholds provenance.
+  const auto inheritedGuides = [](const CompilerIdentity& id, long cplusplus) -> std::optional<bool> {
+    if (!id.major) return {};
+    if (id.family == CompilerFamily::gcc) return id.major >= 14 && cplusplus >= 202302;
+    if (id.family == CompilerFamily::clang && id.major <= 22) return false;
+    return {};
+  };
+  if (judge && inheritedGuides(judge->compiler,judge->dialect.cplusplus) == std::optional<bool>{false}) m.inheritedCtadGate = "absent on judge";
+  else if (inheritedGuides(c.probe.identity,c.probe.dialect.cplusplus) == std::optional<bool>{true}) m.inheritedCtadGate = "formed by checking compiler";
   m.judgeProfile = judge != nullptr; m.judgeComplete = judge && judge->reproduced;
   if (judge) {
     for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) m.judgeInitial[name] = judge->initialState(name);
@@ -264,6 +277,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().discardedArmsGate != in.discardedArmsGate ||
         model.value().discardedArmsJudge != in.discardedArmsJudge ||
         model.value().discardedArmsChecking != in.discardedArmsChecking ||
+        model.value().inheritedCtadGate != in.inheritedCtadGate ||
         model.value().discardedArmsCharacterTypes != in.discardedArmsCharacterTypes ||
         model.value().assumeIdempotentStandardHeaders != in.assumeIdempotentStandardHeaders ||
         model.value().assumeUnobservedGuardMacros != in.assumeUnobservedGuardMacros ||

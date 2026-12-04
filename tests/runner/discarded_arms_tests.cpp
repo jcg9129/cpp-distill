@@ -38,12 +38,14 @@ int main(int argc, char** argv) {
     ProbeOptions po; po.temporaryRoot = work.path;
     auto configuration = take(probeConfiguration(command,"D3g test",po));
     PruneWorkerOptions options; options.executable = std::filesystem::absolute(argv[1]); options.temporaryRoot = work.path;
+    std::string inheritedGate; // Empty: the prepared model's own gate.
     auto input = [&](const std::string& text, bool targetEqual = false, bool cpp23 = false) {
       ResolveResult flat; flat.text = text;
       for (std::size_t i = 0, line = 1; i < text.size(); ++i) if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"original.hpp",line++});
       auto m = take(preparePruning(configuration,{},flat));
       // Isolate the analysis from the pipeline's separately unit-tested gate.
       m.discardedArmsGate = "applied"; m.discardedArmsJudge = "GCC 15.2.0"; m.discardedArmsChecking = "Clang 22.1.8";
+      if (!inheritedGate.empty()) m.inheritedCtadGate = inheritedGate;
       if (cpp23) { m.dialect = "gnu++23"; for (auto& arg : m.parseArgv) if (arg == "-std=gnu++20") arg = "-std=gnu++23"; }
       if (targetEqual) {
         ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(20);
@@ -660,11 +662,89 @@ int main(int argc, char** argv) {
     test("dependent user member strict sizeof", "template<class T>struct Flag{static constexpr bool flag=sizeof(long)==0;};"+memberArm+"int main(){return run<Flag<void>>();}","sizeof");
     test("dependent member initializer cycle", "template<class T>struct Flag{static constexpr bool flag=false && flag;};"+memberArm+"int main(){return run<Flag<void>>();}","certification cycle");
     test("dependent function stays tainted", "template<class T>struct Flag{static constexpr bool flag(){return false;}};"+memberArm+"int main(){return run<Flag<void>>();}","conversion");
-    test("CTAD mixed with an explicit class use", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box<V> explicit_box(V{});Box deduced_box(V{});return explicit_box.run()+deduced_box.run();}","CTAD-deduced argument has no written provenance");
+    test("CTAD mixed with an explicit class use", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box<V> explicit_box(V{});Box deduced_box(V{});return explicit_box.run()+deduced_box.run();}","would-remove");
     test("alias dependent member argument stays tainted", "template<class T>struct Source{static constexpr bool flag=sizeof(long)==0;};template<bool B>struct X{int run(){if constexpr(B)return 1;else return 0;}};template<class T>using Alias=X<T::flag>;int main(){Alias<Source<void>> x;return x.run();}","not portable");
     test("dependent library static member", "#include <type_traits>\ntemplate<class T>int run(){if constexpr(T::value)return 1;else return 0;}int main(){return run<std::false_type>();}","not portable");
     test("dependent member checks every specialization", "struct A{};struct B{};template<class T>struct Flag{static constexpr bool flag=false;};template<>struct Flag<B>{static constexpr bool flag=sizeof(long)==0;};"+memberArm+"int main(){return run<Flag<A>>()+run<Flag<B>>();}","member specialization selection");
-    test("CTAD has no written class argument", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box b(V{});return b.run();}","CTAD-deduced argument has no written provenance");
+    test("CTAD implicit guide from a written source", "#include <type_traits>\nstruct V{};template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Box b(V{});return b.run();}","would-remove");
+    // Part A (CTAD argument provenance, 2026-12-04). Closures are opaque user
+    // records; every attempt forming the specialization must certify.
+    const std::string box = "#include <type_traits>\n#include <functional>\n#include <vector>\n#include <iterator>\nstruct V{};"
+      "template<class T>struct Box{Box(T){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};";
+    test("CTAD closure through an auto local",box+"int main(){auto f=[]{};Box b(f);return b.run();}","would-remove");
+    test("CTAD inline closure",box+"int main(){Box b([]{});return b.run();}","would-remove");
+    test("CTAD generic closure",box+"int main(){Box b([](auto x){return x;});return b.run();}","would-remove");
+    test("CTAD explicit capture",box+"int main(){int n=0;Box b([n]{return n;});return b.run();}","would-remove");
+    test("CTAD copy deduction",box+"int main(){Box a(V{});Box b(a);Box c=b;return a.run()+b.run()+c.run();}","would-remove");
+    test("CTAD braced elements",box+"int main(){Box b{V{}};return b.run();}","would-remove");
+    test("CTAD two closures identity","#include <type_traits>\ntemplate<class F,class G>struct Pair{Pair(F,G){} int run(){if constexpr(std::is_same_v<F,G>)return 1;else return 0;}};int main(){Pair p([]{},[]{});return p.run();}","would-remove");
+    test("CTAD class default","#include <type_traits>\nstruct V{};template<class T,class D=void>struct Box{Box(T){} int run(){if constexpr(!std::is_void_v<D>)return 1;else return 0;}};int main(){Box b(V{});return b.run();}","would-remove");
+    test("CTAD class default taint","#include <type_traits>\nstruct V{};template<class T,bool B=(sizeof(long)==8)>struct Box{Box(T){} int run(){if constexpr(B && std::is_void_v<T>)return 1;else return 0;}};int main(){Box b(V{});return b.run();}","sizeof");
+    test("CTAD capture-default closure",box+"int main(){int n=0;Box b([=]{return n;});return b.run();}","capture-default lambda");
+    test("CTAD closure in a default argument",box+"struct S{static int h(int x=Box([]{}).run()){return x;}};int main(){return S::h();}","argument provenance unavailable");
+    test("CTAD closure in a default member initializer",box+"struct S{int x=Box([]{}).run();};int main(){return S{}.x;}","lambda in a default argument");
+    test("CTAD closure type from decltype",box+"using F=decltype([]{});int main(){Box b(F{});return b.run();}","not portable");
+    test("CTAD alias template",box+"template<class T>using A=Box<T>;int main(){A b(V{});return b.run();}","CTAD:");
+    test("CTAD aggregate deduction","#include <type_traits>\nstruct V{};template<class T>struct Agg{T t;int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};int main(){Agg a{V{}};return a.run();}","CTAD: aggregate deduction");
+    test("CTAD range-for declaration",box+"int main(){V values[1];int r=0;for(Box b:values)r+=b.run();return r;}","CTAD: range-for declaration");
+    test("CTAD library function object",box+"int main(){Box b(std::plus<>{});return b.run();}","library type");
+    test("CTAD library container",box+"int main(){Box b(std::vector<V>{});return b.run();}","not portable");
+    test("CTAD guide through a library typedef",box+"template<class T>struct R{template<class It>R(It,It){} int run(){if constexpr(std::is_void_v<T>)return 1;else return 0;}};"
+      "template<class It>R(It,It)->R<typename std::iterator_traits<It>::value_type>;int main(){V v[2];R r(v,v+2);return r.run();}","not portable");
+    test("CTAD closure arm in a coroutine","#include <coroutine>\n#include <type_traits>\nstruct Task{struct promise_type{Task get_return_object(){return {};}std::suspend_never initial_suspend()noexcept{return {};}"
+      "std::suspend_never final_suspend()noexcept{return {};}void return_void(){}void unhandled_exception(){}};};"
+      "template<class F>struct Box{Box(F){}};template<class F>Task run(Box<F>){if constexpr(!std::is_class_v<F>){co_return;}co_return;}int main(){Box b([]{});run(b);}","coroutine");
+    // atl's top_tree shape (dynamic-tree-vertex-set-path-composite): a class
+    // inheriting its base's constructors, deduced from a registered container
+    // and closures by a user guide; conditions on closure-dependent traits.
+    const auto topTree = [](bool liveInherited) {
+      return std::string("#include <vector>\n#include <ranges>\n#include <cstddef>\n#include <type_traits>\n"
+        "struct affine{int a=1;};struct point{int p=0;};"
+        "template<class Value,class Path,class Point,class Compress,class Rake,class Reverse=void>struct top_impl{"
+        "static constexpr bool has_reverse=!std::is_void_v<Reverse>;static constexpr bool shared=std::is_same_v<Compress,Rake>;"
+        "Compress compress;Rake rake;top_impl(std::size_t,Value,Path,Point,Compress c,Rake r):compress(c),rake(r){}") +
+        (liveInherited ? "top_impl(Value,Path,Point,Compress c,Rake r):compress(c),rake(r){}" : "") +
+        "int run(){if constexpr(has_reverse)return 1;if constexpr(shared)return 2;else return 0;}};"
+        "template<class Value,class Path,class Point,class Compress,class Rake,class Reverse=void>"
+        "struct top_tree:top_impl<Value,Path,Point,Compress,Rake,Reverse>{using base=top_impl<Value,Path,Point,Compress,Rake,Reverse>;using base::base;"
+        "template<class R>top_tree(R&& r,Path p,Point q,Compress c,Rake k):base(std::ranges::size(r),Value{},p,q,c,k){}};"
+        "template<class R,class Path,class Point,class Compress,class Rake>"
+        "top_tree(R&&,Path,Point,Compress,Rake)->top_tree<std::ranges::range_value_t<R>,Path,Point,Compress,Rake>;"
+        "int main(){std::vector<affine> values(3);auto compress=[](const affine& x,const affine&){return x;};"
+        "top_tree tree(values,affine{},point{},compress,[](const point& p,const affine&){return p;});return tree.run();}";
+    };
+    inheritedGate = "absent on judge";
+    test("CTAD top_tree shape, judge without inherited guides (cses)",topTree(true),"would-remove",false,true,true,"int run(){");
+    test("CTAD top_tree shape closure identity, judge without inherited guides",topTree(true),"would-remove",false,true,true,"return 1;if");
+    inheritedGate = "formed by checking compiler";
+    test("CTAD top_tree shape, checking compiler forms inherited guides",topTree(true),"would-remove",false,true,true,"int run(){");
+    inheritedGate = "possible";
+    test("CTAD top_tree shape, GCC >= 14 judge, inherited candidate arity-live",topTree(true),"inherited-guide gate (inherited candidate of arity 5)",false,true,true,"int run(){");
+    test("CTAD top_tree shape, GCC >= 14 judge, inherited candidates arity-dead",topTree(false),"would-remove",false,true,true,"int run(){");
+    inheritedGate.clear();
+    // The original and the pruned top_tree shape compile and agree on GCC
+    // (forming inherited guides in C++23) and Clang.
+    try {
+      inheritedGate = "absent on judge";
+      auto m = take(extractPruning(input(topTree(false),false,true),options));
+      inheritedGate.clear();
+      if (std::count_if(m.constexprArms.begin(),m.constexprArms.end(),[](const auto& a) { return a.wouldRemove; }) != 2)
+        throw Error{"top_tree shape: expected two replaced arms"};
+      const auto retention = take(computeRetention(m));
+      const auto rendered = take(renderSource(m,retention.disabledReasons.empty() ? &retention : nullptr)).provenance.text;
+      std::vector<std::string> compilers = {"g++"};
+      if (resolveExecutable("clang++",work.path).ok()) compilers.push_back("clang++");
+      for (const auto& compiler : compilers) for (const auto& bytes : {m.text,rendered}) {
+        { std::ofstream f(work.path / "oracle.cpp"); f << bytes; }
+        ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(60);
+        spec.argv = {compiler,"-std=c++23","oracle.cpp","-o",pathToUtf8(work.path / "oracle")};
+        auto built = take(runProcess(spec)); if (built.exitCode || built.timedOut || built.signal) throw Error{built.stderrText};
+        spec.argv = {pathToUtf8(work.path / "oracle")}; spec.timeout = std::chrono::seconds(5);
+        auto ran = take(runProcess(spec));
+        if (ran.exitCode || ran.timedOut || ran.signal) throw Error{"top_tree shape runtime oracle failed with " + compiler};
+      }
+      ++passed; std::cout << "PASS CTAD top_tree shape GCC/Clang C++23 runtime oracle\n";
+    } catch (const Error& e) { inheritedGate.clear(); ++failed; std::cerr << "FAIL CTAD top_tree shape oracle: " << e.message << '\n'; }
     test("class omitted default taint","template<bool B=(sizeof(long)==8)>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","sizeof");
     test("class macro default","#define FLAG true\ntemplate<bool B=FLAG>struct X{static constexpr bool value=B;};int main(){if constexpr(X<>::value)return 0;else return 1;}","macro");
     test("sizeof macro operand","#define INT int\nint main(){if constexpr(sizeof(INT)==4)return 0;else return 1;}","macro",true);

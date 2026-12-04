@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-19 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-20 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -74,6 +74,34 @@ TEST(discarded_arms_judge_and_checking_compiler_gate) {
   judge.compiler = {CompilerFamily::appleClang,99,0,0}; CHECK_EQ(prepare(&judge).discardedArmsGate,"not listed");
   judge.compiler = {}; CHECK_EQ(prepare(&judge).discardedArmsGate,"unverified");
 }
+TEST(inherited_ctad_gate_by_compiler_major_and_dialect) {
+  // P2582 inherited guides (measured 2026-12-04): GCC 13 never forms them,
+  // GCC >= 14 only in C++23; Clang <= 22 never. __cpp_deduction_guides is not
+  // used: the shipped GCC 14.2/15.2 profiles record 201907L.
+  Configuration c; c.probe.dialect = {"c++23",false,202302}; c.probe.identity = {CompilerFamily::clang,22,1,8};
+  auto gate = [&](const Profile* p) { return preparePruning(c,{},ResolveResult{},p).value().inheritedCtadGate; };
+  for (const auto* name : {"cses-gcc13-cpp23","timus-gcc13-cpp23"}) {
+    const auto profile = lookupProfile(name); CHECK(profile.ok());
+    if (profile.ok()) CHECK_EQ(gate(&profile.value()),"absent on judge");
+  }
+  for (const auto* name : {"codeforces-gcc14-cpp23","atcoder-gcc15-gnupp23","library-checker-gcc15-cpp23","yukicoder-gcc16-cpp23"}) {
+    const auto profile = lookupProfile(name); CHECK(profile.ok());
+    if (profile.ok()) CHECK_EQ(gate(&profile.value()),"possible");
+  }
+  CHECK_EQ(gate(nullptr),"possible");
+  Profile judge; judge.compiler = {CompilerFamily::gcc,15,2,0}; judge.dialect = {"c++20",false,202002};
+  CHECK_EQ(gate(&judge),"absent on judge");
+  judge.dialect = {"gnu++23",true,202302}; CHECK_EQ(gate(&judge),"possible");
+  judge.compiler = {CompilerFamily::clang,22,1,8}; CHECK_EQ(gate(&judge),"absent on judge");
+  judge.compiler = {CompilerFamily::clang,23,1,0}; CHECK_EQ(gate(&judge),"possible");
+  judge.compiler = {}; CHECK_EQ(gate(&judge),"possible");
+  judge.compiler = {CompilerFamily::gcc,16,2,0};
+  c.probe.identity = {CompilerFamily::gcc,15,2,0}; CHECK_EQ(gate(&judge),"formed by checking compiler");
+  c.probe.identity = {CompilerFamily::gcc,13,3,0}; c.probe.dialect = {"c++23",false,202100}; CHECK_EQ(gate(&judge),"possible");
+  c.probe.identity = {CompilerFamily::gcc,15,2,0}; c.probe.dialect = {"c++20",false,202002}; CHECK_EQ(gate(&judge),"possible");
+  PruningModel m; m.inheritedCtadGate = "unknown";
+  CHECK(!validatePruningModel(m).ok());
+}
 TEST(discarded_arms_worker_input_is_immutable) {
   test::TempDirectory temp;
   PruningModel m; m.text = "int main(){}"; m.assumeDiscardedArms = false;
@@ -86,6 +114,8 @@ TEST(discarded_arms_worker_input_is_immutable) {
   changed = m; changed.discardedArmsGate = "applied";
   CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
   changed = m; changed.discardedArmsCharacterTypes = std::pair{"int","int"};
+  CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+  changed = m; changed.inheritedCtadGate = "absent on judge";
   CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
 }
 

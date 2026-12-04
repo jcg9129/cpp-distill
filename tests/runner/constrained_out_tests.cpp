@@ -25,6 +25,14 @@ int main(int argc, char** argv) {
     ProbeOptions probe; probe.temporaryRoot = work.path;
     const auto configuration = take(probeConfiguration(command,"D3h test",probe));
     PruneWorkerOptions options; options.executable = std::filesystem::absolute(argv[1]); options.temporaryRoot = work.path;
+    std::string inheritedGate; // Empty: the prepared model's own gate.
+    // "each:" followed by '|'-separated expectations checks candidates in order.
+    const auto expectation = [](std::string_view expected, std::size_t i) -> std::string_view {
+      if (!expected.starts_with("each:")) return expected;
+      expected.remove_prefix(5);
+      for (; i; --i) expected = expected.substr(std::min(expected.size(),expected.find('|')+1));
+      return expected.substr(0,expected.find('|'));
+    };
     auto test = [&](const std::string& name, const std::string& text, std::string_view expected, std::size_t count = 1, bool a16 = true, bool targetEqual = false, bool a11 = true) {
       try {
         ResolveResult flat; flat.text = text;
@@ -32,6 +40,7 @@ int main(int argc, char** argv) {
           if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"constructors.hpp",line++});
         auto input = take(preparePruning(configuration,{},flat));
         input.assumeDiscardedArms = a16; input.assumeInstantiationEffects = a11;
+        if (!inheritedGate.empty()) input.inheritedCtadGate = inheritedGate;
         if (targetEqual) {
           ProcessSpec spec; spec.cwd = work.path; spec.timeout = std::chrono::seconds(20);
           spec.argv = {"g++","-std=c++20","-dM","-E","empty.cpp"};
@@ -46,9 +55,11 @@ int main(int argc, char** argv) {
         auto enabled = take(extractPruning(input,options));
         if (!enabled.disabledReasons.empty()) throw Error{enabled.disabledReasons.front()};
         if (enabled.constrainedConstructors.size() != count) throw Error{"wrong candidate count: " + std::to_string(enabled.constrainedConstructors.size())};
-        for (const auto& c : enabled.constrainedConstructors) {
-          if (!expected.empty() && (expected == "would-remove" ? !c.wouldRemove : (c.wouldRemove || c.reason.find(expected) == c.reason.npos)))
-            throw Error{"unexpected decision: " + c.reason};
+        for (std::size_t i = 0; i < enabled.constrainedConstructors.size(); ++i) {
+          const auto& c = enabled.constrainedConstructors[i];
+          const auto want = expectation(expected,i);
+          if (!want.empty() && (want == "would-remove" ? !c.wouldRemove : (c.wouldRemove || c.reason.find(want) == c.reason.npos)))
+            throw Error{"unexpected decision " + std::to_string(i) + ": " + c.reason};
           if (c.declarations.empty() || !c.original || c.original->file != "constructors.hpp") throw Error{"missing source identity"};
           if (c.wouldRemove && (!c.deadConjunct || c.deadText.empty() || !c.specializationCount)) throw Error{"missing dead conjunct evidence"};
           if (name == "out-of-line" && c.declarations.size() != 2) throw Error{"missing out-of-line declaration"};
@@ -192,20 +203,35 @@ int main(int argc, char** argv) {
     test("joint-inheritable-survivor","template<bool B>struct X{X(){} X(int)requires(B){} X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
     test("joint-constexpr-inheritable-survivor","template<bool B>struct X{constexpr X(){} constexpr X(int)requires(B){} constexpr X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
     test("derived-survivor-fixpoint","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;D(int)requires(B){}};static_assert(sizeof(D<false>)>0);int main(){}", "",2);
-    test("implicit-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};X x(1);int main(){}", "class template argument deduction");
-    const std::string ctadClass = "template<class T>struct X{X(){} X(T){} X(T,int)requires(false){}};";
+    // Conditions 4/5 by arity: a removed constructor's guide that cannot
+    // accept an attempt's argument count is never viable there.
+    test("implicit-ctad-arity-dead","template<class T>struct X{X(T){} X(T,int)requires(false){}};X x(1);int main(){}", "would-remove");
+    test("implicit-ctad","template<class T>struct X{X(T){} X(T,double){} X(T,int)requires(false){}};X x(1,2.0);int main(){}", "class template argument deduction: arity 2");
+    test("implicit-ctad-default-argument","template<class T>struct X{X(T){} X(T,int,int=0)requires(false){}};X x(1);int main(){}", "would-remove");
+    test("implicit-ctad-default-argument-live","template<class T>struct X{X(T){} X(T,double){} X(T,int=0)requires(false){}};X x(1,2.0);int main(){}", "class template argument deduction: arity 2");
+    test("implicit-ctad-pack","template<class T>struct X{X(T){} template<class...A>X(T,A...)requires(false){}};X x(1);int main(){}", "class template argument deduction: parameter pack or ellipsis");
+    test("implicit-ctad-ellipsis","template<class T>struct X{X(T){} X(T,int,...)requires(false){}};X x(1);int main(){}", "class template argument deduction: parameter pack or ellipsis");
+    test("implicit-ctad-braced-one","template<class T>struct X{X(T){} X(T,double){} X(T*)requires(false){}};X x{1,2.0};int main(){}", "class template argument deduction: arity 1");
+    test("implicit-ctad-braced-elements","template<class T>struct X{X(T){} X(T,double){} X(T,int,int)requires(false){}};X x{1,2.0};int main(){}", "would-remove");
+    test("implicit-ctad-range-for","template<class T>struct X{X(T){} X(T,int)requires(false){}};int main(){int a[1]{};for(X x:a)(void)x;}", "class template argument deduction: unknown arity");
+    test("implicit-ctad-pack-expansion","template<class T>struct X{X(T){} X(T,int)requires(false){}};template<class...A>void f(A...a){X x(a...);}int main(){f(1);}", "class template argument deduction: unknown arity");
+    const std::string ctadClass = "template<class T>struct X{X(){} X(T){} X(T,double){} X(T,int)requires(false){}};";
     test("explicit-guide-no-ctad",ctadClass+"X(int)->X<int>;X<int>x;int main(){}","would-remove");
     test("implicit-guides-alias-no-ctad",ctadClass+"template<class T>using Alias=X<T>;Alias<int>x;int main(){}","would-remove");
-    test("explicit-guide-ctad",ctadClass+"X(int)->X<int>;X x(1);int main(){}","class template argument deduction");
-    test("ctad-uninstantiated-body",ctadClass+"X<int>x;template<class T>void f(T t){X y(t);}int main(){}","class template argument deduction");
-    test("ctad-dependent-decltype",ctadClass+"X<int>x;template<class T>auto f(T t)->decltype(X(t));int main(){}","class template argument deduction");
-    test("ctad-decltype",ctadClass+"using Result=decltype(X(1));Result x;int main(){}","class template argument deduction");
-    test("ctad-new-expression",ctadClass+"X<int>x;void f(){delete new X(1);}int main(){}","class template argument deduction");
-    test("ctad-functional-cast",ctadClass+"X<int>x;void f(){(void)X(1);}int main(){}","class template argument deduction");
-    test("ctad-template-argument",ctadClass+"template<class T>struct Holder{};Holder<decltype(X(1))>h;X<int>x;int main(){}","class template argument deduction");
+    test("explicit-guide-ctad-arity-dead",ctadClass+"X(int)->X<int>;X x(1);int main(){}","would-remove");
+    test("explicit-guide-ctad",ctadClass+"X(int,double)->X<int>;X x(1,2.0);int main(){}","class template argument deduction: arity 2");
+    test("ctad-uninstantiated-body-arity-dead",ctadClass+"X<int>x;template<class T>void f(T t){X y(t);}int main(){}","would-remove");
+    test("ctad-uninstantiated-body",ctadClass+"X<int>x;template<class T>void f(T t){X y(t,2.0);}int main(){}","class template argument deduction: arity 2");
+    test("ctad-dependent-decltype",ctadClass+"X<int>x;template<class T>auto f(T t)->decltype(X(t,2.0));int main(){}","class template argument deduction: arity 2");
+    test("ctad-decltype",ctadClass+"using Result=decltype(X(1,2.0));Result x;int main(){}","class template argument deduction: arity 2");
+    test("ctad-new-expression-arity-dead",ctadClass+"X<int>x;void f(){delete new X(1);}int main(){}","would-remove");
+    test("ctad-new-expression",ctadClass+"X<int>x;void f(){delete new X(1,2.0);}int main(){}","class template argument deduction: arity 2");
+    test("ctad-functional-cast-arity-dead",ctadClass+"X<int>x;void f(){(void)X(1);}int main(){}","would-remove");
+    test("ctad-functional-cast",ctadClass+"X<int>x;void f(){(void)X{1,2.0};}int main(){}","class template argument deduction: arity 2");
+    test("ctad-template-argument",ctadClass+"template<class T>struct Holder{};Holder<decltype(X(1,2.0))>h;X<int>x;int main(){}","class template argument deduction: arity 2");
     test("ctad-nttp-placeholder",ctadClass+"template<X value>struct Holder{};X<int>x;int main(){}","class template argument deduction");
     test("ctad-system-body",ctadClass+"\n#include <ctad-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
-    test("ctad-alias-uninstantiated-body",ctadClass+"template<class T>using Alias=X<T>;X<int>x;template<class T>void f(T t){Alias y(t);}int main(){}","class template argument deduction");
+    test("ctad-alias-uninstantiated-body",ctadClass+"template<class T>using Alias=X<T>;X<int>x;template<class T>void f(T t){Alias y(t,2.0);}int main(){}","class template argument deduction");
     test("ctad-alias-chain",ctadClass+"template<class T>using A=X<T>;template<class T>using Alias=A<T>;Alias x(1);int main(){}","class template argument deduction");
     test("ctad-does-not-taint-other-template",ctadClass+"template<class T>struct Y{Y(T){}};Y y(1);X<int>x;int main(){}","would-remove");
     const std::string parameterCtad = "template<template<class>class C,class T>void f(T t){C x(t);}";
@@ -225,12 +251,33 @@ int main(int argc, char** argv) {
     test("ctad-parameter-late-argument",parameterCtad+ctadClass+"template<template<class>class C>struct Holder{};Holder<X>h;X<int>x;int main(){}","class template argument deduction");
     { std::ofstream f(work.path/"ctad-argument-system.hpp"); f << "template<template<class>class C=X>struct SystemHolder{};\n"; }
     test("ctad-parameter-system-default",ctadClass+"\n#include <ctad-parameter-system.hpp>\n#include <ctad-argument-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
+    test("derived-ctad-arity-dead","template<class T>struct X{X(){} X(double){} X(int,int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(T){}};D d(1);int main(){}", "would-remove");
+    const std::string topImpl = "#include <type_traits>\nstruct Tag{};template<class V,class R=void>struct Impl{static constexpr bool has_reverse=!std::is_void_v<R>;Impl(){}"
+      "Impl(V,int,int,int,int,int,int){}"
+      "Impl(V,int,int,int,int,int,int,int,int)requires(has_reverse){}"
+      "Impl(V,int,int,int,int,int,int,int)requires(has_reverse){}"
+      "Impl(V,int,int,int,int,int,int,int,int,int=0,int=0)requires(has_reverse){}"
+      "Impl(V,int)requires(has_reverse){}"
+      "Impl(V,int,int,int,int,int,double=0,double=0)requires(has_reverse){}"
+      "Impl(V,int,int,int,int,int,double)requires(has_reverse){}"
+      "template<class...A>Impl(Tag,A&&...)requires(has_reverse){}"
+      "Impl(Tag,V,...)requires(has_reverse){}};"
+      "template<class V,class R=void>struct Pub:Impl<V,R>{using base=Impl<V,R>;using base::base;};"
+      "template<class V>Pub(V,int,int,int,int,int,int)->Pub<V>;";
+    const std::string topImplExpected = "each:would-remove|would-remove|would-remove|would-remove|"
+      "inheriting constructors: CTAD on Pub (arity 7)|inheriting constructors: CTAD on Pub (arity 7)|"
+      "inheriting constructors: CTAD on Pub (parameter pack or ellipsis)|inheriting constructors: CTAD on Pub (parameter pack or ellipsis)";
+    inheritedGate = "absent on judge";
+    test("atl-like-ctad-arity",topImpl+"int main(){Pub p(1,2,3,4,5,6,7);}",topImplExpected,8);
+    inheritedGate = "possible";
+    test("atl-like-ctad-inherited-gate",topImpl+"int main(){Pub p(1,2,3,4,5,6,7);}","inherited-guide gate",8);
+    inheritedGate.clear();
     const std::string ctadDerived = "template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(){} D(T){}};";
     test("derived-explicit-guide-no-ctad",ctadDerived+"D(int)->D<int>;D<int>d;int main(){}","would-remove");
     test("derived-implicit-guides-alias-no-ctad",ctadDerived+"template<class T>using Alias=D<T>;Alias<int>d;int main(){}","would-remove");
     test("derived-ctad-uninstantiated-body",ctadDerived+"D<int>d;template<class T>void f(T t){D y(t);}int main(){}","inheriting constructors: CTAD on D");
     test("derived-ctad-dependent-decltype",ctadDerived+"D<int>d;template<class T>auto f(T t)->decltype(D(t));int main(){}","inheriting constructors: CTAD on D");
-    test("nested-template-ctad","template<bool B>struct Outer{template<class T>struct X{X(T){} X(T,int)requires(B){}};};Outer<false>::X x(1);int main(){}", "class template argument deduction");
+    test("nested-template-ctad","template<bool B>struct Outer{template<class T>struct X{X(T){} X(T,double){} X(T,int)requires(B){}};};Outer<false>::X x(1,2.0);int main(){}", "class template argument deduction: arity 2");
     test("alias-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};template<class T>using Y=X<T>;Y y(1);int main(){}", "class template argument deduction");
     test("lambda-default-argument","template<bool B>struct X{X(){} X(int,int=[] {return 0;}())requires(B){}};X<false>x;int main(){}", "lambda-expression");
     test("lambda-template-default","template<bool B>struct X{X(){} template<auto F=[]{}>X(int)requires(B){}};X<false>x;int main(){}", "lambda-expression");
@@ -268,7 +315,8 @@ int main(int argc, char** argv) {
     test("constructor-explicit-instantiation","template<bool B>struct X{X(){} template<class U>requires(B)X(U){}};template X<true>::X(int);X<false>x;int main(){}", "instantiation");
     test("constructor-explicit-specialization","template<bool B>struct X{X(){} template<class U>requires(B)X(U){}};template<>template<>X<true>::X(int){} X<false>x;int main(){}", "specialization");
     test("partial-only-declared","template<class T,bool B>struct X{};template<bool B>struct X<int,B>{X(){} X(int)requires(B){}};X<int,false>*x;int main(){}", "specialization definition unavailable");
-    test("partial-ctad","template<class T,bool B=false>struct X{X(T){}};template<bool B>struct X<int,B>{X(int){} X(double)requires(B){}};X x(1);int main(){}", "argument provenance unavailable");
+    test("partial-ctad","template<class T,bool B=false>struct X{X(T){}};template<bool B>struct X<int,B>{X(int){} X(double)requires(B){}};X x(1);int main(){}", "would-remove");
+    test("partial-ctad-default-taint","template<class T,bool B=(sizeof(long)==4)>struct X{X(T){}};template<bool B>struct X<int,B>{X(int){} X(double)requires(B){}};X x(1);int main(){}", "sizeof");
     test("partial-ctad-literal","template<class T,bool B=false>struct X{X(T){}};template<bool B>struct X<int,B>{X(int){} X(double)requires(false){}};X x(1);int main(){}", "would-remove");
     test("primary-with-explicit-class-specialization",prefix+"template<>struct X<true>{X(){}};X<false>x;X<true>y;int main(){}", "would-remove");
     test("concept-not-opened","template<bool B>concept Off=B && false;template<bool B>struct X{X(){} X(int)requires(Off<B>){}};X<false>x;X<true>y;int main(){}", "would-remove");
