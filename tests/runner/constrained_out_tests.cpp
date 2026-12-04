@@ -19,6 +19,8 @@ int main(int argc, char** argv) {
     { std::ofstream f(work.path/"empty.cpp"); }
     { std::ofstream f(work.path/"system.hpp"); f << "template<class T> void library(T& x){x.template hook<int>();}\n"
         "template<template<bool>class T> struct Library{};\n"; }
+    { std::ofstream f(work.path/"ctad-system.hpp"); f << "template<class T> void dormant_system(T t){X x(t);}\n"; }
+    { std::ofstream f(work.path/"ctad-parameter-system.hpp"); f << "template<template<class>class C,class T>void dormant_system(T t){C x(t);}\n"; }
     auto command = take(parseCompileCommand({"g++","-std=c++20","empty.cpp"},work.path));
     ProbeOptions probe; probe.temporaryRoot = work.path;
     const auto configuration = take(probeConfiguration(command,"D3h test",probe));
@@ -69,6 +71,11 @@ int main(int argc, char** argv) {
         if (report.find("A18 constrained-out-members") == report.npos || report.find("constrained-out: would-remove=") == report.npos)
           throw Error{"missing report"};
         if (count && report.find("ctor constructors.hpp:") == report.npos) throw Error{"missing candidate report"};
+        if (name == "successful conjunct history" &&
+            report.find("sizeof(long)==0: not portable: sizeof; false: dead in every specialization") == report.npos)
+          throw Error{"missing successful conjunct history"};
+        if (name == "bounded conjunct reasons" && enabled.constrainedConstructors.front().reason.size() > 2080)
+          throw Error{"unbounded conjunct history"};
         input.assumeConstrainedOutMembers = false;
         const auto disabled = take(extractPruning(input,options));
         if (!disabled.constrainedConstructors.empty()) throw Error{"opt-out has decisions"};
@@ -82,6 +89,59 @@ int main(int argc, char** argv) {
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
     };
     const std::string prefix = "template<bool B> struct X{X(){} X(int) requires(B) {}};\n";
+    const std::string provenanceChain = "#include <type_traits>\nstruct Split{};struct Value{};"
+      "template<class L,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T>;};"
+      "template<class L,class V,class T>struct Impl{using pool_type=Pool<L,T>;"
+      "static constexpr bool has_tags=pool_type::has_tags;Impl(){} template<class R>Impl(R){} Impl(double){} Impl(int)requires(has_tags){}};"
+      "template<class V,class T>struct Public:Impl<Split,V,T>{using base=Impl<Split,V,T>;using base::base;};"
+      "template<class V,class T=void>using Alias=Public<V,T>;";
+    test("alias default member alias base provenance",provenanceChain+"Alias<Value> x(Value{});int main(){}","would-remove");
+    test("alias dependent nested member type",provenanceChain+"template<class V>struct Set{using value_type=V;};template<class S,class T=void>using OfSet=Public<typename S::value_type,T>;template<class V>using SetAlias=OfSet<Set<V>>;SetAlias<Value> x(Value{});int main(){}","would-remove");
+    test("alias pack provenance",provenanceChain+"template<class...V>using PackAlias=Public<V...>;PackAlias<Value,void> x(Value{});int main(){}","would-remove");
+    test("alias member after expanded pack taint",provenanceChain+"template<class T>struct Set{using tag=std::conditional_t<sizeof(long)==8,Value,void>;};template<class A,class B,class C,class D>struct Quad:Public<A,B>{using base=Public<A,B>;using base::base;};template<class S,class...V>using MixedAlias=Quad<Value,V...,typename S::tag>;MixedAlias<Set<void>,void,Value> x(Value{});int main(){}","not portable");
+    test("alias pack default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>struct DefaultBase:Public<V,T>{using base=Public<V,T>;using base::base;};template<class...V>using PackDefault=DefaultBase<V...>;PackDefault<Value> x(Value{});int main(){}","sizeof");
+    test("alias default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>using DefaultAlias=Public<V,T>;DefaultAlias<Value> x(Value{});int main(){}","sizeof");
+    test("alias expansion taint",provenanceChain+"template<class V>using HiddenAlias=Public<V,std::conditional_t<sizeof(long)==8,void,Value>>;HiddenAlias<Value> x(Value{});int main(){}","sizeof");
+    test("alias argument taint",provenanceChain+"Alias<Value,std::conditional_t<sizeof(long)==8,void,Value>> x(Value{});int main(){}","sizeof");
+    test("alias decltype stays tainted",provenanceChain+"template<class V>using DecltypeAlias=Public<decltype(V{}),void>;DecltypeAlias<Value> x(Value{});int main(){}","not portable");
+    test("qualified alias empty pack default taint","#include <type_traits>\nnamespace n{template<class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,n::C<bool>>) {}};X<A<>> x;int main(){}","sizeof");
+    test("qualified alias pack supplies default","#include <type_traits>\nnamespace n{template<class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,n::C<bool>>) {}};X<A<bool>> x;int main(){}","would-remove");
+    test("qualified alias nonempty pack default taint","#include <type_traits>\nnamespace n{template<class V,class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,n::C<bool,bool>>) {}};X<A<bool>> x;int main(){}","sizeof");
+    test("qualified alias empty pack portable default","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,n::C<bool>>){}};X<A<>> x;int main(){}","would-remove");
+    test("alias pack unknown pattern arity","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class...Ts>struct X{X(){} X(int)requires(!std::is_same_v<A<Ts...>,n::C<bool>>){}};X<> x;int main(){}","alias expansion arity unavailable");
+    const std::string memberCtor = "template<class T>struct X{X(){} X(int)requires(T::flag){}};";
+    test("dependent user constexpr member", "template<class T>struct Flag{static constexpr bool flag=false;};"+memberCtor+"X<Flag<void>> x;int main(){}","would-remove");
+    test("constrained selected member specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>requires(sizeof(long)==8)struct Flag<T>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(!Flag<T>::value){}};X<bool> x;int main(){}","member specialization selection");
+    test("constrained competing member specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>requires(sizeof(long)==4)struct Flag<T>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}","member specialization selection");
+    test("deferred enumerator specialization selection","template<class T>struct Pick{enum{value=0};};template<class T>requires(sizeof(long)==8)struct Pick<T>{enum{value=1};};template<class T>struct X{X(){} X(int)requires(Pick<T>::value==0){}};X<bool>x;int main(){}","deferred member is not a user static constexpr data member");
+    test("deferred enumerator primary","template<class T>struct Pick{enum{value=0};};template<class T>struct X{X(){} X(int)requires(Pick<T>::value!=0){}};X<bool>x;int main(){}","deferred member is not a user static constexpr data member");
+    test("late declared member partial specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}template<class T>struct Flag<T*>;","member specialization selection");
+    test("late declared member explicit specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}template<>struct Flag<double>;","member specialization selection");
+    test("member template competing partial","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<class T>template<class U>requires(sizeof(long)==4)struct Outer<T>::Inner<U>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}","member specialization selection");
+    test("enclosing template competing partial","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<class T>requires(sizeof(long)==4)struct Outer<T>{template<class U>struct Inner{static constexpr bool value=true;};};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}","member specialization selection");
+    test("member template late explicit declaration","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}template<>template<>struct Outer<double>::Inner<double>;","member specialization selection");
+    test("member alias underlying competing partial","template<class T>struct Flag{static constexpr bool value=false;};template<class T>requires(sizeof(long)==4)struct Flag<T>{static constexpr bool value=true;};template<class T>struct Outer{using type=Flag<T>;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::type> x;int main(){}","member specialization selection");
+    test("member alias enclosing competing partial","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{using type=Flag<T>;};template<class T>requires(sizeof(long)==4)struct Outer<T>{using type=Flag<double>;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::type> x;int main(){}","member specialization selection");
+    test("explicit member template definition","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<>template<class U>struct Outer<double>::Inner{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}","member specialization selection");
+    test("member template primary only","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}","would-remove");
+    test("member alias primary only","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{using type=Flag<T>;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::type> x;int main(){}","would-remove");
+    test("member alias template competing outer partial","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{template<class U>using type=Flag<U>;};template<class T>requires(sizeof(long)==4)struct Outer<T>{template<class U>using type=Flag<double>;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::type<bool>> x;int main(){}","member specialization selection");
+    test("member alias template primary only","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{template<class U>using type=Flag<U>;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::type<bool>> x;int main(){}","would-remove");
+    test("reexported member alias competing outer partial","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{using type=T;};template<class T>requires(sizeof(long)==4)struct Outer<T>{using type=double;};template<class T>using Alias=Flag<typename Outer<T>::type>;template<class T>struct X{X(){} X(int)requires(T::value){}};X<Alias<bool>> x;int main(){}","member specialization selection");
+    test("reexported member alias primary only","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct Outer{using type=T;};template<class T>using Alias=Flag<typename Outer<T>::type>;template<class T>struct X{X(){} X(int)requires(T::value){}};X<Alias<bool>> x;int main(){}","would-remove");
+    test("dependent user nonconstexpr member", "template<class T>struct Flag{static const bool flag=false;};"+memberCtor+"X<Flag<void>> x;int main(){}","variable");
+    test("dependent user member strict sizeof", "template<class T>struct Flag{static constexpr bool flag=sizeof(long)==0;};"+memberCtor+"X<Flag<void>> x;int main(){}","sizeof");
+    test("dependent member initializer cycle", "template<class T>struct Flag{static constexpr bool flag=false && flag;};"+memberCtor+"X<Flag<void>> x;int main(){}","certification cycle");
+    test("dependent function stays tainted", "template<class T>struct Flag{static constexpr bool flag(){return false;}};"+memberCtor+"X<Flag<void>> x;int main(){}","conjunct evaluation unavailable");
+    test("alias dependent member argument stays tainted", "template<class T>struct Source{static constexpr bool flag=sizeof(long)==0;};template<bool B>struct X{X(){} X(int)requires(B){}};template<class T>using Alias=X<T::flag>;Alias<Source<void>> x;int main(){}","not portable");
+    test("dependent library static member", "#include <type_traits>\ntemplate<class T>struct X{X(){} X(int)requires(T::value){}};X<std::false_type> x;int main(){}","not portable");
+    test("CTAD has no written class argument", "#include <type_traits>\nstruct V{};template<class T>struct X{X(T){} X(int)requires(std::is_void_v<T>){}};X x(V{});int main(){}","class template argument deduction");
+    test("all conjunct reasons", "template<class T>struct X{X(){} X(int)requires(sizeof(long)==0 && true){}};X<void>x;int main(){}","no dead conjunct: sizeof(long)==0: not portable: sizeof; true: conjunct satisfied");
+    test("dependent member checks every specialization", "struct A{};struct B{};template<class T>struct Flag{static constexpr bool flag=false;};template<>struct Flag<B>{static constexpr bool flag=sizeof(long)==0;};"+memberCtor+"X<Flag<A>> a;X<Flag<B>> b;int main(){}","member specialization selection");
+    test("successful conjunct history", "template<class T>struct X{X(){} X(int)requires(sizeof(long)==0 && false){}};X<void>x;int main(){}","would-remove");
+    std::string manyConjuncts = "true";
+    for (unsigned i = 0; i < 80; ++i) manyConjuncts += " && true";
+    test("bounded conjunct reasons", "template<class T>struct X{X(){} X(int)requires("+manyConjuncts+"){}};X<void>x;int main(){}","...");
     test("false-flag",prefix+"X<false> x; int main(){}", "would-remove");
     test("independent-of-a16",prefix+"X<false> x; int main(){}", "would-remove",1,false);
     test("only-declared",prefix+"X<false>* x; int main(){}", "would-remove");
@@ -126,6 +186,43 @@ int main(int argc, char** argv) {
     test("joint-constexpr-inheritable-survivor","template<bool B>struct X{constexpr X(){} constexpr X(int)requires(B){} constexpr X(double)requires(B){}};struct D:X<false>{using X<false>::X;};D d;int main(){}", "",2);
     test("derived-survivor-fixpoint","template<bool B>struct X{constexpr X(){} constexpr X(double){} constexpr X(int)requires(B){}};template<bool B>struct D:X<B>{using X<B>::X;D(int)requires(B){}};static_assert(sizeof(D<false>)>0);int main(){}", "",2);
     test("implicit-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};X x(1);int main(){}", "class template argument deduction");
+    const std::string ctadClass = "template<class T>struct X{X(){} X(T){} X(T,int)requires(false){}};";
+    test("explicit-guide-no-ctad",ctadClass+"X(int)->X<int>;X<int>x;int main(){}","would-remove");
+    test("implicit-guides-alias-no-ctad",ctadClass+"template<class T>using Alias=X<T>;Alias<int>x;int main(){}","would-remove");
+    test("explicit-guide-ctad",ctadClass+"X(int)->X<int>;X x(1);int main(){}","class template argument deduction");
+    test("ctad-uninstantiated-body",ctadClass+"X<int>x;template<class T>void f(T t){X y(t);}int main(){}","class template argument deduction");
+    test("ctad-dependent-decltype",ctadClass+"X<int>x;template<class T>auto f(T t)->decltype(X(t));int main(){}","class template argument deduction");
+    test("ctad-decltype",ctadClass+"using Result=decltype(X(1));Result x;int main(){}","class template argument deduction");
+    test("ctad-new-expression",ctadClass+"X<int>x;void f(){delete new X(1);}int main(){}","class template argument deduction");
+    test("ctad-functional-cast",ctadClass+"X<int>x;void f(){(void)X(1);}int main(){}","class template argument deduction");
+    test("ctad-template-argument",ctadClass+"template<class T>struct Holder{};Holder<decltype(X(1))>h;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-nttp-placeholder",ctadClass+"template<X value>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-system-body",ctadClass+"\n#include <ctad-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
+    test("ctad-alias-uninstantiated-body",ctadClass+"template<class T>using Alias=X<T>;X<int>x;template<class T>void f(T t){Alias y(t);}int main(){}","class template argument deduction");
+    test("ctad-alias-chain",ctadClass+"template<class T>using A=X<T>;template<class T>using Alias=A<T>;Alias x(1);int main(){}","class template argument deduction");
+    test("ctad-does-not-taint-other-template",ctadClass+"template<class T>struct Y{Y(T){}};Y y(1);X<int>x;int main(){}","would-remove");
+    const std::string parameterCtad = "template<template<class>class C,class T>void f(T t){C x(t);}";
+    test("ctad-parameter-no-arguments",ctadClass+"template<bool B>struct Y{Y(){} Y(int)requires(B){}};X<int>x;Y<false>y;"+parameterCtad+"int main(){}","would-remove",2);
+    test("ctad-parameter-no-arguments-partial","template<class T>struct X{};template<class T>struct X<T*>{X(){} X(int)requires(false){}};X<int*>x;"+parameterCtad+"int main(){}","would-remove");
+    test("ctad-system-parameter-no-arguments",ctadClass+"\n#include <ctad-parameter-system.hpp>\nX<int>x;int main(){}","would-remove");
+    test("ctad-system-parameter-user-argument",ctadClass+"\n#include <ctad-parameter-system.hpp>\nX<int>x;int main(){dormant_system<X>(1);}","class template argument deduction");
+    test("ctad-parameter-uninstantiated-argument",ctadClass+parameterCtad+"template<class T>void unused(){f<X>(T{});}X<int>x;int main(){}","class template argument deduction");
+    test("template-argument-without-ctad",ctadClass+"template<template<class>class C>struct Holder{};Holder<X>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-alias-template-default",ctadClass+parameterCtad+"template<template<class>class C=X>using Holder=int;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-class-default",ctadClass+parameterCtad+"template<template<class>class C=X>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-function-default",ctadClass+parameterCtad+"template<template<class>class C=X>void unused();X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-alias-default",ctadClass+parameterCtad+"template<class T>using A=X<T>;template<template<class>class C=A>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-explicit-alias",ctadClass+parameterCtad+"template<class T>using A=X<T>;template<template<class>class C>struct Holder{};Holder<A> h;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-nondeducible-aliases",ctadClass+parameterCtad+"template<class T>using Member=typename T::type;template<class T>using Chain=Member<T>;template<class T>using Value=decltype(sizeof(T));template<template<class>class...C>struct Holder{};Holder<Member,Chain,Value>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-unrelated-argument",ctadClass+parameterCtad+"template<class T>struct Y{};template<template<class>class C>struct Holder{};Holder<Y>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-late-argument",parameterCtad+ctadClass+"template<template<class>class C>struct Holder{};Holder<X>h;X<int>x;int main(){}","class template argument deduction");
+    { std::ofstream f(work.path/"ctad-argument-system.hpp"); f << "template<template<class>class C=X>struct SystemHolder{};\n"; }
+    test("ctad-parameter-system-default",ctadClass+"\n#include <ctad-parameter-system.hpp>\n#include <ctad-argument-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
+    const std::string ctadDerived = "template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(){} D(T){}};";
+    test("derived-explicit-guide-no-ctad",ctadDerived+"D(int)->D<int>;D<int>d;int main(){}","would-remove");
+    test("derived-implicit-guides-alias-no-ctad",ctadDerived+"template<class T>using Alias=D<T>;Alias<int>d;int main(){}","would-remove");
+    test("derived-ctad-uninstantiated-body",ctadDerived+"D<int>d;template<class T>void f(T t){D y(t);}int main(){}","inheriting constructors: CTAD on D");
+    test("derived-ctad-dependent-decltype",ctadDerived+"D<int>d;template<class T>auto f(T t)->decltype(D(t));int main(){}","inheriting constructors: CTAD on D");
     test("nested-template-ctad","template<bool B>struct Outer{template<class T>struct X{X(T){} X(T,int)requires(B){}};};Outer<false>::X x(1);int main(){}", "class template argument deduction");
     test("alias-ctad","template<class T>struct X{X(T){} X(T,int)requires(false){}};template<class T>using Y=X<T>;Y y(1);int main(){}", "class template argument deduction");
     test("lambda-default-argument","template<bool B>struct X{X(){} X(int,int=[] {return 0;}())requires(B){}};X<false>x;int main(){}", "lambda-expression");

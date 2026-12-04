@@ -56,7 +56,11 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
     for (const auto& c : m.constrainedConstructors) {
       out << "ctor " << (c.original ? c.original->file : "flat.cpp") << ':' << (c.original ? c.original->line : 0)
           << ' ' << c.className << ": ";
-      if (c.wouldRemove) out << "would-remove (dead " << c.deadText << " in " << c.specializationCount << " specializations)\n";
+      if (c.wouldRemove) {
+        out << "would-remove (dead " << c.deadText << " in " << c.specializationCount << " specializations";
+        if (c.reason.starts_with("tried:")) out << "; " << c.reason;
+        out << ")\n";
+      }
       else out << "kept (" << c.reason << ")\n";
     }
   } else out << "pruning assumption disabled: A18 constrained-out-members (--no-assume=constrained-out-members)\n";

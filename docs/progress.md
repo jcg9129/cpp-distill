@@ -1662,3 +1662,312 @@ at `~/.cache/distill-build/a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`,
 alongside verification logs and `verification.json`. Generated repository
 caches were removed; no untracked files remain. `git diff --check` passes.
 No commit was made.
+
+### Implementation notes (D3g provenance and member access)
+
+Reproduced with public ATL `bb7c6878d438dc5871bb76d60e25065b03f8d25a`
+(`top-tree-no-std-seed`), all four `docs/examples/top-tree` programs, and
+`--judge cses`. The immediate failure was an **implicit current-class type in
+an instantiated constructor-template signature**: Clang supplies argument
+TypeLocs with invalid locations. This is a reference to the enclosing instance,
+not a written instantiation site. Excluding only source-less current-class
+references exposes the second gap: alias uses were checked against the underlying
+class's parameters (`sum_top_tree<long long>` appeared to omit `top_tree::Path`).
+Sites now retain the alias specialization and use its own parameters/defaults.
+Alias proofs pair the written expansion with its instantiated types to resolve
+member type aliases, while still checking original tokens, qualifiers, arguments,
+pack expansions and used defaults. Arguments after a pack expansion do not
+borrow positional type certificates from expanded elements. Folded `decltype`
+is not a source certificate.
+Selected deduction guides record CTAD even beside an explicit use of the same
+specialization; dependent arguments without a written source stay tainted.
+
+Dependent qualified static-member lookup may defer only during pattern checking.
+Every valued arm/constructor instance resolves a user static constexpr member,
+checks its qualifier's argument provenance and recursively checks its initializer,
+with cycle detection. Provenance proofs themselves cannot defer unresolved member
+expressions. Library members, non-constexpr members, function references and
+strict-mode `sizeof(long)` remain tainted. D3h still changes reports only.
+Conjunct histories retain each attempted reason, including attempts before a dead
+conjunct and later survivor vetoes; excerpts and the accumulated history are bounded.
+
+Final native ARM64 CSES reports (counts are the final report's kept/replaced
+records, including restoration and enclosing-declaration effects):
+
+| Example | Arms before: kept / replaced | Arms after: kept / replaced | D3h would-remove before / after |
+| --- | ---: | ---: | ---: |
+| basic | 65 / 0 | 55 / 9 | 0 / 0 |
+| subtree | 62 / 0 | 55 / 6 | 0 / 0 |
+| path | 61 / 0 | 61 / 0 | 0 / 0 |
+| diameter | 66 / 0 | 58 / 6 | 0 / 0 |
+
+The baseline contained 50 `type provenance unavailable` arm reasons across
+these reports; none remain afterwards, nor do `argument provenance unavailable`
+or `dependent member access` arm reasons. Path remains system-seeded. The VM
+and CSES differ in plain-char signedness and long-double format (113 versus 64
+mantissa bits), so target-equal facts correctly remain unavailable. Constructor
+flag conjuncts now report strict integer-identity taint; `constructible_from`
+conjuncts retain their own library-trait reason. All four generated programs
+compile with native GCC 15.2 and match ATL's checked-in `.out` files. Commands,
+per-example reasons and exact counts: `~/.cache/distill-build/d3g-port/measurements.json`;
+before/after reports remain beside it.
+
+Validation: complete CTest **115/115 passed**, zero failures, **639.82 seconds**,
+serially with the existing entry timeouts and a 1,200-second hard suite limit.
+This includes **307/307 D3g cases**, **117/117 D3h cases**, **30/30 GCC/Clang
+arm pipeline fixtures**, **149/149 extraction cases**, **117/117 extraction-model
+cases** (1,102 checks), and **75/75 CLI cases** (651 checks). Parallel attempts
+alongside corpus measurements hit the arm suite's existing 120-second timeout;
+the final full run isolated tests serially (arms: 78.49 seconds). Build/configure
+used the SHA256-verified LLVM 23.1.5 ARM64 SDK, Clang 22.1.8, LLD,
+`-O1 -DNDEBUG`, `-j2`, six-GiB address-space caps and hard timeouts.
+`verification.json`, `ctest.log` and `ctest-details.log` remain in the cache path
+above. `git diff --check` passes.
+
+Removed `d3g-port/{build,sdk,atl,venv,pip-cache}`, intermediate outputs,
+generated sources/binaries and repository Python caches. Kept the original
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` archive and measurement reports/logs.
+No untracked repository files remain. No commit was made.
+
+### Implementation notes (D3g portability review fixes)
+
+Alias binding now peels type sugar on both sides without canonicalizing away
+written template arguments or their default markers. Substitution proofs retain
+member typedef sugar so their owning specialization is checked even through a
+namespace alias that uses the member alias as an argument. A pack expansion must
+have an exact instantiated argument list at that site; missing or still-dependent
+expansion arity taints the proof instead of counting one argument per spelling.
+Defaults actually used by the underlying template are checked at their source.
+The source whitelist still checks the original spelling, including rejected
+`decltype`/deduction forms.
+
+Qualified static constexpr member certification now requires the specialization's
+definition to be instantiated from its primary template. A whole-translation-unit
+inventory rejects any declared partial or explicit specialization, including
+forward declarations and declarations after the lookup. Member class templates
+are traced through their enclosing instances and source templates; member
+aliases and alias templates check both their enclosing definition and the reached
+specialization. Explicitly specialized member-template definitions also taint
+that source template's family. This is the conservative rule recorded in
+§4.7; initializer and argument provenance checks still apply.
+
+Added 21 fixtures each to D3g and D3h: empty/nonempty qualified alias packs,
+used versus explicitly supplied defaults, unresolved pattern expansion arity,
+selected and competing constrained partials, late partial/explicit declarations,
+member template and enclosing-instance selection, member aliases/alias
+templates, and namespace aliases with member-alias arguments. Primary-only
+positive fixtures, including the existing ATL-like alias/default/member chain,
+remain certified. The member review example was
+certified before the fix and is now kept. With the pinned LLVM 23.1.5 SDK, the
+qualified empty-pack review example already reports `sizeof` taint; its regression
+and the new fail-closed arity rule preserve that outcome.
+
+Re-ran all four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, freshly cloned into
+`~/.cache/distill-build/d3g-port/atl`, with `--judge cses` on native ARM64.
+Counts compare the PR head immediately before these review fixes with the final
+classifier (including restoration/enclosing-declaration effects):
+
+| Example | Arms before: kept / replaced | Arms after: kept / replaced | D3h would-remove before / after |
+| --- | ---: | ---: | ---: |
+| basic | 55 / 9 | 55 / 9 | 0 / 0 |
+| subtree | 55 / 6 | 55 / 6 | 0 / 0 |
+| path | 61 / 0 | 61 / 0 | 0 / 0 |
+| diameter | 58 / 6 | 58 / 6 | 0 / 0 |
+
+All eight generated programs (four before, four after) compiled with GCC 15.2
+and matched the checked-in `.out` files. Commands, counts, reasons and runtime
+results are in `~/.cache/distill-build/d3g-port/review-measurements-{before,after}.json`;
+reports and logs remain in `review-{before,after}/` beside them.
+
+Validation used the retained SHA256-verified LLVM **23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` builds and
+`ulimit -v 6000000`. Configure/build/full-suite hard limits were
+180/900/1,200 seconds; individual CTest entry limits were unchanged. The full
+suite ran serially to avoid the contention recorded in the preceding notes.
+
+Final complete CTest: **115/115 passed**, zero failures, **658.63 seconds**.
+This includes **328/328 D3g cases**, **138/138 D3h cases**, **30/30 GCC/Clang
+arm pipeline fixtures**, **149/149 extraction cases**, **117/117 extraction-model
+cases** (1,102 checks), and **75/75 CLI cases** (651 checks). The final arm suite
+took 85.75 seconds under its unchanged 120-second limit. Exact verification and
+full test output remain in `review-verification.json`, `review-ctest.log` and
+`review-ctest-details.log` under the cache directory above.
+
+Removed `d3g-port/{build,sdk,atl}`, all eight generated corpus sources/binaries,
+the temporary measurement script, and repository Python caches. Kept the
+original SDK tarball at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` and the
+measurement/verification reports and logs. `review-cleanup.json` records every
+removal. No untracked repository files remain; `git diff --check` passes. No
+commit was made.
+
+### Implementation notes (D3h actual CTAD targets)
+
+Conditions 4/5 now distinguish actual deduction from merely declaring implicit
+deduction guides. Clang also declares those guides when an explicit guide is
+declared, even if every use supplies template arguments. Used/referenced guides
+(implicit or explicit), instantiated implicit guide candidates, and every
+`DeducedTemplateSpecializationType` reachable in the translation-unit AST
+establish a CTAD target. Type/TypeLoc traversal includes system code and
+uninstantiated templates; guide evidence covers placeholders whose source
+TypeLoc Sema replaces after deduction. Scanning ASTContext's allocation
+inventory instead would count abandoned speculative parser types (including
+ones created while parsing explicit guides and ordinary library headers).
+Alias targets are followed to their underlying class template and member
+templates map to their source definition. Unresolved targets, including
+template-template parameters, conservatively keep all candidates, including
+partials. Known primary-template deduction retains the existing
+partial-specialization rule: primary implicit guides are not formed from
+partial constructors.
+
+Added 21 D3h regressions covering explicit/implicit guides without deduction,
+explicit-guide deduction, alias chains, template bodies, dependent and ordinary
+`decltype`, new-expressions, functional casts, template arguments, NTTP
+placeholders, system code, unrelated templates, unresolved deduction and
+derived-class deduction. Enabled/disabled retention inputs and output bytes
+continue to be compared by every fixture; D3h remains report-only.
+
+Re-ran all four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, cloned into
+`~/.cache/distill-build/ctad/atl`, using `--judge cses --no-line-markers`:
+
+| Example | D3h would-remove | Kept | Remaining kept reason |
+| --- | ---: | ---: | --- |
+| basic | 0 | 12 | class template argument deduction: unresolved target |
+| subtree | 0 | 12 | class template argument deduction: unresolved target |
+| path | 0 | 12 | class template argument deduction: unresolved target |
+| diameter | 0 | 12 | class template argument deduction: unresolved target |
+
+The old `inheriting constructors: CTAD on atl::top_tree` false positive is
+gone. These zero counts now follow the requested whole-TU uncertainty rule:
+the CSES profile parses C++23, and GCC 15's system `<ranges>` contains
+uninstantiated deduction placeholders naming the template-template parameter
+`std::ranges::__detail::_Cont` (declarations at lines 9503, 9508 and 9514).
+It cannot be resolved to a class template, so every constructor is kept
+conservatively, even though the examples explicitly supply ATL template
+arguments. A temporary diagnostic trace confirmed these reachable types;
+it was removed from the implementation. This limitation is also covered by
+the new unresolved-system-template fixture.
+
+All four generated programs compiled with GCC **15.2.0** and matched their
+checked-in `.out` files. Validation is local ARM64; the report skips target
+compiler checks because the CSES judge profile targets x86-64. Commands,
+counts, exact reasons and output comparisons are retained in
+`~/.cache/distill-build/ctad/measurements.json`, beside the four `.report`
+files and run/build logs.
+
+Built under `~/.cache/distill-build/ctad` with the retained SHA256-verified LLVM
+**23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` and
+`ulimit -v 6000000`. Configure/build/full-suite hard timeouts were
+180/900/1,200 seconds. The full suite uses `ctest --timeout 400 -j2`;
+`discarded_arms` is marked `RUN_SERIAL` in the temporary generated CTest
+configuration to avoid the contention timeout documented above. All test
+contents and individual timeout properties are unchanged.
+
+Final complete CTest: **115/115 passed, zero failures**, **461.34 seconds**.
+This includes **159/159 D3h cases**, **328/328 D3g cases**, **149/149
+extraction cases**, **117/117 extraction-model cases** (1,102 checks),
+**30/30 GCC/Clang arm pipeline fixtures**, and **75/75 CLI cases**
+(651 checks). The unit entries total **383 passes**, zero failures and three
+platform skips. The isolated arm suite took 96.39 seconds under its unchanged
+120-second limit. Exact results and complete test output are retained in
+`ctad/verification.json`, `ctad/ctest.log` and `ctad/ctest-details.log`.
+
+Removed `ctad/{build,sdk,atl,tmp}`, all generated corpus sources/binaries,
+the temporary measurement script, intermediate diagnostic outputs and repository
+Python caches (21 paths, listed in `ctad/cleanup.json`). Kept the original
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` tarball and the final reports,
+measurement/verification JSON, diagnostic evidence and logs. No untracked
+repository files remain; `git diff --check` passes. No commit was made.
+
+### D3h template-template CTAD targets and D3g deferred enumerators
+
+Supersedes the global-uncertainty result in the preceding CTAD notes.
+A deduction placeholder naming a template-template parameter, including a
+qualified/dependent name rooted in one, now uses the class/alias templates
+passed as template-template arguments anywhere in the translation unit. The
+existing constructor traversal collects that set once, including system code,
+uninstantiated code, explicit/default arguments, argument packs and instantiated
+class/variable/function specialization arguments. Targets are applied after the
+traversal, so arguments written after a placeholder count too. Alias chains
+still resolve to their underlying class template. Aliases for dependent member
+types or `decltype` expressions, commonly passed to standard detection helpers,
+are not deducible templates and contribute no class target. Only unclassifiable
+template names retain the global unknown-target fallback. Merely passing a
+template argument still establishes no deduction without a placeholder.
+
+Deferred dependent qualified names now retain their identifier locations through
+substitution in both D3g and D3h. Each resolved lookup must name a user static
+constexpr data member and pass `memberSelection()` before the general expression
+whitelist can admit it. Deferred enumerators stay tainted even when their chosen
+initializer is portable, including the LP64/LLP64-sensitive constrained `Pick<T>`
+example from review. Ordinary nondeferred enumerators retain their existing
+initializer checks. Design §4.7 explicitly excludes enumerators from this lookup
+exception.
+
+Added 14 D3h fixtures (12 CTAD cases and two enumerator cases), updated three
+existing template-template placeholder expectations, and added two D3g fixtures.
+Coverage includes unused system placeholders, actual system-template deduction
+with the user class, unrelated arguments, uninstantiated uses, late arguments,
+class/function/alias defaults, alias chains, non-deducible aliases, system
+defaults, arguments without any deduction, and both primary-only and constrained
+partial-specialization enumerators. Enabled/disabled retention inputs and output
+comparisons remain in the fixtures; D3h remains report-only.
+
+Re-ran the four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, freshly cloned into
+`~/.cache/distill-build/ctad/atl`, with `--judge cses --no-line-markers`:
+
+| Example | D3h would-remove / kept | D3g kept / replaced | Remaining D3h kept reasons |
+| --- | ---: | ---: | --- |
+| basic | 0 / 12 | 55 / 9 | No dead conjunct: portability/class-name checks below |
+| subtree | 0 / 12 | 55 / 6 | Same as basic |
+| path | 0 / 12 | 61 / 0 | All 12: system instantiation via `atl::detail::top_tree_impl::top_tree_impl<...>`, `top_tree_engine.hpp:1442` |
+| diameter | 0 / 12 | 58 / 6 | Same as basic |
+
+For basic/subtree/diameter, the eight flag/range constructors retain strict
+`builtin integer identity` taint in `has_tags`/`has_reverse_callable`; the four
+range constructors also report the unregistered library trait
+`std::constructible_from`. The two ready-made-cluster constructors report
+`top_clusters::is_ready_made` and `std::default_initializable` library-trait
+rejections (the range overload also has flag/constructibility taint). The two
+variadic constructors report integer-identity taint in
+`is_commutative`/`has_edge_values` and `conjunct names class` for
+`top_tree_constructible<top_tree_impl, Args...>`. No unresolved-CTAD or inherited
+CTAD reason remains in any example. D3g kept/replaced counts are unchanged.
+
+All four generated sources compiled with native GCC 15.2.0 and matched their
+checked-in `.out` files. The CSES profile selects C++23; judge-target compiler
+checks remain skipped on this ARM64 VM because the profile targets x86-64.
+Exact commands, all constructor reasons, D3g counts and output comparisons are
+in `~/.cache/distill-build/ctad/measurements-narrow.json`, beside the four
+`*-narrow.report` files and logs. The temporary diagnostic capture identified
+non-deducible system aliases; no diagnostic instrumentation remains in source.
+
+Validation used the retained SHA256-verified LLVM **23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` and six-GiB address-space caps.
+Configure/build/full-suite hard limits were 180/900/1,200 seconds. The full run
+used `ctest --timeout 400 -j2`, with `discarded_arms` marked `RUN_SERIAL` only
+in the generated build configuration; all individual test timeouts are unchanged.
+Corpus runs/builds/programs also had hard timeouts.
+
+Final full CTest: **115/115 passed, zero failures**, **429.10 seconds**.
+This includes **173/173 D3h cases**, **330/330 D3g cases**, **149/149 extraction
+cases**, **117/117 extraction-model cases** (1,102 checks), **30/30 GCC/Clang
+arm pipeline fixtures**, and **75/75 CLI cases** (651 checks). The three unit
+entries total **383 passes**, zero failures and three platform skips (368 +
+10 + 5 passes). The isolated arm suite in the full run took **86.15 seconds**
+under its unchanged 120-second limit. Full test output and exact totals are in
+`ctad/ctest-narrow{,-details}.log`, `ctad/ctest-narrow.xml` and
+`ctad/verification-narrow.json`.
+
+Removed `ctad/{build,sdk,atl,tmp}`, all eight generated corpus sources/binaries,
+the intermediate diagnostic report and both repository Python cache directories
+(15 paths, listed in `ctad/cleanup-narrow.json`). Kept the original SDK tarball
+at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, final reports, diagnostic
+logs and measurement/verification records. No untracked repository files remain;
+`git diff --check` passes. No commit was made.
