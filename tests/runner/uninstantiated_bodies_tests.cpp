@@ -122,6 +122,12 @@ int main(int argc, char** argv) {
     test("seed reaches dormant body","#include <system.hpp>\ntemplate<class T>int body()"+large+"struct X{template<class U>void hook(){if constexpr(sizeof(U)==0)body<U>();}};int main(){X x;library(x);}",{{"body","system instantiation via"},{"X::hook","instantiated definition"}});
     test("completed body cutoff","#include <cutoff.hpp>\n"+function+"struct X{void done(){if constexpr(false)body<int>();}};int main(){X x;library(x);}",{{"body","would-stub"}});
     test("S3 class seed","#include <seed.hpp>\n"+member+"Library<X> lib;int main(){}",{{"X::body","system instantiation via"}});
+    // C<args>::read in a dormant hidden friend reaches C's members only, not
+    // an unrelated same-named member template (atl mod_int / io::reader).
+    test("qualified dependent name in friend","#include <vector>\nnamespace D{template<class M>struct Stream{static int read(M&)"+large+"};}"
+      "struct Reader{template<class T>static int read(T&)"+large+"};"
+      "template<class T>struct X{friend int operator>>(int,X&x){return D::Stream<X>::read(x);}};std::vector<X<int>> v;int main(){}",
+      {{"D::Stream::read","system instantiation via"},{"Reader::read","would-stub"}});
     test("macro spanning body","#define RET return 123\ntemplate<class T>int body(){int result=456;result+=789;RET;}int main(){}",{{"body","macro or source directive"}});
     test("macro defines two bodies","#define BODIES int left(){int result=123;result+=456;return result;} int right(){int result=123;result+=456;return result;}\ntemplate<class T>struct X{BODIES};int main(){}",{{"X::left","macro or source directive"},{"X::right","macro or source directive"}});
     test("macro whole body","#define BODY {int result=123;result+=456;return result;}\ntemplate<class T>int body()BODY\nint main(){}",{{"body","macro or source directive"}});

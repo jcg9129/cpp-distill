@@ -433,6 +433,29 @@ int main(int argc, char** argv) {
     test("completed enclosing ADL friend is not a body seed",s2Leaf+
       "template<bool B>struct Outer{struct Node{};friend bool operator==(Node,Node){return helper<B>()!=0;}};"
       "int main(){Outer<true>::Node n;bool same=n==n;std::vector<Outer<true>::Node> v;return !same;}","would-remove",false,false,true,"/*helper*/");
+    // A dormant hidden friend forwarding through C<args>::read reaches only
+    // the members of C's specializations (and their bases), not every
+    // unrelated user declaration spelled `read` (atl mod_int / io::reader).
+    const std::string streamFriend = "template<bool B>struct Box{friend int operator>>(int,Box&b){return D::Stream<Box>::read(b);}};";
+    test("qualified dependent name does not reach unrelated same-named member",s2Leaf+
+      "namespace D{template<class M>struct Stream{static int read(M&){return 0;}};}"
+      "struct Reader{template<class T>static int read(T&){return helper<true>();}};"+streamFriend+
+      "int main(){Box<true> x;Reader::read(x);std::vector<Box<true>> v;return helper<true>()!=1;}","would-remove",false,false,true,"/*helper*/");
+    test("qualified dependent name reaches its own member",s2Leaf+
+      "namespace D{template<class M>struct Stream{static int read(M&){return helper<true>();}};}"+streamFriend+
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation via operator>>",false,false,true,"/*helper*/");
+    test("qualified dependent name reaches a later partial specialization",s2Leaf+
+      "namespace D{template<class M>struct Stream{static int read(M&){return 0;}};}"+streamFriend+
+      "namespace D{template<bool B>struct Stream<Box<B>>{static int read(Box<B>&){return helper<B>();}};}"
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation via operator>>",false,false,true,"/*helper*/");
+    test("qualified dependent name reaches a base member",s2Leaf+
+      "struct Reader{template<class T>static int read(T&){return helper<true>();}};"
+      "namespace D{template<class M>struct Stream:Reader{};}"+streamFriend+
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation via operator>>",false,false,true,"/*helper*/");
+    test("qualified dependent name reaches a dependent base member",s2Leaf+
+      "struct Reader{template<class T>static int read(T&){return helper<true>();}};"
+      "namespace D{template<class M,class Base=Reader>struct Stream:Base{};}"+streamFriend+
+      "int main(){std::vector<Box<true>> v;return helper<true>()!=1;}","system instantiation via operator>>",false,false,true,"/*helper*/");
     const std::string cutoffSpec =
       "#include <vector>\nstruct Tag{};template<class T>constexpr bool deferred(){/*deferred*/if constexpr(true)return true;else return false;}";
     for (const auto* specification : {"noexcept(deferred<T>())", "requires(deferred<T>())"}) {
