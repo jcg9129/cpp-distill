@@ -696,7 +696,10 @@ Expected outputs record native-model facts with the host-independent `native`
 marker, so reproduction stays byte-exact without normalization.
 Native-model names are already `unknown` in snapshots, so host CPUs do not
 enter them; a sweep or host-check failure is a reproduction failure. Any other
-difference, a skipped probe, or a missing artifact is a failure, never a pass.
+difference, a skipped probe, or a missing artifact is a failure, never a pass. Each profile job
+uploads a `-regenerated.marker` only after all of its steps succeed; a profile
+without its marker is a build failure whatever the workflow result, while other
+profiles keep their own byte-comparison result.
 
 **Schedule.** Evidence, availability and L1c library data (§4.3.3) weekly;
 reproduction monthly; all by

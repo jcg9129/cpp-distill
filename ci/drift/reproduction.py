@@ -45,6 +45,22 @@ def compare(selected, directory, shipped=ROOT / 'data/judges'):
     return envelope('reproduction', selected, rows)
 
 
+MARKER = '-regenerated.marker'
+
+
+def downgrade(data, directory):
+    """Keep a profile's result only if its own regeneration job finished.
+
+    Failed jobs still upload, carrying the checked-out shipped bytes, so matching
+    bytes alone must not turn green. The marker is written only after every
+    regeneration step of that profile succeeded; other profiles' failures no
+    longer mark it failed."""
+    for row in data['results']:
+        name = row['profile']
+        if row['status'] == 'identical' and not (directory / ('snapshot-' + name) / (name + MARKER)).is_file():
+            row.update(status='build failure', detail='profile regeneration job failed or did not finish')
+
+
 def build_parser():
     parser = arguments(__doc__)
     parser.add_argument('--artifacts', type=Path, required=True)
@@ -56,12 +72,9 @@ if __name__ == '__main__':
     args = build_parser().parse_args()
     selected = profiles(args.profiles)
     data = compare(selected, args.artifacts)
-    if args.build_result == 'failure':
-        # Even if artifacts happened to be uploaded, a failed build/sweep/probe
-        # must not become green just because bytes from another step match.
-        for row in data['results']:
-            if row['status'] == 'identical':
-                row.update(status='build failure', detail='profile regeneration workflow failed')
+    # Always: a cancelled or partial aggregate result must not let a profile
+    # without its marker pass on checked-out bytes.
+    downgrade(data, args.artifacts)
     write(args.output, data)
     summarize(data)
     raise SystemExit(0 if all(r['status'] == 'identical' for r in data['results']) else 1)
