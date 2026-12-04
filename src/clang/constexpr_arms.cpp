@@ -714,13 +714,54 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     std::vector<const Decl*> contexts;
     std::set<const FunctionDecl*> bodies;
     Analysis::TraceOrigin origin;
+    // Set for C<args>::name with C a namespace-scope user class template.
+    const ClassTemplateDecl* qualifier = nullptr;
   };
   std::vector<DependentReference> dependentReferences;
-  void dependent(DeclarationName name, clang::SourceLocation location) {
+  void dependent(DeclarationName name, clang::SourceLocation location, const ClassTemplateDecl* qualifier = nullptr) {
     // System patterns cannot reach arbitrary user declarations by spelling.
     // Their concrete instantiations are traversed, and R/S1-S4 bound new uses.
     if (!systemContext(location))
-      dependentReferences.push_back({name,contexts,a.activeBodies,a.traceOrigin});
+      dependentReferences.push_back({name,contexts,a.activeBodies,a.traceOrigin,qualifier});
+  }
+  // Qualified lookup of C<args>::name finds only members of the selected
+  // specialization of C (primary, partial or explicit) or of its bases; never
+  // friends or unrelated declarations with the same spelling. Without bases or
+  // using-declarations in any of those classes, the candidates are exactly the
+  // declarations semantically nested in one of them. Otherwise, or for any
+  // other qualifier, rule 5's name-wide fallback applies (nullptr here).
+  static const ClassTemplateDecl* qualifierTemplate(NestedNameSpecifier qualifier) {
+    if (!qualifier || !qualifier.getAsType()) return nullptr;
+    const auto* spec = qualifier.getAsType()->getAs<TemplateSpecializationType>();
+    const auto* td = spec ? dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl()) : nullptr;
+    if (!td || !td->getDeclContext()->getRedeclContext()->isFileContext() || td->getInstantiatedFromMemberTemplate()) return nullptr;
+    return td->getCanonicalDecl();
+  }
+  static bool closedMembers(const CXXRecordDecl* r) {
+    if (!r || !r->hasDefinition()) return true;
+    r = r->getDefinition();
+    if (r->getNumBases() || r->getNumVBases()) return false;
+    for (const auto* d : r->decls())
+      if (isa<BaseUsingDecl,UsingShadowDecl,UnresolvedUsingValueDecl,UnresolvedUsingTypenameDecl,UsingPackDecl>(d)) return false;
+    return true;
+  }
+  static bool closedMembers(const ClassTemplateDecl* td) {
+    if (!closedMembers(td->getTemplatedDecl())) return false;
+    for (const auto* spec : td->specializations()) if (!closedMembers(spec)) return false;
+    SmallVector<ClassTemplatePartialSpecializationDecl*,4> partial;
+    const_cast<ClassTemplateDecl*>(td)->getPartialSpecializations(partial);
+    for (const auto* spec : partial) if (!closedMembers(spec)) return false;
+    return true;
+  }
+  static bool memberOf(const NamedDecl* d, const ClassTemplateDecl* td) {
+    for (const auto* context = d->getDeclContext(); context; context = context->getParent()) {
+      if (context->isFileContext() || context->isFunctionOrMethod()) return false;
+      const auto* r = dyn_cast<CXXRecordDecl>(context);
+      if (!r) continue;
+      if (const auto* described = r->getDescribedClassTemplate(); described && described->getCanonicalDecl() == td) return true;
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r); spec && spec->getSpecializedTemplate()->getCanonicalDecl() == td) return true;
+    }
+    return false;
   }
   bool systemContext(clang::SourceLocation l) const {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
@@ -797,7 +838,9 @@ public:
       const auto found = names.find(r.name);
       a.activeBodies = r.bodies;
       Analysis::TraceScope origin(a,r.origin);
-      if (found != names.end()) for (const auto* d : found->second) a.reference(d,r.contexts,false);
+      if (found == names.end()) continue;
+      const bool narrowed = r.qualifier && closedMembers(r.qualifier);
+      for (const auto* d : found->second) if (!narrowed || memberOf(d,r.qualifier)) a.reference(d,r.contexts,false);
     }
     a.activeBodies.clear();
   }
@@ -939,7 +982,7 @@ public:
   }
   bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) {
     auto origin = trace("member access",e->getExprLoc());
-    dependent(e->getDeclName(),e->getExprLoc()); return true;
+    dependent(e->getDeclName(),e->getExprLoc(),qualifierTemplate(e->getQualifier())); return true;
   }
   bool VisitCXXDependentScopeMemberExpr(CXXDependentScopeMemberExpr* e) {
     auto origin = trace("member access",e->getExprLoc());

@@ -1759,7 +1759,13 @@ Eligibility is decided from the AST before retention and does not depend on it:
   `value` in a library trait does not reach a user parameter named `value`. The edges include references in instantiated code,
   references in discarded or uninstantiated code of *user* templates
   (unresolved and dependent names resolved to every user declaration with
-  that name, as in rule 5),
+  that name, as in rule 5; a qualified dependent name `C<args>::name`, with
+  `C` a namespace-scope user class template, resolves only to declarations
+  nested in the primary, a partial or explicit specialization or an
+  instantiation of `C`, when none of these has a base class or a
+  using-declaration: qualified lookup cannot find friends or other
+  same-named declarations, so for example a hidden friend forwarding to
+  `detail::stream<T>::read` does not reach an unrelated `reader::read`),
   default arguments and default template arguments, constraints, `noexcept`
   and `explicit(bool)` specifications, and member types. An arm location is
   kept if its enclosing templated entity, or an enclosing template, is
