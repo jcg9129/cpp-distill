@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
         const auto encoded = take(serializePruningModel(enabled));
         if (take(parsePruningModel(encoded)).constrainedConstructors != enabled.constrainedConstructors) throw Error{"protocol round trip"};
         const auto report = take(renderPruningReport(enabled,take(computeRetention(enabled))));
-        if (report.find("A18 constrained-out-members") == report.npos || report.find("constrained-out: would-remove=") == report.npos)
+        if (report.find("A18 constrained-out-members") == report.npos || report.find("constrained-out: removed=") == report.npos)
           throw Error{"missing report"};
         if (count && report.find("ctor constructors.hpp:") == report.npos) throw Error{"missing candidate report"};
         if (name == "successful conjunct history" &&
@@ -80,11 +80,18 @@ int main(int argc, char** argv) {
         const auto disabled = take(extractPruning(input,options));
         if (!disabled.constrainedConstructors.empty()) throw Error{"opt-out has decisions"};
         const auto er = take(computeRetention(enabled)), dr = take(computeRetention(disabled));
-        if (take(renderSource(enabled,er.disabledReasons.empty() ? &er : nullptr)).provenance.text != take(renderSource(disabled,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text ||
-            take(renderSource(enabled,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
-          throw Error{"analysis changed output bytes"};
-        auto comparable = enabled; comparable.constrainedConstructors.clear(); comparable.assumeConstrainedOutMembers = false;
-        if (take(serializePruningModel(comparable)) != take(serializePruningModel(disabled))) throw Error{"analysis changed retention inputs"};
+        const auto rendered = take(renderSource(enabled,er.disabledReasons.empty() ? &er : nullptr));
+        if (!renderingInvariant(enabled,er.disabledReasons.empty() ? &er : nullptr,rendered.provenance.text).ok())
+          throw Error{"rendering invariant"};
+        if (take(renderSource(enabled,nullptr)).provenance.text != take(renderSource(disabled,nullptr)).provenance.text)
+          throw Error{"analysis changed flat bytes"};
+        auto beforeD3h = disabled; beforeD3h.constrainedConstructors.clear();
+        if (take(renderSource(disabled,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text != take(renderSource(beforeD3h,dr.disabledReasons.empty() ? &dr : nullptr)).provenance.text)
+          throw Error{"opt-out byte identity"};
+        if (std::none_of(enabled.constrainedConstructors.begin(),enabled.constrainedConstructors.end(),[](const auto& c) { return c.wouldRemove; })) {
+          auto comparable = enabled; comparable.constrainedConstructors.clear(); comparable.assumeConstrainedOutMembers = false;
+          if (take(serializePruningModel(comparable)) != take(serializePruningModel(disabled))) throw Error{"kept analysis changed retention inputs"};
+        }
         ++passed; std::cout << "PASS " << name << '\n';
       } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
     };

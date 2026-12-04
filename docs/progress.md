@@ -1971,3 +1971,96 @@ the intermediate diagnostic report and both repository Python cache directories
 at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, final reports, diagnostic
 logs and measurement/verification records. No untracked repository files remain;
 `git diff --check` passes. No commit was made.
+
+### Implementation notes (D3h part 2)
+
+A18 now edits pruned output: every selected constructor's recorded declaration
+ranges, including out-of-line definitions, are deleted. Distinct byte-identical
+conjuncts share one tripwire per class definition, immediately before its closing
+brace. Constructor removals subsume enclosed D3g arm replacements, including if
+the constructor is later restored. The D3h eligibility rules are unchanged.
+
+Dependency extraction uses a fresh parse when certification finds removals.
+The first parse still probes constraints after collecting retention inputs;
+its additional instantiations cannot leak into the second parse's dependency
+closure. Rule 2 skips removed spelling and considers only conjunct names at
+the tripwire location. The AST dependency visitor skips removed constructors,
+including their signatures, bodies, dependent names and out-of-line definitions.
+The existing alternate dependency model now restores both non-saving arms and
+whole class removal sets. As in D3g, one post-fixpoint comparison restores these
+candidates together only when the kept-family set is identical. Class candidate
+costs include all declarations and deduplicated tripwires. The protocol remains
+version 18; its existing restoration field carries this alternate model.
+
+The rendering invariant independently reconstructs tripwire tokens from the
+recorded conjunct ranges, alongside constructor deletions. Copied conjunct
+newlines retain their spelling; generated markers restore the closing brace's
+position afterward. Rendered provenance drops the immutable analysis ranges.
+The bounded second fallback candidate disables both A16 and A18, re-extracts
+retention, and receives every normal check. Reports name the failed check and
+print actual removed/restored constructor counts, declaration bytes, distinct
+tripwires and inserted bytes, preserving individual reasons.
+
+Added 40 GCC/Clang pipeline runs covering one formed specialization, distinct
+and duplicate conjuncts, whole class cost accounting, out-of-line removal,
+constructor-only families and dependent names, subtree-local pruning gates,
+subsumed arms, restoration with
+and without A16, dependency gains despite larger tripwires, static-member
+conjunct names, multiline conjunct spelling, source positions, shortened output,
+opt-out byte identity and protocol round trips. Both compilers compare original
+and pruned runtime output. A worker-boundary certificate hook makes a live
+conjunct appear dead; the real tripwire fails compilation and forces exactly
+one successful second-rung retry under both verification modes. This directly
+tests fallback without weakening the closed-specialization/portability rules to
+manufacture a parse/check discrepancy.
+
+Freshly cloned public ATL branch `top-tree-no-std-seed-on-split` at
+`d1c53c392886c8a6d0c6722ab39f7f75329b15e2` into
+`~/.cache/distill-build/a18-part2/atl`. Ran each example with
+`--judge cses --shorten-names`, comparing `--no-assume=constrained-out-members`
+with the default:
+
+| Example | Short bytes without A18 | Short bytes default | Removed | Kept |
+| --- | ---: | ---: | ---: | ---: |
+| basic | 69,255 | 69,255 | 0 | 12 |
+| subtree | 67,886 | 67,886 | 0 | 12 |
+| path | 61,235 | 61,235 | 0 | 12 |
+| diameter | 59,941 | 59,941 | 0 | 12 |
+
+All eight generated outputs compiled with `g++ -std=c++23 -O2`, ran, and
+matched their example's checked-in `.out`. The local target is ARM64 and CSES
+is x86_64, so target equality is unavailable: the reports preserve strict
+builtin-integer-identity taint and unregistered trait/class-name vetoes.
+No constructor is restored or removed in this corpus. All eight short outputs
+have unchanged sizes. Exact commands, counters, reports and output comparisons
+are retained in `a18-part2/measurements.json` and the eight `*.report` files.
+
+Built under `~/.cache/distill-build/a18-part2` with the retained LLVM
+23.1.5 Linux ARM64 SDK tarball (SHA256 checked again:
+`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang 22.1.8, LLD, `-O1 -DNDEBUG`, `-j2` and six-GiB address-space caps.
+Configure/build/full-suite hard limits were 180/900/1,200 seconds; corpus
+invocations/builds/programs had 300/300/30-second limits. Full CTest uses
+`--timeout 400 -j2`, with `discarded_arms` marked `RUN_SERIAL` only in the
+generated build configuration, preserving all source-defined test timeouts.
+
+Final full CTest: **116/116 passed, zero failures**, **340.64 seconds**.
+This includes **173/173 D3h cases**, **330/330 D3g cases**, **40/40 GCC/Clang
+D3h pipeline fixtures**, **30/30 GCC/Clang arm pipeline fixtures**, **149/149
+extraction cases**, **117/117 extraction-model cases** (1,102 checks), and
+**75/75 CLI cases** (651 checks). The three unit entries total **383 passes**,
+zero failures and three platform skips (368 + 10 + 5 passes). All **409 Python
+tooling tests passed** (200 library, 18 extensions, 66 profiles, 55 drift,
+10 LLVM, 20 release, 23 retry, 6 measurement and 11 matrix tests), using the
+repository's pinned test dependencies in an isolated environment. The final
+D3g suite took **71.69 seconds** under its unchanged 120-second limit.
+Exact counts and full output are in `a18-part2/ctest-final{,-details}.log`,
+`ctest-final.xml` and `verification.json`.
+
+Removed `a18-part2/{build,sdk,atl,venv,pip-cache}`, 26 generated sources,
+binaries and comparison outputs, both repository Python cache directories and
+the empty `.checks` directory: **34 paths**, listed in
+`a18-part2/cleanup.json`. Kept the original SDK tarball at
+`a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, final reports, logs and
+measurement/verification records. No untracked repository files remain;
+`git diff --check` passes. No commit was made.
