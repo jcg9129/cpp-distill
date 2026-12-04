@@ -54,51 +54,45 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | Compact output and prefetch | implemented 2026-11-22: implicit `__builtin_prefetch` allow-list entry; opt-in `--compact-whitespace` implies marker omission under the existing position/column proof; lexical, preprocessing, build and sample checks; ATL `compact` measurement variant |
 | Pruned trimming and readable shortening | integrated 2026-11-24: repeated standard include removal, A14 generated guard removal, opt-in A15 `--shorten-names` after checked compaction; independent opt-outs and protocol 13 |
 | Call-based member retention | started 2026-11-20: analysis only (see current state) |
-| A16 discarded-arms (D3g) | analysis-only worker implemented; output edits deferred (see section) |
+| A16 discarded-arms (D3g) | done (#139–#142, #146): dead `if constexpr` arms replaced by tripwires; portable-condition classifier, argument provenance, target-equal facts, CWG2518 gate |
+| A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
+| A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
 
-## Current state (2026-11-20)
+## Current state (2026-12-04)
 
-main is at 183286f (#106). All CI green on the merged heads. atl sweep
-(CSES, atl 97d9e23, 68 examples, nlm): 68/68 pruned, 0 run failures, total
-2,578,588 bytes, median 25,634 (before D3e: 2,675,062 / 27,978). Evidence:
-sweep runs 44799205167 (#105) and 44818934258 (#106), compared with
-44746885846 (#104).
+main is at 84aec45 (#150). All CI green on the merged heads. The latest
+release is still v0.1.1 (2026-11-17); A16, A18 and A19 are only on main.
 
-Assumptions added this round (design.md, A11 and A12; both user-approved
-2026-11-20, both reported in every pruned artifact that relies on them):
+Merged since the previous state: D3f unspelled-functions (#125), pruned
+preprocessor trimming and A14 guard removal (#129), opt-in readable
+`--shorten-names` (#130), `--merge-only`, `--verify=final` and `--jobs`
+(#136, #137), the option reference (#135), and three tripwire-based pruning
+policies, each with its own assumption and `--no-assume` opt-out:
 
-- A11 `instantiation-effects`: no dependence on template friend definition
-  instantiation, template parameter object destruction, destruction of
-  constexpr variables (and temporaries they extend) or of never-reached
-  block-scope statics. GCC 15/Clang 22 probes in
-  [`reviews/2026-11-20-instantiation-effects.md`](reviews/2026-11-20-instantiation-effects.md).
-- A12 `library-spelled-members`: the library names user members only through
-  identifiers spelled in (or macro-produced by) the worker's included system
-  headers or spelled in a scanned build's headers (`member_names` in
-  `data/library/library.json`, 32,555 names, generator 4). Design and the
-  independent review fixes: [`reviews/2026-11-20-member-pruning.md`](reviews/2026-11-20-member-pruning.md).
-  The audited-list alternative A10 was dropped.
+- A16 `discarded-arms` (D3g): see the A16 section below and design §4.7.
+- A18 constrained-out constructors (D3h): proposal
+  [`reviews/2026-12-03-constrained-out-members.md`](reviews/2026-12-03-constrained-out-members.md).
+  Member functions stay out of scope (decltype/deduction findings).
+- A19 never-instantiated bodies (D3i): proposal
+  [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
+  Short bodies are restore candidates, as for D3g arms.
 
-Remaining known over-retention: members whose names are spelled anywhere in
-kept text (rule 5) or in dependent expressions (rule 6) are kept even if never
-called; `modular-arithmetic-residues` keeps ~3.4 KB from the dependent
-`static inline reducer reducer_` of `dynamic_mod_int` (not covered by A11).
+The fallback ladder is: pruned → pruned without A16, A18 and A19 → flat.
 
-Running at handoff (2026-11-20, results not yet in the repo):
+Measured on atl `d1c53c3` (CSES, x86_64, `short`, all runs ok), top-tree
+examples, bytes before A18 / with A18 / with A18 and A19: basic 74,292 /
+65,308 / 58,908; subtree 68,129 / 63,939 / 55,016; path 61,907 / 57,324 /
+53,903; diameter 60,525 / 54,915 / 50,057. A19 on atl `3247925`:
+discrete-log −5,952 B, convolution −586, delaunay −550; the remaining
+nt/poly candidates are held by user-class system-use seeds (`mod_int`), which
+only an atl API change would release.
 
-- Codex analysis on local branch `calls-analysis` (not pushed): classifies
-  retained member units by reason (AST use, name-only non-dependent, dependent,
-  macro, library inventory, cycles) on atl 5e2a6e2 and writes
-  `docs/reviews/2026-11-21-member-call-analysis.md`. Its result decides the
-  design of call-based retention; nothing is implemented yet.
-- Baseline release + atl sweep on main with the new atl revision 5e2a6e2
-  (adds graph libraries): needed because the sweep always uses atl main, so
-  later comparisons must use this baseline, not 44818934258.
+The atl library itself is being shrunk by a separate session (goal: every
+example under 48 KiB `short` on CSES) using the atl-sweep workflow; sweep
+branches are temporary and deleted after each run.
 
-Next step: read the analysis, write the call-based retention design (lookup
-resolution for non-dependent name tokens, instantiation-based or name-based
-handling of dependent names, cross-target type selection risk), get a Codex
-`ask` review, then ask the user before any new assumption.
+Open items: the Codeforces MSYS2 profile CI failure; the decision on PR #132;
+a v0.1.2 release carrying A16/A18/A19.
 
 ## D1 findings (2026-11-15)
 
