@@ -727,3 +727,21 @@ inherited-guide kind in its AST (`SourceDeductionGuideKind` is `None` or
   ellipsis, braced, range-for, pack expansion, an atl-like 8-constructor class
   under gates (a) and `possible`), unit tests for the gate per shipped profile
   and its immutability.
+
+### 7.6 Measured effect on the real program (indicative)
+
+atl `5f3ca87`, `docs/examples/problems/dynamic-tree-vertex-set-path-composite.cpp`,
+`--shorten-names --judge cses` (gate `absent on judge`), `DISTILL_D3G_TRACE=1`,
+built and run in the ARM64 development VM (not target-equal with the x86_64
+CI judge facts, so bytes are indicative only):
+
+| Build | D3g arms replaced | D3h constructors removed | `short` bytes |
+|---|---|---|---|
+| base `853d726` (ARM64) | 0 | 0 | 84,503 |
+| Stage 1 (ARM64) | 30 (all in `ds/top_tree_engine.hpp`; 2,234 B, tripwires 1,470 B) | 6 (`top_tree_impl` 1311, 1325, 1337, 1367, 1379, 1395; 5,327 B, 2 tripwires 112 B) | 79,319 |
+
+−5,184 B (−6.1%) against the ARM64 base; the CI x86_64 base is 84,832.
+1442 and 1447 stay (`inheriting constructors: CTAD on atl::top_tree
+(parameter pack or ellipsis)`), as predicted in §2.7; 21 arms stay as never
+instantiated. The pruned output builds with GCC 15.2 and Clang 22.1.8
+(`-std=c++23 -O2`) and reproduces the example's `.out`.

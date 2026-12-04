@@ -2275,3 +2275,11 @@ range-for fixture.
   gate, selected guide unknown, unaccounted placeholder, capture-default
   lambda, …) and `class template argument deduction: arity N | unknown arity
   | parameter pack or ellipsis`.
+- Local ARM64 runs (VM build tree, deleted afterwards): `unit`,
+  `discarded_arms` (361 cases), `discarded_arms_pipeline`, `constrained_out`
+  (190 cases), `constrained_out_pipeline`, `uninstantiated_bodies`(+`_pipeline`),
+  `member_pruning`, `prune_extract_models` pass.
+- Real program (indicative, ARM64, `short`, cses): atl `5f3ca87`
+  vertex-set-path-composite 84,503 → 79,319 B; 30 arms replaced and 6
+  `top_tree_impl` constructors removed (proposal §7.6). CI x86_64 sweep still
+  to run.
