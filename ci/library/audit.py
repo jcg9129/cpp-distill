@@ -439,12 +439,18 @@ def integer_value(token):
 
 
 def evaluate(expression, lookup):
-    """Three-valued `#if` evaluation: an int, or None when not determined.
+    """`#if` evaluation: an int when proven, else None. Fails closed.
 
     lookup(name) returns UNDEFINED, ('def', value-or-None) or None (unknown).
-    Unknown operands make the result unknown unless short-circuiting decides
-    it. Calls, character literals, unsigned or overflowing arithmetic and
-    malformed expressions are unknown, never guessed.
+    Any operand that is not proven poisons the **whole** expression, so no
+    short-circuit can turn it into a proven value: GCC expands macros before
+    parsing, and an unknown replacement can change precedence. This covers
+    identifiers without a proven integer value (including defined macros with
+    other replacements), `defined` of a name with unproven definedness, calls
+    such as `__has_include(...)`/`__has_builtin(...)` or function-like macros,
+    character literals, unsigned or out-of-range literals (all accepted values
+    are signed intmax_t, so no signed/unsigned mixing can occur), overflow,
+    division by zero, and `?:` or `,`.
     """
     tokens, position = [], 0
     while position < len(expression):
@@ -455,9 +461,15 @@ def evaluate(expression, lookup):
             break
         position = match.end()
         kind = match.lastgroup
+        if kind == 'char' or kind == 'op' and match[kind] in ('?', ':', ','):
+            return None
         tokens.append((kind, match[kind]))
     tokens.append(('end', None))
-    index = 0
+    index, poisoned = 0, [False]
+
+    def unknown():
+        poisoned[0] = True
+        return 0
 
     def peek():
         return tokens[index]
@@ -471,23 +483,19 @@ def evaluate(expression, lookup):
         return token
 
     def checked(value):
-        return value if value is None or -INTMAX <= value < INTMAX else None
+        return value if -INTMAX <= value < INTMAX else unknown()
 
     def primary():
         kind, text = take()
         if kind == 'number':
             value = integer_value(text)
-            return value
-        if kind == 'char':
-            return None
+            return unknown() if value is None else value
         if kind == 'op' and text == '(':
-            value = comma()
+            value = logical_or()
             take(')')
             return value
         if kind == 'op' and text in ('!', '~', '-', '+'):
             value = primary()
-            if value is None:
-                return None
             return checked({'!': int(not value), '~': ~value, '-': -value, '+': value}[text])
         if kind != 'name':
             raise ValueError
@@ -501,22 +509,14 @@ def evaluate(expression, lookup):
             if parenthesized:
                 take(')')
             state = lookup(name)
-            return None if state is None else int(state != UNDEFINED)
+            return unknown() if state is None else int(state != UNDEFINED)
         if peek()[1] == '(':
-            # A call such as __has_include(...) or __has_builtin(...).
-            depth = 0
-            while True:
-                kind, value = take()
-                depth += (value == '(') - (value == ')')
-                if kind == 'end':
-                    raise ValueError
-                if depth == 0:
-                    return None
+            return unknown()  # a call: its expansion is not modelled
         if text in ('true', 'false'):
             return int(text == 'true')
         state = lookup(text)
-        if state is None:
-            return None
+        if state is None or state != UNDEFINED and state[1] is None:
+            return unknown()
         return 0 if state == UNDEFINED else state[1]
 
     def binary(operators, operand):
@@ -530,23 +530,23 @@ def evaluate(expression, lookup):
         return parse
 
     def arithmetic(operator, left, right):
-        if left is None or right is None:
-            return None
         if operator in ('/', '%'):
             if right == 0:
-                return None
+                return unknown()
             quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
             return checked(quotient if operator == '/' else left - right * quotient)
         if operator in ('<<', '>>'):
-            if not 0 <= right < 63:
-                return None
+            if not 0 <= right < 63 or left < 0:
+                return unknown()
             return checked(left << right if operator == '<<' else left >> right)
         return checked({'*': lambda: left * right, '+': lambda: left + right, '-': lambda: left - right,
                         '<': lambda: int(left < right), '>': lambda: int(left > right),
                         '<=': lambda: int(left <= right), '>=': lambda: int(left >= right),
                         '==': lambda: int(left == right), '!=': lambda: int(left != right),
                         '&': lambda: left & right, '^': lambda: left ^ right,
-                        '|': lambda: left | right}[operator]())
+                        '|': lambda: left | right,
+                        '&&': lambda: int(bool(left) and bool(right)),
+                        '||': lambda: int(bool(left) or bool(right))}[operator]())
 
     multiplicative = binary(('*', '/', '%'), primary)
     additive = binary(('+', '-'), multiplicative)
@@ -556,46 +556,12 @@ def evaluate(expression, lookup):
     bit_and = binary(('&',), equality)
     bit_xor = binary(('^',), bit_and)
     bit_or = binary(('|',), bit_xor)
-
-    def logical_and():
-        left = bit_or()
-        while peek()[1] == '&&':
-            take()
-            right = bit_or()
-            left = 0 if left == 0 or right == 0 else None if left is None or right is None else 1
-        return left
-
-    def logical_or():
-        left = logical_and()
-        while peek()[1] == '||':
-            take()
-            right = logical_and()
-            left = (1 if (left is not None and left != 0) or (right is not None and right != 0)
-                    else None if left is None or right is None else 0)
-        return left
-
-    def conditional():
-        test = logical_or()
-        if peek()[1] != '?':
-            return test
-        take()
-        yes = comma()
-        take(':')
-        no = conditional()
-        if test is None:
-            return yes if yes == no and yes is not None else None
-        return yes if test else no
-
-    def comma():
-        value = conditional()
-        while peek()[1] == ',':
-            take()
-            value = conditional()
-        return value
+    logical_and = binary(('&&',), bit_or)
+    logical_or = binary(('||',), logical_and)
 
     try:
-        value = comma()
-        if peek()[0] != 'end':
+        value = logical_or()
+        if peek()[0] != 'end' or poisoned[0]:
             return None
         return value
     except (ValueError, IndexError):
@@ -609,32 +575,48 @@ def structure(text):
     the branch number, the tests that hold inside that branch (negated earlier
     tests included) and the wrapper guard name of an unconditional
     `#ifndef G` / `#define G` block.
+
+    Conditional directives are events too, in order: ('if', (test, wrapper)),
+    ('elif', test), ('else', None) and ('endif', None), each with the levels
+    enclosing its group, so a simulation can decide every group once, when it
+    is reached.
     """
     instructions = directives(text)
     wrappers = wrapper_guards(instructions)
     stack, events = [], []
+
+    def levels():
+        result = []
+        for start, branches, otherwise, wrapper in stack:
+            tests = ['!(' + c + ')' for c in branches] if otherwise else \
+                    ['!(' + c + ')' for c in branches[:-1]] + [branches[-1]]
+            result.append((start, len(branches) - 1 + otherwise, tuple(tests), wrapper))
+        return tuple(result)
+
     for i, (op, body) in enumerate(instructions):
         if op in ('if', 'ifdef', 'ifndef'):
             expression = body if op == 'if' else ('!' if op == 'ifndef' else '') + 'defined(' + body + ')'
+            events.append((i, 'if', (expression, wrappers.get(i)), levels()))
             stack.append([i, [expression], False, wrappers.get(i)])
         elif op in ('elif', 'elifdef', 'elifndef', 'else'):
             if not stack or stack[-1][2]:
                 return None
+            frame = stack.pop()
+            events.append((i, 'else' if op == 'else' else 'elif', None if op == 'else' else
+                           body if op == 'elif' else ('!' if op == 'elifndef' else '') + 'defined(' + body + ')',
+                           levels()))
+            stack.append(frame)
             if op == 'else':
                 stack[-1][2] = True
             else:
-                stack[-1][1].append(body if op == 'elif' else ('!' if op == 'elifndef' else '') + 'defined(' + body + ')')
+                stack[-1][1].append(events[-1][2])
         elif op == 'endif':
             if not stack:
                 return None
             stack.pop()
+            events.append((i, 'endif', None, levels()))
         elif op in ('define', 'undef', 'include', 'include_next', 'pragma'):
-            levels = []
-            for start, branches, otherwise, wrapper in stack:
-                tests = ['!(' + c + ')' for c in branches] if otherwise else \
-                        ['!(' + c + ')' for c in branches[:-1]] + [branches[-1]]
-                levels.append((start, len(branches) - 1 + otherwise, tuple(tests), wrapper))
-            events.append((i, op, body, tuple(levels)))
+            events.append((i, op, body, levels()))
     return None if stack else events
 
 
@@ -789,38 +771,66 @@ class Witnesses:
         if key not in self._compiler:
             match = re.fullmatch(r'#define ' + re.escape(name) + r' (.*)', self.predefines[name])
             value = None
-            if match and name not in seen and len(seen) < 8:
-                value = evaluate(match[1], lambda n: self.compiler(n, seen | {name}))
+            # Only replacements that behave as one signed operand wherever
+            # they are substituted: N, -N, (N), (-N) or another stable input.
+            literal = match and re.fullmatch(r'\(?\s*(-?)\s*([0-9][0-9A-Za-z\']*)\s*\)?', match[1])
+            if literal and (match[1].startswith('(') == match[1].endswith(')')):
+                value = integer_value(literal[2])
+                if value is not None and literal[1]:
+                    value = -value
+            elif match and re.fullmatch(NAME, match[1]) and name not in seen and len(seen) < 8:
+                state = self.compiler(match[1], seen | {name})
+                value = state[1] if state and state != UNDEFINED else None
             self._compiler[key] = ('def', value)
         return self._compiler[key]
 
     def simulate(self, cid, name, lookup_at, first, state, alias=None):
         """Apply this content's writes of name for one processing of its body.
 
-        Wrapper-guarded levels hold exactly at the first processing. Returns
-        (determined, state); state is UNDEFINED or ('def', value, literal).
+        Conditional directives run strictly in order with a group stack: each
+        test is evaluated once, when reached, against the state at that point,
+        and later writes never reopen or close an already decided group.
+        Verified wrapper groups are entered exactly at the first processing.
+        Returns (determined, state); state is UNDEFINED or ('def', value, literal).
         """
+        # Each group: [active, an earlier branch was taken, enclosing active],
+        # each True, False or None (undecided). Undecided groups are harmless
+        # unless a write of the name lies in them.
+        groups = []
+
+        def test(expression, index, levels):
+            def lookup(n):
+                return state if n == name else lookup_at(n, cid, index, levels)
+            return evaluate(expression, lookup)
+
         for i, op, body, levels in self.events(cid):
-            if op not in ('define', 'undef') or not re.match(re.escape(name) + r'(?![A-Za-z_0-9])', body):
-                continue
-            active = True
-            for depth, (start, _, tests, wrapper) in enumerate(levels):
+            flags = [g[0] for g in groups]
+            enclosing = False if False in flags else None if None in flags else True
+            if op == 'if':
+                expression, wrapper = body
+                if enclosing is not True:
+                    groups.append([enclosing, None if enclosing is None else True, enclosing])
+                    continue
                 if wrapper and self.wrapper(cid, wrapper):
-                    holds = int(first)
+                    value = int(first)
                 else:
-                    def lookup(n):
-                        return state if n == name else lookup_at(n, cid, start, levels[:depth])
-                    values = [evaluate(t, lookup) for t in tests]
-                    if 0 in values:
-                        holds = 0
-                    elif None in values:
-                        return False, None
-                    else:
-                        holds = 1
-                if not holds:
-                    active = False
-                    break
-            if active:
+                    value = test(expression, i, levels)
+                decided = None if value is None else bool(value)
+                groups.append([decided, decided, True])
+            elif op in ('elif', 'else'):
+                group = groups[-1]
+                if group[2] is not True or group[1] is not False:
+                    # Not reached, already taken, or undecided.
+                    group[0] = False if group[2] is False or group[1] is True else None
+                    continue
+                value = 1 if op == 'else' else test(body, i, levels)
+                group[0] = group[1] = None if value is None else bool(value)
+            elif op == 'endif':
+                groups.pop()
+            elif op in ('define', 'undef') and enclosing is not False and \
+                    re.match(re.escape(name) + r'(?![A-Za-z_0-9])', body):
+                if enclosing is None:
+                    return False, None
                 value = body[len(name):].strip()
                 if op == 'undef':
                     state = UNDEFINED

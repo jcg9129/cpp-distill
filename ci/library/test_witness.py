@@ -260,14 +260,60 @@ def test_conflicting_tab_guard_still_rejected():
     assert classify(files, (), roots=['version'])['roots']['version']['macros']['__cpp_lib_test']['unrecognised'] == ['G']
 
 
-def test_evaluator_is_three_valued():
-    known = {'A': ('def', 3), 'U': UNDEFINED}.get
+def test_evaluator_fails_closed_on_any_unproven_operand():
+    # Changed from three-valued short-circuiting (Codex review of a2b8a0e,
+    # finding 2): GCC expands macros before parsing, so an unknown operand
+    # can change precedence and no short-circuit may prove a value.
+    known = {'A': ('def', 3), 'U': UNDEFINED, 'V': ('def', None)}.get
     assert evaluate('A > 2 && !defined(U)', known) == 1
-    assert evaluate('0 && X', known) == 0 and evaluate('1 || X', known) == 1
-    for unknown in ['X', 'X && 1', '__has_builtin(__builtin_toupper)', "'a'", '1u', '1 +', '1 / 0',
-                    '9223372036854775807 + 1', '2.0']:
-        assert evaluate(unknown, known) is None
+    assert evaluate('!defined V && U == 0', known) == 0
+    for unknown in ['X', '0 && X', '1 || X', 'X && 1', 'defined X || 1', 'V || 1', 'F(0) || 1',
+                    '__has_builtin(__builtin_toupper) || 1', '__has_include(<x>) || 1', "'a'",
+                    "'a' == 97", '1u', '0U < 1', '(1 ? -1 : 0) < 0', '1 ? 1 : 0', '1, 1', '1 +',
+                    '1 / 0', '0 && 1 / 0', '9223372036854775807 + 1', '9223372036854775808',
+                    '0xFFFFFFFFFFFFFFFF', '2.0', '-1 << 1']:
+        assert evaluate(unknown, known) is None, unknown
     assert evaluate('-7 / 2', known) == -3 and evaluate('-7 % 2', known) == -1
+    assert evaluate('0 && 1', known) == 0 and evaluate('true || false', known) == 1
+
+
+def test_codex_review_1_group_decided_once_in_execution_order():
+    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>',
+             '0/F': '#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#if SWITCH\n#define __cpp_lib_X 2L\n'
+                    '#endif\n#endif'}
+    for value in ['1L', '2L']:
+        _, found = pair(files, 'H', '__cpp_lib_X', value)
+        assert not found['independent'] and 'witness' not in found
+    # #elif after a taken branch is never evaluated, even once its operand changes.
+    elif_ = '#ifndef __cpp_lib_X\n#define __cpp_lib_X 1L\n#elif __cpp_lib_X == 1\n#define __cpp_lib_X 2L\n#endif'
+    files['0/F'] = '#ifndef _F_G\n#define _F_G\n' + elif_ + '\n#endif'
+    data = classify(files, PREDEFINES, roots=['H'])['roots']['H']['macros']['__cpp_lib_X']
+    assert data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
+    # Unguarded, a second entry (only with SWITCH) does take the #elif: no witness.
+    files['0/F'] = elif_
+    data = classify(files, PREDEFINES, roots=['H'])['roots']['H']['macros']['__cpp_lib_X']
+    assert not data['pairs']['1L']['independent'] and not data['pairs']['2L']['independent']
+
+
+@pytest.mark.parametrize('test', ['_SELECT(0) || 1', 'OBJECT || 1', '(1 ? -1 : 0U) < 0', '(1 ? -1 : 0) < 0',
+                                  "'\\377' < 0", '0xFFFFFFFFFFFFFFFF > 0', '18446744073709551615 > 0'])
+def test_codex_review_2_3_unproven_operands_never_prove_an_edge(test):
+    files = {'0/H': '#define _SELECT(x) 1 ? 0 : x\n#define OBJECT 1 ? 0 : 0\n'
+                    '#if !SWITCH\n#include <F>\n#endif\n#if ' + test + '\n#include <F>\n#endif',
+             '0/F': '#define __cpp_lib_X 1L'}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L')
+    assert not found['independent'] and 'witness' not in found
+
+
+def test_compiler_predefine_values_only_single_operands():
+    predefines = dict(PREDEFINES, __SUM__='#define __SUM__ 1 + 1', __NEG__='#define __NEG__ (-2)')
+    files = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#if 2 * __SUM__ == 4\n#include <F>\n#endif',
+             '0/F': '#define __cpp_lib_X 1L'}
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L', predefines=predefines)
+    assert not found['independent']
+    files['0/H'] = files['0/H'].replace("2 * __SUM__ == 4", '2 * __NEG__ == -4')
+    _, found = pair(files, 'H', '__cpp_lib_X', '1L', predefines=predefines)
+    assert found['independent'] and 'witness' in found
 
 
 @pytest.mark.parametrize('hosted', ['__glibcxx_hosted', '__STDC_HOSTED__ + 0', 'UNDEFINED_PREDEFINE'])

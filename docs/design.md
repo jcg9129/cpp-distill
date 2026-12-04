@@ -819,11 +819,14 @@ soundness review; see
 "Revision after Codex review"). It needs an untainted root; an include chain
 from H to the target file F whose every edge is provably taken (each level a
 verified wrapper guard of its file or true under this build's compiler
-predefine values; fixed-false and unknown edges do not count), reading only
+predefine values; fixed-false and unknown edges do not count, and any
+unproven operand, call, character or unsigned literal, `?:` or overflow makes
+the whole test unknown, with no short-circuit rescue), reading only
 stable compiler inputs and macros completed lexically earlier in the same file;
 every reachable write of the name in F's content, as object-like integer
 literals with no reachable undef or unsupported write, with conditions that
-read only stable compiler inputs and settled macros and select one value. A
+read only stable compiler inputs and settled macros and select one value
+(conditional groups simulated once each, in execution order). A
 settled support macro has, in the **whole** build file set, only literal
 writes in one file content with compiler-input conditions and no undef or
 macro-stack pragma, and its writer is completed before the read by a taken

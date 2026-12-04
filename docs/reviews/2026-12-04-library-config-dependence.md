@@ -470,10 +470,15 @@ independent on a witness, per build and fail closed, when all of these hold:
 2. **Executable path.** A chain H → … → F in which every include edge is
    *provably taken*: each enclosing level is either a verified wrapper guard of
    that file (exactly one wrapper define in the file content) or evaluates to
-   true (three-valued `#if` evaluator using this build's compiler predefine
-   values and settled macros). Fixed-false or unknown edges do not count; calls
-   such as `__has_include`/`__has_builtin`, unsigned or overflowing arithmetic
-   are unknown. A file's body is completely processed at its first entry
+   true (`#if` evaluator using this build's compiler predefine values and
+   settled macros). Fixed-false or unknown edges do not count. Any unproven
+   operand makes the **whole** expression unknown, with no short-circuit
+   rescue: identifiers without a proven signed integer value, `defined` of a
+   name with unproven definedness, calls (`__has_include`, `__has_builtin`,
+   function-like macros), character literals, unsigned or out-of-range
+   literals, overflow, division by zero, `?:` and `,`. Compiler predefine
+   values count only for single-operand replacements (`N`, `-N`, `(N)`,
+   `(-N)` or another stable predefine). A file's body is completely processed at its first entry
    (wrapper guards are false only after that, `#pragma once` only blocks later
    entries), so each chain file is entered in every admitted configuration. Its
    edge conditions may read only stable compiler inputs and macros settled
@@ -485,8 +490,10 @@ independent on a witness, per build and fail closed, when all of these hold:
    definition of n, and F cannot include itself. Their conditions (wrapper
    guards and the own `#ifndef n` handled by simulation) read only stable
    compiler inputs and settled macros. Simulating the first and every later
-   processing of F determines one final literal; only that value can be
-   witnessed.
+   processing of F, with conditional groups decided once in execution order
+   (never reconstructed from the current macro state), determines one final
+   literal; only that value can be witnessed. A write inside an undecided
+   group fails closed.
 4. **Settled support macro** M at a read point in file X:
    - every write of M in the **whole audited file set of the build** is an
      object-like integer **literal** in one file content C (no aliases); no
@@ -554,13 +561,41 @@ header keys, 140 roots; audit 7.0 s (4.4 s before), 115 MB RSS:
   `<format>` with requirements `[_GLIBCXX_HOSTED]` only; chain
   `chrono → bits/chrono_io.h → format → charconv`, settled IEEE macros and
   `_GLIBCXX_HOSTED` from `bits/c++config.h`.
-- 4,455 witnessed pairs; 6,249 pairs flip with `_GLIBCXX_HOSTED` trusted
-  (the remainder from the tab-guard fix); no pair lost independence.
+- 4,455 witnessed pairs at `a2b8a0e`; 6,249 pairs flip with
+  `_GLIBCXX_HOSTED` trusted (the remainder from the tab-guard fix); no pair
+  lost independence. After the evaluator fixes below: 4,407 witnessed pairs
+  (48 lost, none gained), to_chars after `<chrono>`/`<format>` unchanged.
 - Empirical cross-check with real preprocessing (`g++ -nostdinc++` on the
   GCC 13 headers): every witnessed independent pair in 82 roots kept its value
   in 1,066 TUs under `-D_GLIBCXX_DEBUG`, `-D_GLIBCXX_USE_CXX11_ABI=0`,
   `-D_GLIBCXX_CONCEPT_CHECKS`, `-D_GLIBCXX_USE_DEPRECATED=0`,
   `-D_GLIBCXX_ASSERTIONS` and random earlier standard includes (0 violations).
+
+### Second Codex review (of `a2b8a0e`)
+
+Three P1 evaluator bugs, fixed fail closed and tested
+(`test_codex_review_1_group_decided_once_in_execution_order`,
+`test_codex_review_2_3_unproven_operands_never_prove_an_edge`,
+`test_evaluator_fails_closed_on_any_unproven_operand`,
+`test_compiler_predefine_values_only_single_operands`):
+
+1. Conditional tests were re-evaluated after their operands changed (a write
+   in `#ifndef n` after an earlier write defined n). The simulation now runs
+   conditional directives in order with a group stack, deciding each group and
+   `#elif` once.
+2. An unknown macro or call was an opaque scalar, so `unknown || 1` was proven
+   true although GCC expands first (`1 ? 0 : x || 1`). Now any unproven operand
+   poisons the whole expression; only `defined` of a name with proven
+   definedness is exempt.
+3. `?:` discarded the unselected operand's unsigned type. `?:` and `,` are now
+   unknown; unsigned and out-of-range literals already were, so all accepted
+   operands are signed intmax_t and no signed/unsigned mixing remains.
+
+On the local GCC 13.3 check this loses 48 of 4,455 witnessed pairs (for
+example `__cpp_lib_semaphore`, written under `__cpp_lib_atomic_wait ||
+_GLIBCXX_HAVE_POSIX_SEMAPHORE`, and `__cpp_lib_allocator_traits_is_always_equal`
+in 15 roots); `__cpp_lib_to_chars` after `<chrono>`/`<format>` stays
+independent with requirements `[_GLIBCXX_HOSTED]`.
 
 The production baseline is regenerated only by `library.yml` and reviewed as
 documented in `ci/library/README.md`.
