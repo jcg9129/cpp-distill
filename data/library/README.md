@@ -40,6 +40,9 @@ file-local resets even with a forwarding fallback, and standard agreement uses
 compatible target/dialect/argv partitions with snapshot compiler-input checks.
 Enabling this fact for CSES still requires corrected CI audit evidence and a
 reviewed baseline import; `library.json` is not rewritten locally.
+The form A witness for positive literal pairs (2026-12-04, e.g. GCC 13
+`__cpp_lib_to_chars` after `<chrono>`/`<format>`) likewise takes effect only
+after the CI regeneration and a reviewed import.
 
 The resolver applies the [§4.3.3](../../docs/design.md#433-library-feature-test-macro-facts-l1c)
 default-library Boolean, compiler-header identity and A9 union/conflict rules.

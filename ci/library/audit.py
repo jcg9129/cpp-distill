@@ -209,9 +209,12 @@ def wrapper_guards(instructions):
     stack, candidates = [], {}
     for i, (op, body) in enumerate(instructions):
         if op in ('if', 'ifdef', 'ifndef'):
+            # `#define G`, `#define G 1` or `#define G<blanks>1` (libstdc++
+            # spells four guards with a tab): the same preprocessing tokens.
             candidate = (body if op == 'ifndef' and re.fullmatch(NAME, body)
-                         and i + 1 < len(instructions)
-                         and instructions[i + 1] in (('define', body), ('define', body + ' 1')) else None)
+                         and i + 1 < len(instructions) and instructions[i + 1][0] == 'define'
+                         and re.fullmatch(re.escape(body) + r'(?:\s+1)?', instructions[i + 1][1])
+                         else None)
             stack.append([i, candidate])
         elif op in ('else', 'elif', 'elifdef', 'elifndef') and stack:
             stack[-1][1] = None
@@ -409,6 +412,606 @@ def reset_prefix(ws, *, require_coverage=True):
     return first
 
 
+UNDEFINED = ('undef',)
+EXPRESSION_TOKEN = re.compile(r"\s*(?:(?P<number>\.?[0-9](?:[eEpP][+-]|'?[0-9A-Za-z_.])*)|(?P<name>" + NAME +
+                              r")|(?P<char>'(?:\\.|[^'\\])*')|(?P<op>\|\||&&|==|!=|<=|>=|<<|>>|[-+*/%<>&|^!~?:,()]))")
+INTMAX = 1 << 63
+
+
+def holds(value):
+    return value is not None and value != 0
+
+
+def integer_value(token):
+    """Signed value of a preprocessing integer literal, else None (unsupported)."""
+    if not INTEGER.fullmatch(token) or re.search('[uU]', token):
+        return None  # Unsigned arithmetic is not modelled: fail closed.
+    digits = re.sub(r'(?:ll|LL|[lLzZ])\Z', '', token).replace("'", '')
+    if digits[:2] in ('0x', '0X'):
+        value = int(digits[2:], 16)
+    elif digits[:2] in ('0b', '0B'):
+        value = int(digits[2:], 2)
+    elif digits.startswith('0'):
+        value = int(digits, 8)
+    else:
+        value = int(digits)
+    return value if value < INTMAX else None
+
+
+def evaluate(expression, lookup):
+    """Three-valued `#if` evaluation: an int, or None when not determined.
+
+    lookup(name) returns UNDEFINED, ('def', value-or-None) or None (unknown).
+    Unknown operands make the result unknown unless short-circuiting decides
+    it. Calls, character literals, unsigned or overflowing arithmetic and
+    malformed expressions are unknown, never guessed.
+    """
+    tokens, position = [], 0
+    while position < len(expression):
+        match = EXPRESSION_TOKEN.match(expression, position)
+        if not match:
+            if expression[position:].strip():
+                return None
+            break
+        position = match.end()
+        kind = match.lastgroup
+        tokens.append((kind, match[kind]))
+    tokens.append(('end', None))
+    index = 0
+
+    def peek():
+        return tokens[index]
+
+    def take(expected=None):
+        nonlocal index
+        token = tokens[index]
+        if expected is not None and token[1] != expected:
+            raise ValueError
+        index += 1
+        return token
+
+    def checked(value):
+        return value if value is None or -INTMAX <= value < INTMAX else None
+
+    def primary():
+        kind, text = take()
+        if kind == 'number':
+            value = integer_value(text)
+            return value
+        if kind == 'char':
+            return None
+        if kind == 'op' and text == '(':
+            value = comma()
+            take(')')
+            return value
+        if kind == 'op' and text in ('!', '~', '-', '+'):
+            value = primary()
+            if value is None:
+                return None
+            return checked({'!': int(not value), '~': ~value, '-': -value, '+': value}[text])
+        if kind != 'name':
+            raise ValueError
+        if text == 'defined':
+            parenthesized = peek()[1] == '('
+            if parenthesized:
+                take('(')
+            kind, name = take()
+            if kind != 'name':
+                raise ValueError
+            if parenthesized:
+                take(')')
+            state = lookup(name)
+            return None if state is None else int(state != UNDEFINED)
+        if peek()[1] == '(':
+            # A call such as __has_include(...) or __has_builtin(...).
+            depth = 0
+            while True:
+                kind, value = take()
+                depth += (value == '(') - (value == ')')
+                if kind == 'end':
+                    raise ValueError
+                if depth == 0:
+                    return None
+        if text in ('true', 'false'):
+            return int(text == 'true')
+        state = lookup(text)
+        if state is None:
+            return None
+        return 0 if state == UNDEFINED else state[1]
+
+    def binary(operators, operand):
+        def parse():
+            left = operand()
+            while peek()[0] == 'op' and peek()[1] in operators:
+                operator = take()[1]
+                right = operand()
+                left = arithmetic(operator, left, right)
+            return left
+        return parse
+
+    def arithmetic(operator, left, right):
+        if left is None or right is None:
+            return None
+        if operator in ('/', '%'):
+            if right == 0:
+                return None
+            quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+            return checked(quotient if operator == '/' else left - right * quotient)
+        if operator in ('<<', '>>'):
+            if not 0 <= right < 63:
+                return None
+            return checked(left << right if operator == '<<' else left >> right)
+        return checked({'*': lambda: left * right, '+': lambda: left + right, '-': lambda: left - right,
+                        '<': lambda: int(left < right), '>': lambda: int(left > right),
+                        '<=': lambda: int(left <= right), '>=': lambda: int(left >= right),
+                        '==': lambda: int(left == right), '!=': lambda: int(left != right),
+                        '&': lambda: left & right, '^': lambda: left ^ right,
+                        '|': lambda: left | right}[operator]())
+
+    multiplicative = binary(('*', '/', '%'), primary)
+    additive = binary(('+', '-'), multiplicative)
+    shift = binary(('<<', '>>'), additive)
+    relational = binary(('<', '>', '<=', '>='), shift)
+    equality = binary(('==', '!='), relational)
+    bit_and = binary(('&',), equality)
+    bit_xor = binary(('^',), bit_and)
+    bit_or = binary(('|',), bit_xor)
+
+    def logical_and():
+        left = bit_or()
+        while peek()[1] == '&&':
+            take()
+            right = bit_or()
+            left = 0 if left == 0 or right == 0 else None if left is None or right is None else 1
+        return left
+
+    def logical_or():
+        left = logical_and()
+        while peek()[1] == '||':
+            take()
+            right = logical_and()
+            left = (1 if (left is not None and left != 0) or (right is not None and right != 0)
+                    else None if left is None or right is None else 0)
+        return left
+
+    def conditional():
+        test = logical_or()
+        if peek()[1] != '?':
+            return test
+        take()
+        yes = comma()
+        take(':')
+        no = conditional()
+        if test is None:
+            return yes if yes == no and yes is not None else None
+        return yes if test else no
+
+    def comma():
+        value = conditional()
+        while peek()[1] == ',':
+            take()
+            value = conditional()
+        return value
+
+    try:
+        value = comma()
+        if peek()[0] != 'end':
+            return None
+        return value
+    except (ValueError, IndexError):
+        return None
+
+
+def structure(text):
+    """Directive events with their enclosing conditional levels, or None.
+
+    A level is (start, branch, conditions, wrapper): the index of its `#if`,
+    the branch number, the tests that hold inside that branch (negated earlier
+    tests included) and the wrapper guard name of an unconditional
+    `#ifndef G` / `#define G` block.
+    """
+    instructions = directives(text)
+    wrappers = wrapper_guards(instructions)
+    stack, events = [], []
+    for i, (op, body) in enumerate(instructions):
+        if op in ('if', 'ifdef', 'ifndef'):
+            expression = body if op == 'if' else ('!' if op == 'ifndef' else '') + 'defined(' + body + ')'
+            stack.append([i, [expression], False, wrappers.get(i)])
+        elif op in ('elif', 'elifdef', 'elifndef', 'else'):
+            if not stack or stack[-1][2]:
+                return None
+            if op == 'else':
+                stack[-1][2] = True
+            else:
+                stack[-1][1].append(body if op == 'elif' else ('!' if op == 'elifndef' else '') + 'defined(' + body + ')')
+        elif op == 'endif':
+            if not stack:
+                return None
+            stack.pop()
+        elif op in ('define', 'undef', 'include', 'include_next', 'pragma'):
+            levels = []
+            for start, branches, otherwise, wrapper in stack:
+                tests = ['!(' + c + ')' for c in branches] if otherwise else \
+                        ['!(' + c + ')' for c in branches[:-1]] + [branches[-1]]
+                levels.append((start, len(branches) - 1 + otherwise, tuple(tests), wrapper))
+            events.append((i, op, body, tuple(levels)))
+    return None if stack else events
+
+
+class Witnesses:
+    """Positive-pair witnesses (form A) on one build's parsed header set.
+
+    Every proof here is root-independent and fails closed. Files are
+    identified by content: identical contents may be one physical file
+    (symlinks, `#pragma once` content comparison), so reachability and
+    per-spelling resolution are checked over all keys of a content.
+    """
+    # Trusted inputs a witness may read. Their writer must also be complete at
+    # the read, and the name stays a requirement that apply_trust can revoke.
+    TIMED_TRUSTED = frozenset({'_GLIBCXX_HOSTED'})
+
+    def __init__(self, files, writes, guards, resolve, predefines, blocked, compiler_inputs, unparsed):
+        self.files, self.writes, self.guards, self.resolve = files, writes, guards, resolve
+        self.predefines, self.blocked = predefines, set(blocked)
+        ids = {}
+        self.content = {k: ids.setdefault(files[k], len(ids)) for k in sorted(files)}
+        self.keys = {}
+        for key in sorted(files):
+            self.keys.setdefault(self.content[key], []).append(key)
+        self.unparsed_names = set()
+        for file in unparsed:
+            self.unparsed_names.update(re.findall(NAME, files[file]))
+        written = {n for n, ws in writes.items() if ws}
+        self.stable = set(compiler_inputs) - written - self.unparsed_names
+        self.stacked = set()  # names mentioned on any push_macro/pop_macro line
+        for text in set(files.values()):
+            if 'push_macro' in text or 'pop_macro' in text:
+                for line in text.splitlines():
+                    if 'push_macro' in line or 'pop_macro' in line:
+                        self.stacked.update(re.findall(NAME, line))
+        self._structure, self._targets, self._always, self._closure = {}, {}, {}, {}
+        self._completed, self._settled, self._edges = {}, {}, {}
+        self._compiler, self._found, self._reach = {}, {}, None
+
+    # ---- lexical structure and include resolution
+    def events(self, cid):
+        if cid not in self._structure:
+            text = self.files[self.keys[cid][0]]
+            try:
+                self._structure[cid] = structure(text)
+            except ValueError:
+                self._structure[cid] = None
+        return self._structure[cid]
+
+    def targets(self, key):
+        """{event index: target key or None}; WILD marks a computed include."""
+        if key not in self._targets:
+            result, events = {}, self.events(self.content[key])
+            for i, op, body, _ in events or ():
+                if op in ('include', 'include_next'):
+                    match = re.fullmatch(r'(?:<([^>\n]+)>|"([^"\n]+)")', body)
+                    spelling = match and (match[1] or match[2])
+                    if not match or spelling.startswith('/') or re.match(r'^[A-Za-z]:', spelling):
+                        result[i] = 'WILD'
+                    else:
+                        result[i] = self.resolve(spelling, key, op, bool(match[2]))
+            self._targets[key] = result
+        return self._targets[key]
+
+    def target_content(self, cid, index):
+        """Target content of include `index` for every spelling of cid, or None."""
+        found = {self.targets(key).get(index) for key in self.keys[cid]}
+        found = {t if t in (None, 'WILD') else self.content[t] for t in found}
+        return found.pop() if len(found) == 1 and not found & {None, 'WILD'} else None
+
+    def wrapper(self, cid, guard):
+        """A verified guard written by exactly one wrapper define of this content."""
+        return (guard in self.guards and
+                sum(op == 'define' and re.match(re.escape(guard) + r'\b', body) is not None
+                    for _, op, body, _ in self.events(cid)) == 1)
+
+    # ---- include-graph reachability over contents (fail closed on WILD)
+    def reaches(self, source, target):
+        if self._reach is None:
+            successors, wild = {}, set()
+            for key in self.files:
+                cid = self.content[key]
+                successors.setdefault(cid, set())
+                if self.events(cid) is None:
+                    wild.add(cid)
+                for t in self.targets(key).values():
+                    if t == 'WILD':
+                        wild.add(cid)
+                    elif t is not None:
+                        successors[cid].add(self.content[t])
+            # Tarjan's SCCs (iterative), then descendant bitsets in reverse topological order.
+            index, low, on, stack, component, order, counter = {}, {}, set(), [], {}, [], [0]
+            for root in successors:
+                if root in index:
+                    continue
+                work = [(root, iter(sorted(successors[root])))]
+                index[root] = low[root] = counter[0]; counter[0] += 1
+                stack.append(root); on.add(root)
+                while work:
+                    node, children = work[-1]
+                    child = next(children, None)
+                    if child is not None:
+                        if child not in index:
+                            index[child] = low[child] = counter[0]; counter[0] += 1
+                            stack.append(child); on.add(child)
+                            work.append((child, iter(sorted(successors[child]))))
+                        elif child in on:
+                            low[node] = min(low[node], index[child])
+                        continue
+                    work.pop()
+                    if work:
+                        low[work[-1][0]] = min(low[work[-1][0]], low[node])
+                    if low[node] == index[node]:
+                        number = len(order)
+                        members = []
+                        while True:
+                            member = stack.pop(); on.discard(member)
+                            component[member] = number
+                            members.append(member)
+                            if member == node:
+                                break
+                        order.append(members)
+            everything = (1 << len(order)) - 1
+            descendants = []
+            for number, members in enumerate(order):  # children complete first
+                bits = 1 << number
+                for member in members:
+                    if member in wild:
+                        bits = everything
+                    for child in successors[member]:
+                        if component[child] != number:
+                            bits |= descendants[component[child]]
+                descendants.append(bits)
+            self._reach = component, descendants
+        component, descendants = self._reach
+        return source == target or bool(descendants[component[source]] >> component[target] & 1)
+
+    def cyclic(self, cid):
+        return self.events(cid) is None or any(
+            t == 'WILD' or self.reaches(self.content[t], cid)
+            for key in self.keys[cid] for t in self.targets(key).values() if t is not None)
+
+    # ---- values
+    def compiler(self, name, seen=frozenset()):
+        """State of a stable compiler input: never written by any header."""
+        if name not in self.stable:
+            return None
+        if not isinstance(self.predefines, dict):
+            return ('def', None) if name in self.predefines else (None if name == '__cplusplus' else UNDEFINED)
+        if name not in self.predefines:
+            return None if name == '__cplusplus' else UNDEFINED
+        key = (name, seen)
+        if key not in self._compiler:
+            match = re.fullmatch(r'#define ' + re.escape(name) + r' (.*)', self.predefines[name])
+            value = None
+            if match and name not in seen and len(seen) < 8:
+                value = evaluate(match[1], lambda n: self.compiler(n, seen | {name}))
+            self._compiler[key] = ('def', value)
+        return self._compiler[key]
+
+    def simulate(self, cid, name, lookup_at, first, state, alias=None):
+        """Apply this content's writes of name for one processing of its body.
+
+        Wrapper-guarded levels hold exactly at the first processing. Returns
+        (determined, state); state is UNDEFINED or ('def', value, literal).
+        """
+        for i, op, body, levels in self.events(cid):
+            if op not in ('define', 'undef') or not re.match(re.escape(name) + r'(?![A-Za-z_0-9])', body):
+                continue
+            active = True
+            for depth, (start, _, tests, wrapper) in enumerate(levels):
+                if wrapper and self.wrapper(cid, wrapper):
+                    holds = int(first)
+                else:
+                    def lookup(n):
+                        return state if n == name else lookup_at(n, cid, start, levels[:depth])
+                    values = [evaluate(t, lookup) for t in tests]
+                    if 0 in values:
+                        holds = 0
+                    elif None in values:
+                        return False, None
+                    else:
+                        holds = 1
+                if not holds:
+                    active = False
+                    break
+            if active:
+                value = body[len(name):].strip()
+                if op == 'undef':
+                    state = UNDEFINED
+                elif alias is not None and value == alias[0]:
+                    state = ('def', alias[1], value)
+                else:
+                    number = integer_value(value) if INTEGER.fullmatch(value) else None
+                    if number is None:
+                        return False, None
+                    state = ('def', number, value)
+        return True, state
+
+    def settled(self, name):
+        """(writer content, final state) of a support macro with one value, or None.
+
+        Every write of the name in the whole build is an object-like integer
+        literal in one content whose own conditions read only stable compiler
+        inputs (or the name itself); no header undefines it; its final state
+        is a fixed point of re-entry. `_GLIBCXX_HOSTED` may instead alias one
+        stable compiler input, since its value is the trusted input itself.
+        """
+        if name in self._settled:
+            return self._settled[name]
+        result = None
+        ws = self.writes.get(name, [])
+        if (re.match(r'__|_[A-Z]', name) and ws and name not in self.blocked and name not in self.predefines
+                and name not in self.stable and name not in self.stacked and name not in self.unparsed_names
+                and all(w['value'] is not None and not w['function_like'] for w in ws)
+                and len({self.content[w['file']] for w in ws}) == 1):
+            cid = self.content[ws[0]['file']]
+            aliases = {w['value'] for w in ws if not INTEGER.fullmatch(w['value'])}
+            alias = None
+            if aliases and name in self.TIMED_TRUSTED and len(aliases) == 1:
+                body = next(iter(aliases))
+                state = self.compiler(body) if re.fullmatch(NAME, body) else None
+                if state and state != UNDEFINED and state[1] is not None:
+                    alias = (body, state[1])
+            if (not aliases or alias) and not self.cyclic(cid):
+                def lookup_at(n, *_):
+                    return self.compiler(n)
+                ok, first = self.simulate(cid, name, lookup_at, True, UNDEFINED, alias)
+                if ok and self.simulate(cid, name, lookup_at, False, first, alias) == (True, first):
+                    result = (cid, first)
+        self._settled[name] = result
+        return result
+
+    # ---- completion: contents completely processed before a point
+    def always_edges(self, cid):
+        """Includes executed at the first processing of every spelling of cid."""
+        if cid not in self._always:
+            result = []
+            for i, op, _, levels in self.events(cid) or ():
+                if op in ('include', 'include_next') and all(
+                        (wrapper and self.wrapper(cid, wrapper)) or
+                        all(holds(evaluate(t, self.compiler)) for t in tests)
+                        for _, _, tests, wrapper in levels):
+                    target = self.target_content(cid, i)
+                    if target is not None:
+                        result.append(target)
+            self._always[cid] = result
+        return self._always[cid]
+
+    def closure(self, cid):
+        if cid not in self._closure:
+            seen, pending = set(), [cid]
+            while pending:
+                c = pending.pop()
+                if c not in seen:
+                    seen.add(c)
+                    pending.extend(self.always_edges(c))
+            self._closure[cid] = frozenset(seen)
+        return self._closure[cid]
+
+    def completed(self, cid, index, prefix):
+        """Contents certainly processed completely before event `index` of cid.
+
+        An include lexically earlier in the same entry (sharing the reader's
+        enclosing branches, other levels wrapper guards or provably true)
+        whose target cannot reach cid: the target is then entered now or was
+        entered earlier, and it cannot be on the include stack at the read.
+        """
+        shape = tuple((s, b) for s, b, _, _ in prefix)
+        key = (cid, index, shape)
+        if key not in self._completed:
+            result = set()
+            for i, op, _, levels in self.events(cid) or ():
+                if i >= index or op not in ('include', 'include_next'):
+                    continue
+                shared = 0
+                while shared < min(len(levels), len(shape)) and levels[shared][:2] == shape[shared]:
+                    shared += 1
+                if not all((wrapper and self.wrapper(cid, wrapper)) or
+                           all(holds(evaluate(t, self.compiler)) for t in tests)
+                           for _, _, tests, wrapper in levels[shared:]):
+                    continue
+                target = self.target_content(cid, i)
+                if target is not None and not self.reaches(target, cid):
+                    result |= self.closure(target)
+            self._completed[key] = frozenset(result)
+        return self._completed[key]
+
+    def reader(self, used):
+        """lookup_at for chain edges and target writes: stable inputs, settled
+        support macros and timed trusted inputs whose writer is complete."""
+        def lookup_at(name, cid, index, prefix):
+            state = self.compiler(name)
+            if state is not None:
+                return state
+            settled = self.settled(name)
+            if settled and settled[0] in self.completed(cid, index, prefix):
+                used.add(name)
+                return settled[1][:2]
+            return None
+        return lookup_at
+
+    def executable(self, cid):
+        """[(event index, target content, names read)] for includes taken at the
+        first processing of every spelling of cid, in every configuration."""
+        if cid not in self._edges:
+            result = []
+            for i, op, _, levels in self.events(cid) or ():
+                if op not in ('include', 'include_next'):
+                    continue
+                used, ok = set(), True
+                lookup_at = self.reader(used)
+                for depth, (start, _, tests, wrapper) in enumerate(levels):
+                    if wrapper and self.wrapper(cid, wrapper):
+                        continue
+                    if not all(holds(evaluate(t, lambda n: lookup_at(n, cid, start, levels[:depth])))
+                               for t in tests):
+                        ok = False
+                        break
+                target = self.target_content(cid, i) if ok else None
+                if target is not None:
+                    result.append((i, target, frozenset(used)))
+            self._edges[cid] = result
+        return self._edges[cid]
+
+    def target(self, cid, name):
+        """(literal, names read) after processing this content's writes of name."""
+        key = (cid, name)
+        if key not in self._found:
+            result = None
+            events = self.events(cid)
+            if events is not None and not self.cyclic(cid) and name not in self.stacked:
+                used = set()
+                lookup_at = self.reader(used)
+                ok, first = self.simulate(cid, name, lookup_at, True, UNDEFINED)
+                again = self.simulate(cid, name, lookup_at, False, first) if ok else (False, None)
+                if ok and again == (True, first) and first != UNDEFINED:
+                    result = (first[2], frozenset(used))
+            self._found[key] = result
+        return self._found[key]
+
+    def prove(self, start, writes, name, value):
+        """Witness for (start, name, value), or None; writes are all reachable writes."""
+        if (name in self.blocked or name in self.predefines or not writes or
+                any(w['value'] is None or w['function_like'] or not INTEGER.fullmatch(w['value'])
+                    for w in writes)):
+            return None
+        contents = {self.content[w['file']] for w in writes}
+        if len(contents) != 1:
+            return None
+        cid = contents.pop()
+        found = self.target(cid, name)
+        if found is None or found[0] != value:
+            return None
+        # Breadth-first executable chain over spellings, edges proven per content.
+        parents, pending = {start: None}, deque([start])
+        while pending:
+            key = pending.popleft()
+            if self.content[key] == cid:
+                chain, used = [], set(found[1])
+                while key is not None:
+                    chain.append(key)
+                    parent = parents[key]
+                    if parent is not None:
+                        used |= parent[1]
+                    key = parent and parent[0]
+                chain.reverse()
+                return dict(chain=chain,
+                            settled={n: self.keys[self.settled(n)[0]][0] for n in sorted(used)},
+                            trusted=sorted(used & self.TIMED_TRUSTED))
+            for i, target, used in self.executable(self.content[key]):
+                actual = self.targets(key).get(i)
+                if actual not in (None, 'WILD') and actual not in parents:
+                    parents[actual] = (key, used)
+                    pending.append(actual)
+        return None
+
+
 def classify(files, predefines, blocked=frozenset(), *, roots=None, trusted_inputs=None,
              integer_names=None):
     """Audit fresh TUs rooted at the requested search-relative header spellings.
@@ -501,6 +1104,7 @@ def classify(files, predefines, blocked=frozenset(), *, roots=None, trusted_inpu
     # actual installed writes establish their role (a prefix is insufficient).
     request_roles = {n for n, ws in writes.items() if n.startswith('__glibcxx_want_')
                      and any(w['value'] in ('', None) for w in ws)} - set(predefines) - set(blocked)
+    witnesses = None
 
     def plumbing(name):
         return (name in requests or name.startswith('__glibcxx_') and
@@ -572,6 +1176,7 @@ def classify(files, predefines, blocked=frozenset(), *, roots=None, trusted_inpu
         for file in sorted(reached):
             for w in file_writes[file]:
                 local.setdefault(w['name'], []).append(w)
+        reachable_writes = {n: list(ws) for n, ws in local.items()}
         # Prove resets separately in each writer file. In particular cfloat's
         # fallback must not invalidate float.h's covered initial reset.
         resets = []
@@ -723,6 +1328,22 @@ def classify(files, predefines, blocked=frozenset(), *, roots=None, trusted_inpu
                                               requirements=sorted(bad | ({'<nonliteral-or-undef>'} if invalid else set())),
                                               unrecognised=sorted(bad | ({'<nonliteral-or-undef>'} if invalid else set())))
                                        for v, (deps, bad) in sorted(pairs.items())})
+            # Form A witness: a positive literal pair may be independent on one
+            # executable chain to its only writer file, whose writes read only
+            # stable compiler inputs and settled support macros. Everything
+            # else above (absence, identity, defaults, resets) keeps the union.
+            for value, pair in macros[name]['pairs'].items():
+                if not pair['requirements'] or unknown:
+                    continue
+                if witnesses is None:
+                    witnesses = Witnesses(files, writes, guards, resolve, predefines, blocked,
+                                          compiler_inputs, unparsed)
+                found = witnesses.prove(start, reachable_writes[name], name, value)
+                if found is not None and set(found['trusted']) < set(pair['requirements']):
+                    pair['union_requirements'] = pair['requirements']
+                    pair['requirements'], pair['unrecognised'] = list(found['trusted']), list(found['trusted'])
+                    pair['independent'] = not found['trusted']
+                    pair['witness'] = found
         results[root] = dict(macros=macros, taint=sorted(unknown), reset_prefixes=sorted(resets),
                             condition_macros={n: sorted(expand(n)) for n in sorted(condition_names & local.keys())
                                               if n in targets or n.startswith('__glibcxx_')})

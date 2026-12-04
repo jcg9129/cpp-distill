@@ -809,7 +809,31 @@ value macros are followed through all writes reachable from H and their
 conditions; a prefix alone grants no exemption. Undefined request alternatives
 are known false only when installed writes establish their internal request
 role. Include-edge conditions on **all** paths from H to the definition's file
-propagate transitively, including conditional alternatives and cycles. Paths
+propagate transitively, including conditional alternatives and cycles, and are
+recorded for every write; this all-path union alone decides absence, identity,
+`default` classifications, `<reset-undef>` and taint. A **positive literal
+pair** whose union is not empty may additionally be independent on a **form A
+witness** in that build (user, 2026-12-04, "Narrow GCC 13 rule", after a Codex
+soundness review; see
+[`reviews/2026-12-04-library-config-dependence.md`](reviews/2026-12-04-library-config-dependence.md),
+"Revision after Codex review"). It needs an untainted root; an include chain
+from H to the target file F whose every edge is provably taken (each level a
+verified wrapper guard of its file or true under this build's compiler
+predefine values; fixed-false and unknown edges do not count), reading only
+stable compiler inputs and macros completed lexically earlier in the same file;
+every reachable write of the name in F's content, as object-like integer
+literals with no reachable undef or unsupported write, with conditions that
+read only stable compiler inputs and settled macros and select one value. A
+settled support macro has, in the **whole** build file set, only literal
+writes in one file content with compiler-input conditions and no undef or
+macro-stack pragma, and its writer is completed before the read by a taken
+include whose target cannot reach the reading file. Files are identified by
+content. `_GLIBCXX_HOSTED` may be read under the same timing proof and may
+alias one compiler predefine; it remains the trusted input below. The pair's
+requirements become the trusted inputs the witness used (so trust revocation
+still applies); the union is kept as `union_requirements` and the witness is
+recorded. Request-gated writes (`__glibcxx_want_*`, GCC 14+) get no witness.
+A9 is unchanged and no assumption is added. Paths
 from other roots cannot contribute. Classification is per root and literal
 value; it is never a library-wide property of a name. Compiler-looking names
 written in H's closure or overridden by command/startup definitions lose
@@ -868,7 +892,9 @@ dependencies fail closed, except for the narrowly justified inputs below.
 Native-model names are excluded from trusted compiler inputs under native flags. Unsupported
 replacement forms and unresolved computed includes also fail closed; they
 may reduce coverage and are visible in reports. Whole-file guards and nested
-`#ifndef X` / `#define X` wrappers carry textual evidence. All installed writes must have the matching guard role and
+`#ifndef X` / `#define X` wrappers carry textual evidence; the wrapper define
+is `#define X`, `#define X 1` or `#define X` followed by any blanks and `1`
+(libstdc++ spells four guards with a tab). All installed writes must have the matching guard role and
 identical file contents (aliases are allowed); conflicting writes,
 undefinitions and command/startup overrides revoke guard trust. Only the
 wrapper's actual negative test is exempted, never arbitrary positive/value
