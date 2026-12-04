@@ -1770,7 +1770,9 @@ Eligibility is decided from the AST before retention and does not depend on it:
   recursively portable (with cycle detection), and the qualifier's arguments
   must satisfy the argument rule. Only this member lookup may defer from the
   pattern to the instances;
-  library members, non-constexpr members and functions get no such exception.
+  enumerators, library members, non-constexpr members and functions get no such
+  exception. Every deferred resolution must pass the specialization-selection
+  check above.
   Also admitted: user concepts with portable constraint expressions;
   *trivial accessors*: a call to a `constexpr` (not `consteval`) user
   function, either a static member function or a namespace-scope function,

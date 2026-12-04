@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     { std::ofstream f(work.path/"system.hpp"); f << "template<class T> void library(T& x){x.template hook<int>();}\n"
         "template<template<bool>class T> struct Library{};\n"; }
     { std::ofstream f(work.path/"ctad-system.hpp"); f << "template<class T> void dormant_system(T t){X x(t);}\n"; }
-    { std::ofstream f(work.path/"ctad-unknown-system.hpp"); f << "template<template<class>class C,class T>void dormant_system(T t){C x(t);}\n"; }
+    { std::ofstream f(work.path/"ctad-parameter-system.hpp"); f << "template<template<class>class C,class T>void dormant_system(T t){C x(t);}\n"; }
     auto command = take(parseCompileCommand({"g++","-std=c++20","empty.cpp"},work.path));
     ProbeOptions probe; probe.temporaryRoot = work.path;
     const auto configuration = take(probeConfiguration(command,"D3h test",probe));
@@ -113,6 +113,8 @@ int main(int argc, char** argv) {
     test("dependent user constexpr member", "template<class T>struct Flag{static constexpr bool flag=false;};"+memberCtor+"X<Flag<void>> x;int main(){}","would-remove");
     test("constrained selected member specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>requires(sizeof(long)==8)struct Flag<T>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(!Flag<T>::value){}};X<bool> x;int main(){}","member specialization selection");
     test("constrained competing member specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>requires(sizeof(long)==4)struct Flag<T>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}","member specialization selection");
+    test("deferred enumerator specialization selection","template<class T>struct Pick{enum{value=0};};template<class T>requires(sizeof(long)==8)struct Pick<T>{enum{value=1};};template<class T>struct X{X(){} X(int)requires(Pick<T>::value==0){}};X<bool>x;int main(){}","deferred member is not a user static constexpr data member");
+    test("deferred enumerator primary","template<class T>struct Pick{enum{value=0};};template<class T>struct X{X(){} X(int)requires(Pick<T>::value!=0){}};X<bool>x;int main(){}","deferred member is not a user static constexpr data member");
     test("late declared member partial specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}template<class T>struct Flag<T*>;","member specialization selection");
     test("late declared member explicit specialization","template<class T>struct Flag{static constexpr bool value=false;};template<class T>struct X{X(){} X(int)requires(Flag<T>::value){}};X<bool> x;int main(){}template<>struct Flag<double>;","member specialization selection");
     test("member template competing partial","template<class T>struct Outer{template<class U>struct Inner{static constexpr bool value=false;};};template<class T>template<class U>requires(sizeof(long)==4)struct Outer<T>::Inner<U>{static constexpr bool value=true;};template<class T>struct X{X(){} X(int)requires(T::value){}};X<Outer<bool>::Inner<bool>> x;int main(){}","member specialization selection");
@@ -199,10 +201,23 @@ int main(int argc, char** argv) {
     test("ctad-alias-uninstantiated-body",ctadClass+"template<class T>using Alias=X<T>;X<int>x;template<class T>void f(T t){Alias y(t);}int main(){}","class template argument deduction");
     test("ctad-alias-chain",ctadClass+"template<class T>using A=X<T>;template<class T>using Alias=A<T>;Alias x(1);int main(){}","class template argument deduction");
     test("ctad-does-not-taint-other-template",ctadClass+"template<class T>struct Y{Y(T){}};Y y(1);X<int>x;int main(){}","would-remove");
-    const std::string unknownCtad = "template<template<class>class C,class T>void f(T t){C x(t);}";
-    test("ctad-unresolved-template-keeps-all",ctadClass+"template<bool B>struct Y{Y(){} Y(int)requires(B){}};X<int>x;Y<false>y;"+unknownCtad+"int main(){}","class template argument deduction: unresolved target",2);
-    test("ctad-unresolved-template-keeps-partial","template<class T>struct X{};template<class T>struct X<T*>{X(){} X(int)requires(false){}};X<int*>x;"+unknownCtad+"int main(){}","class template argument deduction: unresolved target");
-    test("ctad-unresolved-system-template",ctadClass+"\n#include <ctad-unknown-system.hpp>\nX<int>x;int main(){}","class template argument deduction: unresolved target");
+    const std::string parameterCtad = "template<template<class>class C,class T>void f(T t){C x(t);}";
+    test("ctad-parameter-no-arguments",ctadClass+"template<bool B>struct Y{Y(){} Y(int)requires(B){}};X<int>x;Y<false>y;"+parameterCtad+"int main(){}","would-remove",2);
+    test("ctad-parameter-no-arguments-partial","template<class T>struct X{};template<class T>struct X<T*>{X(){} X(int)requires(false){}};X<int*>x;"+parameterCtad+"int main(){}","would-remove");
+    test("ctad-system-parameter-no-arguments",ctadClass+"\n#include <ctad-parameter-system.hpp>\nX<int>x;int main(){}","would-remove");
+    test("ctad-system-parameter-user-argument",ctadClass+"\n#include <ctad-parameter-system.hpp>\nX<int>x;int main(){dormant_system<X>(1);}","class template argument deduction");
+    test("ctad-parameter-uninstantiated-argument",ctadClass+parameterCtad+"template<class T>void unused(){f<X>(T{});}X<int>x;int main(){}","class template argument deduction");
+    test("template-argument-without-ctad",ctadClass+"template<template<class>class C>struct Holder{};Holder<X>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-alias-template-default",ctadClass+parameterCtad+"template<template<class>class C=X>using Holder=int;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-class-default",ctadClass+parameterCtad+"template<template<class>class C=X>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-function-default",ctadClass+parameterCtad+"template<template<class>class C=X>void unused();X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-alias-default",ctadClass+parameterCtad+"template<class T>using A=X<T>;template<template<class>class C=A>struct Holder{};X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-explicit-alias",ctadClass+parameterCtad+"template<class T>using A=X<T>;template<template<class>class C>struct Holder{};Holder<A> h;X<int>x;int main(){}","class template argument deduction");
+    test("ctad-parameter-nondeducible-aliases",ctadClass+parameterCtad+"template<class T>using Member=typename T::type;template<class T>using Chain=Member<T>;template<class T>using Value=decltype(sizeof(T));template<template<class>class...C>struct Holder{};Holder<Member,Chain,Value>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-unrelated-argument",ctadClass+parameterCtad+"template<class T>struct Y{};template<template<class>class C>struct Holder{};Holder<Y>h;X<int>x;int main(){}","would-remove");
+    test("ctad-parameter-late-argument",parameterCtad+ctadClass+"template<template<class>class C>struct Holder{};Holder<X>h;X<int>x;int main(){}","class template argument deduction");
+    { std::ofstream f(work.path/"ctad-argument-system.hpp"); f << "template<template<class>class C=X>struct SystemHolder{};\n"; }
+    test("ctad-parameter-system-default",ctadClass+"\n#include <ctad-parameter-system.hpp>\n#include <ctad-argument-system.hpp>\nX<int>x;int main(){}","class template argument deduction");
     const std::string ctadDerived = "template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(){} D(T){}};";
     test("derived-explicit-guide-no-ctad",ctadDerived+"D(int)->D<int>;D<int>d;int main(){}","would-remove");
     test("derived-implicit-guides-alias-no-ctad",ctadDerived+"template<class T>using Alias=D<T>;Alias<int>d;int main(){}","would-remove");

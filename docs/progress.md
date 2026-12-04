@@ -1882,3 +1882,92 @@ Python caches (21 paths, listed in `ctad/cleanup.json`). Kept the original
 `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz` tarball and the final reports,
 measurement/verification JSON, diagnostic evidence and logs. No untracked
 repository files remain; `git diff --check` passes. No commit was made.
+
+### D3h template-template CTAD targets and D3g deferred enumerators
+
+Supersedes the global-uncertainty result in the preceding CTAD notes.
+A deduction placeholder naming a template-template parameter, including a
+qualified/dependent name rooted in one, now uses the class/alias templates
+passed as template-template arguments anywhere in the translation unit. The
+existing constructor traversal collects that set once, including system code,
+uninstantiated code, explicit/default arguments, argument packs and instantiated
+class/variable/function specialization arguments. Targets are applied after the
+traversal, so arguments written after a placeholder count too. Alias chains
+still resolve to their underlying class template. Aliases for dependent member
+types or `decltype` expressions, commonly passed to standard detection helpers,
+are not deducible templates and contribute no class target. Only unclassifiable
+template names retain the global unknown-target fallback. Merely passing a
+template argument still establishes no deduction without a placeholder.
+
+Deferred dependent qualified names now retain their identifier locations through
+substitution in both D3g and D3h. Each resolved lookup must name a user static
+constexpr data member and pass `memberSelection()` before the general expression
+whitelist can admit it. Deferred enumerators stay tainted even when their chosen
+initializer is portable, including the LP64/LLP64-sensitive constrained `Pick<T>`
+example from review. Ordinary nondeferred enumerators retain their existing
+initializer checks. Design §4.7 explicitly excludes enumerators from this lookup
+exception.
+
+Added 14 D3h fixtures (12 CTAD cases and two enumerator cases), updated three
+existing template-template placeholder expectations, and added two D3g fixtures.
+Coverage includes unused system placeholders, actual system-template deduction
+with the user class, unrelated arguments, uninstantiated uses, late arguments,
+class/function/alias defaults, alias chains, non-deducible aliases, system
+defaults, arguments without any deduction, and both primary-only and constrained
+partial-specialization enumerators. Enabled/disabled retention inputs and output
+comparisons remain in the fixtures; D3h remains report-only.
+
+Re-ran the four top-tree examples at public ATL
+`bb7c6878d438dc5871bb76d60e25065b03f8d25a`, freshly cloned into
+`~/.cache/distill-build/ctad/atl`, with `--judge cses --no-line-markers`:
+
+| Example | D3h would-remove / kept | D3g kept / replaced | Remaining D3h kept reasons |
+| --- | ---: | ---: | --- |
+| basic | 0 / 12 | 55 / 9 | No dead conjunct: portability/class-name checks below |
+| subtree | 0 / 12 | 55 / 6 | Same as basic |
+| path | 0 / 12 | 61 / 0 | All 12: system instantiation via `atl::detail::top_tree_impl::top_tree_impl<...>`, `top_tree_engine.hpp:1442` |
+| diameter | 0 / 12 | 58 / 6 | Same as basic |
+
+For basic/subtree/diameter, the eight flag/range constructors retain strict
+`builtin integer identity` taint in `has_tags`/`has_reverse_callable`; the four
+range constructors also report the unregistered library trait
+`std::constructible_from`. The two ready-made-cluster constructors report
+`top_clusters::is_ready_made` and `std::default_initializable` library-trait
+rejections (the range overload also has flag/constructibility taint). The two
+variadic constructors report integer-identity taint in
+`is_commutative`/`has_edge_values` and `conjunct names class` for
+`top_tree_constructible<top_tree_impl, Args...>`. No unresolved-CTAD or inherited
+CTAD reason remains in any example. D3g kept/replaced counts are unchanged.
+
+All four generated sources compiled with native GCC 15.2.0 and matched their
+checked-in `.out` files. The CSES profile selects C++23; judge-target compiler
+checks remain skipped on this ARM64 VM because the profile targets x86-64.
+Exact commands, all constructor reasons, D3g counts and output comparisons are
+in `~/.cache/distill-build/ctad/measurements-narrow.json`, beside the four
+`*-narrow.report` files and logs. The temporary diagnostic capture identified
+non-deducible system aliases; no diagnostic instrumentation remains in source.
+
+Validation used the retained SHA256-verified LLVM **23.1.5 Linux ARM64 SDK**
+(`5ca712f18c710592a8fa89758246a6b6cbdbd16c1fbd5f12c7f5bcdf35fe06de`),
+Clang **22.1.8**, LLD, `-O1 -DNDEBUG`, `-j2` and six-GiB address-space caps.
+Configure/build/full-suite hard limits were 180/900/1,200 seconds. The full run
+used `ctest --timeout 400 -j2`, with `discarded_arms` marked `RUN_SERIAL` only
+in the generated build configuration; all individual test timeouts are unchanged.
+Corpus runs/builds/programs also had hard timeouts.
+
+Final full CTest: **115/115 passed, zero failures**, **429.10 seconds**.
+This includes **173/173 D3h cases**, **330/330 D3g cases**, **149/149 extraction
+cases**, **117/117 extraction-model cases** (1,102 checks), **30/30 GCC/Clang
+arm pipeline fixtures**, and **75/75 CLI cases** (651 checks). The three unit
+entries total **383 passes**, zero failures and three platform skips (368 +
+10 + 5 passes). The isolated arm suite in the full run took **86.15 seconds**
+under its unchanged 120-second limit. Full test output and exact totals are in
+`ctad/ctest-narrow{,-details}.log`, `ctad/ctest-narrow.xml` and
+`ctad/verification-narrow.json`.
+
+Removed `ctad/{build,sdk,atl,tmp}`, all eight generated corpus sources/binaries,
+the intermediate diagnostic report and both repository Python cache directories
+(15 paths, listed in `ctad/cleanup-narrow.json`). Kept the original SDK tarball
+at `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, final reports, diagnostic
+logs and measurement/verification records. No untracked repository files remain;
+`git diff --check` passes. No commit was made.

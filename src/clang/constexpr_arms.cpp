@@ -1069,6 +1069,9 @@ struct Portable {
   // Only pattern checking can defer dependent static-member lookup. Every
   // valued/substituted expression must resolve and certify the actual member.
   bool deferMembers = false;
+  // Identifier locations survive substitution and keep deferred lookups out
+  // of the broader enumerator/variable whitelist.
+  std::set<unsigned> deferredMembers;
   std::string reason;
   std::set<const Decl*> locals, parameters;
   explicit Portable(Analysis& x) : a(x) {}
@@ -1761,6 +1764,13 @@ struct Portable {
     if (const auto* c = dyn_cast<ConditionalOperator>(e)) return expr(c->getCond()) && expr(c->getTrueExpr()) && expr(c->getFalseExpr());
     if (const auto* d = dyn_cast<DeclRefExpr>(e)) {
       const auto* decl = d->getDecl();
+      if (deferredMembers.contains(d->getLocation().getRawEncoding())) {
+        const auto* member = dyn_cast<VarDecl>(decl);
+        if (!member) return fail("deferred member is not a user static constexpr data member");
+        if (!a.user(member->getLocation()) || !member->isStaticDataMember() || !member->isConstexpr())
+          return fail("variable");
+        if (!memberSelection(member->getDeclContext())) return false;
+      }
       if (integerLimit(decl)) return limitSpelling(d);
       if (!sourceQualifier(d->getQualifierLoc())) return false;
       if (decl->getName() == "value") {
@@ -1849,8 +1859,10 @@ struct Portable {
       }
       const auto qualifier = dep->getQualifier();
       if (deferMembers && !dep->hasExplicitTemplateArgs() && qualifier && qualifier.getAsType() &&
-          qualifier.getAsType()->isDependentType())
+          qualifier.getAsType()->isDependentType()) {
+        deferredMembers.insert(dep->getLocation().getRawEncoding());
         return sourceQualifier(dep->getQualifierLoc());
+      }
       return fail("dependent member access");
     }
     return fail(isa<RequiresExpr>(e) ? "requires-expression" : isa<LambdaExpr>(e) ? "lambda" : std::string("expression ") + e->getStmtClassName());
@@ -2134,7 +2146,7 @@ void decide(Analysis& a) {
         if (!portable.expr(s->getCond())) reason = portable.reason;
         else {
           for (const auto& i : instances) if (i.value >= 0) {
-            Portable resolved(a); resolved.deferMembers = false;
+            Portable resolved(a); resolved.deferredMembers = portable.deferredMembers;
             if (!resolved.expr(i.stmt->getCond())) { reason = resolved.reason; break; }
             portable.parameters.insert(resolved.parameters.begin(),resolved.parameters.end());
             portable.categoryOnly &= resolved.categoryOnly;
@@ -2199,7 +2211,8 @@ public:
   std::vector<Inheriting> inheriting;
   std::set<const FunctionDecl*> specialized, friends;
   bool unknownInheritingConstructors = false;
-  bool unknownDeduction = false;
+  bool unknownDeduction = false, parameterDeduction = false;
+  std::set<const TemplateDecl*> templateArguments;
   explicit Constructors(Analysis& analysis) : a(analysis) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
@@ -2276,6 +2289,7 @@ public:
         deduction.insert(constructorPattern(c->getTemplatedDecl()));
         return;
       }
+      if (isa<TemplateTemplateParmDecl>(t)) { parameterDeduction = true; return; }
       const auto* alias = dyn_cast<TypeAliasTemplateDecl>(t);
       if (!alias) break;
       const auto underlying = alias->getTemplatedDecl()->getUnderlyingType();
@@ -2287,15 +2301,71 @@ public:
         deduction.insert(constructorPattern(r));
         return;
       }
-      break;
+      // Aliases such as typename T::value_type or decltype(expr) are passed
+      // to detection helpers too, but are not deducible templates. They do
+      // not contribute any class constructor to the possible CTAD targets.
+      return;
     }
     unknownDeduction = true;
+  }
+  bool parameterRoot(TemplateName name) {
+    if (isa_and_nonnull<TemplateTemplateParmDecl>(name.getAsTemplateDecl()) ||
+        name.getAsSubstTemplateTemplateParmPack()) return true;
+    // Qualified/dependent names can retain their parameter root in a
+    // specialization in the qualifier, rather than as a TemplateDecl.
+    return parameterQualifier(name.getQualifier());
+  }
+  bool parameterQualifier(NestedNameSpecifier q) {
+    if (q.getKind() != NestedNameSpecifier::Kind::Type) return false;
+    if (const auto* type = q.getAsType()) {
+      if (const auto* spec = dyn_cast<TemplateSpecializationType>(type))
+        return parameterRoot(spec->getTemplateName());
+      if (const auto* dep = dyn_cast<DependentNameType>(type))
+        return parameterQualifier(dep->getQualifier());
+    }
+    return false;
+  }
+  void templateArgument(const TemplateArgument& arg) {
+    if (arg.getKind() == TemplateArgument::Pack) {
+      for (const auto& element : arg.pack_elements()) templateArgument(element);
+      return;
+    }
+    if (arg.getKind() != TemplateArgument::Template && arg.getKind() != TemplateArgument::TemplateExpansion) return;
+    const auto* decl = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl();
+    if (isa_and_nonnull<ClassTemplateDecl,TypeAliasTemplateDecl>(decl)) templateArguments.insert(decl);
+  }
+  bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
+    for (const auto& arg : d->getTemplateArgs().asArray()) templateArgument(arg);
+    return true;
+  }
+  bool VisitVarTemplateSpecializationDecl(VarTemplateSpecializationDecl* d) {
+    for (const auto& arg : d->getTemplateArgs().asArray()) templateArgument(arg);
+    return true;
+  }
+  bool VisitFunctionDecl(FunctionDecl* d) {
+    if (const auto* args = d->getTemplateSpecializationArgs())
+      for (const auto& arg : args->asArray()) templateArgument(arg);
+    return true;
+  }
+  bool TraverseTemplateArgument(const TemplateArgument& arg) {
+    templateArgument(arg);
+    return RecursiveASTVisitor::TraverseTemplateArgument(arg);
+  }
+  bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc& arg) {
+    templateArgument(arg.getArgument());
+    return RecursiveASTVisitor::TraverseTemplateArgumentLoc(arg);
+  }
+  void finishDeductionTargets() {
+    // Arguments can occur after a placeholder. Collect once over the whole TU,
+    // including defaults and uninstantiated/system templates, before applying.
+    if (parameterDeduction) for (const auto* target : templateArguments) deductionTarget(target);
   }
   bool VisitDeducedTemplateSpecializationType(DeducedTemplateSpecializationType* t) {
     // Traverse types/TypeLocs throughout the TU, including system code and
     // uninstantiated templates. The context's allocation inventory also holds
     // abandoned speculative parser types, which are not evidence of CTAD.
-    deductionTarget(t->getTemplateName().getAsTemplateDecl());
+    if (parameterRoot(t->getTemplateName())) parameterDeduction = true;
+    else deductionTarget(t->getTemplateName().getAsTemplateDecl());
     return true;
   }
   bool hasDeduction(const CXXRecordDecl* r) const {
@@ -2488,7 +2558,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
             operandReason = "conjunct evaluation unavailable"; dead = false; break;
           }
           if (!converted || converted->isValueDependent()) { operandReason = "conjunct evaluation unavailable"; dead = false; break; }
-          Portable substituted(a); substituted.deferMembers = false;
+          Portable substituted(a); substituted.deferredMembers = portable.deferredMembers;
           if (!substituted.expr(converted)) { operandReason = substituted.reason; dead = false; break; }
           if (satisfaction.IsSatisfied) { operandReason = "conjunct satisfied in a specialization"; dead = false; break; }
         }
@@ -2616,6 +2686,7 @@ void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance
   analysis.tracing = false; analysis.constrainedAnalysis = true;
   Constructors constructors(analysis);
   constructors.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+  constructors.finishDeductionTargets();
   if (constructors.candidates.empty()) return;
   const auto targetEqual = model.discardedArmsTargetEqual;
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
