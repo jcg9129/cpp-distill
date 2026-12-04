@@ -216,6 +216,18 @@ these, and only these; the report lists each one an output depended on, and
   artifacts are unchanged. Proposal and two review rounds:
   [`reviews/2026-12-03-constrained-out-members.md`](reviews/2026-12-03-constrained-out-members.md).
 
+- **A19 (`uninstantiated-bodies`)** (user, 2026-12-03) For every function body
+  that distill replaces (§4.7 policy D3i), the judge's compiler instantiates no
+  definition of that function. distill replaces a body only when its template
+  pattern has no instantiated definition in the parse and the conditions of
+  §4.7 D3i hold; the replacement `{static_assert(false);throw;}` keeps the
+  declaration, and any instantiation of the body is a compile error, never a
+  behaviour change. Enabled pruned artifacts report `A19
+  uninstantiated-bodies`, even without a replacement;
+  `--no-assume=uninstantiated-bodies` keeps every body. Raw and flat artifacts
+  are unchanged. Proposal and review:
+  [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
+
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
 
@@ -2015,6 +2027,41 @@ policy without D3h. Ordinary member functions are out of scope: their names
 denote overload sets observable through `decltype`, address-of and deduction
 (review findings with GCC and Clang repros).
 
+**Never-instantiated bodies (policy D3i, A19).** The source-written body (a
+compound-statement or function-try-block; never `= default`, `= delete` or an
+implicit member; a ctor-initializer stays) of a user function template, member
+function of a class template or of a member class of one, or constructor or
+destructor of such a class, is *stubbed* to `{static_assert(false);throw;}`
+when its pattern has a definition and no instantiated definition exists after
+Clang has drained its end-of-TU pending instantiations. Out-of-line
+definitions are the same entity. The body is kept, with the reason reported,
+unless all of these hold:
+
+1. The entity is not reached from the D3g seeds (R, S1–S4, completed-body
+   cutoff) — risk control, as for D3h.
+2. It has no deduced return type (`auto`, `decltype(auto)`, placeholder
+   trailing return).
+3. It is not virtual, not a coroutine, not a lambda call operator (generic or
+   not; implicit captures are decided from the body), not a member of a local
+   class, not a friend defined in a class.
+4. Neither it nor an enclosing class is explicitly instantiated, and it has no
+   explicit specialization.
+5. If it is `constexpr` or `consteval`, the judge's dialect is C++23 or later
+   (before P2448 a constexpr template whose every specialization cannot be
+   constant-evaluated is ill-formed, no diagnostic required).
+6. The body crosses no macro invocation and contains no source directive.
+7. The CWG2518 gate holds for the judge and the checking compiler, as for D3g.
+
+A body is replaced only if the stub is shorter. Retention skips the replaced
+statement as it skips replaced D3g arms; ctor-initializers, default
+arguments, exception specifications, constraints, `explicit(bool)`,
+attributes and default member initializers keep their references. Removing a
+body removes only text and the implicit instantiations its non-dependent
+constructs triggered, whose effects A7 and A11 exclude. The fallback ladder's
+second rung becomes "pruned without A16, A18 and A19".
+`--no-assume=uninstantiated-bodies` gives byte-identical output to the policy
+without D3i.
+
 **Keep rules**, to a fixpoint:
 
 1. **Roots:** `main`; `// distill: keep`; `--keep`; anything referenced from
@@ -2518,7 +2565,7 @@ Clarifications from D3b (implementation, reviewed):
 
 Header: result (artifact, verification level, runtime status), the
 configuration used per artifact and the facts it satisfied, profile and its
-date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, A18 for constrained-out constructors, and A9 for L1c) the output relied on. Then one
+date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, A18 for constrained-out constructors, A19 for stubbed bodies, and A9 for L1c) the output relied on. Then one
 line per conditional directive (`#if`/`#elif`/`#else`/`#endif`:
 `resolved false (ONLINE_JUDGE: profile)`, `kept (unknown: __has_include)`,
 `dead region` for directives inside removed text; `#else` reports
