@@ -620,5 +620,35 @@ Local GCC 13.3 check: 57 more witnessed pairs lost (4,350 of 4,407 remain;
 `__cpp_lib_to_chars` after `<chrono>`/`<format>` stays independent with
 requirements `[_GLIBCXX_HOSTED]`.
 
+### Fourth Codex review (of `750e994`) and A9 note
+
+`self.stacked` saw `push_macro`/`pop_macro` only on physical lines, so a
+two-level `_Pragma(#x)` wrapper fed by `#define _PUSH push_macro`, or a
+backslash-continued `#pragma`, could restore the target macro around a
+`#pragma once` writer. **User decision (2026-12-04): "Bounded scan + A9
+note".** After line splicing, direct `#pragma push_macro/pop_macro("N")` and
+literal `_Pragma("push_macro(\"N\")")` forms are recognised and N can never
+be witnessed or settled. A stringizing wrapper `#define W(p) _Pragma(#p)`
+(also multi-level) is bounded: stringizing does not expand its argument, and
+an argument can only spell those words through text that the build-wide check
+rejects. Any other `_Pragma` operand, or the text push_macro/pop_macro
+anywhere else in the build's file set (identifiers, strings, macro bodies,
+arguments), disables every witness of that build, recorded as
+`witness_disabled`. Tests: `test_codex_round3_macro_stack_pragmas_fail_closed`
+(the counterexample, the backslash-continuation and literal `_Pragma` forms,
+and other unbounded forms), `test_stringizing_pragma_wrappers_stay_bounded`
+(`pstl/pstl_config.h:36` and glibc `sys/cdefs.h:807` shapes).
+
+Token pasting that builds these words is not proven. A9 (design §1.3 and
+§4.3.3) therefore gains one sentence: "Library headers do not construct
+macro-stack pragmas (push_macro/pop_macro) by token pasting; the audit bounds
+every other form textually (user decision 2026-12-04)." This is the only
+assumption change in this revision; the earlier "no assumption is added"
+statements above are superseded on this point.
+
+Local GCC 13.3 check: no build-wide blocker, `witness_disabled` absent, the
+4,350 witnessed pairs unchanged; `__cpp_lib_to_chars` after
+`<chrono>`/`<format>` stays independent with requirements `[_GLIBCXX_HOSTED]`.
+
 The production baseline is regenerated only by `library.yml` and reviewed as
 documented in `ci/library/README.md`.

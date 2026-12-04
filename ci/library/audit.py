@@ -629,6 +629,67 @@ def structure(text):
     return None if stack else events
 
 
+STACK_PRAGMA = r'\s*(push_macro|pop_macro)\s*\(\s*"(' + NAME + r')"\s*\)\s*'
+
+
+def stack_pragmas(text):
+    """(names, problems): macro-stack pragma targets in one file.
+
+    Logical lines (after splicing, without comments) are scanned. Recognised:
+    direct `#pragma push_macro("N")`/`pop_macro("N")` and `_Pragma` with one
+    string-literal operand of that form; N is recorded. A `_Pragma` whose
+    operand is another string literal is harmless. A stringizing wrapper,
+    `#define W(p) ... _Pragma(#p)`, is bounded: stringizing does not expand
+    its argument, and any argument reaching it (directly or forwarded and
+    expanded through other wrappers) can spell push_macro/pop_macro only
+    through text that the build-wide check below rejects, or by token
+    pasting, which A9 excludes (user decision 2026-12-04). Every other
+    `_Pragma` operand, and the text push_macro/pop_macro anywhere outside the
+    recognised forms (identifiers, strings, macro bodies, arguments), is a
+    problem: the stack effects of the build are then unbounded.
+    """
+    spliced = directive_text(text)
+    names, problems, kept = set(), [], []
+    for line in spliced.splitlines():
+        match = re.fullmatch(r'\s*#\s*pragma\s' + STACK_PRAGMA, line)
+        if match:
+            names.add(match[2])
+            continue
+        kept.append(line)
+    literal = r'L?"(?:\\.|[^"\\\n])*"'
+    for index, line in enumerate(kept):
+        if '_Pragma' not in line:
+            continue
+        define = re.match(r'\s*#\s*define\s+' + NAME + r'\(([^)]*)\)', line)
+        params = {q.strip() for q in define[1].split(',')} if define else set()
+        if '...' in params:
+            params.add('__VA_ARGS__')
+
+        def operator(match):
+            operand = match[1]
+            if operand is None:
+                problems.append('unbounded _Pragma: ' + match[0][:80])
+            elif operand.startswith('#'):
+                if operand[1:].strip() not in params:
+                    problems.append('unbounded _Pragma: ' + match[0][:80])
+            else:
+                body = re.sub(r'\\(["\\])', r'\1', operand[operand.index('"') + 1:-1])
+                stack = re.fullmatch(STACK_PRAGMA, body)
+                if stack:
+                    names.add(stack[2])
+                elif 'push_macro' in body or 'pop_macro' in body:
+                    problems.append('unbounded _Pragma: ' + match[0][:80])
+            return ' '
+
+        rest = re.sub(r'\b_Pragma\b(?:\s*\(\s*(' + literal + r'|#\s*' + NAME + r')\s*\)|[^\n]*)',
+                      operator, line)
+        kept[index] = rest
+    for line in kept:
+        if 'push_macro' in line or 'pop_macro' in line:
+            problems.append('unbounded macro-stack text: ' + line.strip()[:80])
+    return names, problems
+
+
 class Witnesses:
     """Positive-pair witnesses (form A) on one build's parsed header set.
 
@@ -656,12 +717,15 @@ class Witnesses:
         self.stable = set(compiler_inputs) - written - self.unparsed_names
         # Names a header or the command line may define as macros.
         self.macros = frozenset(written | self.unparsed_names | set(predefines) | set(blocked))
-        self.stacked = set()  # names mentioned on any push_macro/pop_macro line
-        for text in set(files.values()):
-            if 'push_macro' in text or 'pop_macro' in text:
-                for line in text.splitlines():
-                    if 'push_macro' in line or 'pop_macro' in line:
-                        self.stacked.update(re.findall(NAME, line))
+        # Names a macro-stack pragma may restore. Any stack pragma whose name
+        # cannot be bounded disables every witness of this build.
+        self.stacked, self.unbounded = set(), []
+        for key in sorted(files):
+            text = files[key]
+            if 'push_macro' in text or 'pop_macro' in text or '_Pragma' in text:
+                names, problems = stack_pragmas(text)
+                self.stacked |= names
+                self.unbounded += [key + ': ' + problem for problem in problems]
         self._structure, self._targets, self._always, self._closure = {}, {}, {}, {}
         self._completed, self._settled, self._edges = {}, {}, {}
         self._compiler, self._found, self._reach = {}, {}, None
@@ -1015,6 +1079,8 @@ class Witnesses:
         stack pragma, so each admitted prior state is undefined or value.
         """
         everywhere = self.writes.get(name, [])
+        if self.unbounded:
+            return None
         if (name in self.blocked or name in self.predefines or not writes or name in self.unparsed_names
                 or name in self.stacked or integer_value(value) is None
                 or any(w['value'] != value or w['function_like'] for w in everywhere)):
@@ -1399,6 +1465,8 @@ def classify(files, predefines, blocked=frozenset(), *, roots=None, trusted_inpu
                 entry['files'].add(file)
     header_tests = {k: dict(v, files=sorted(v['files'])) for k, v in sorted(header_tests.items())}
     result = dict(generator=VERSION, pure_candidates=sorted(PURE_CANDIDATES), roots=results,
+                  # Evidence why no positive pair of this build has a witness.
+                  **({'witness_disabled': witnesses.unbounded[:20]} if witnesses and witnesses.unbounded else {}),
                 header_tests=header_tests,
                 # Definitions and conditions live once in the full artifact.
                 macros={n: ws for n, ws in sorted(writes.items()) if n in targets},

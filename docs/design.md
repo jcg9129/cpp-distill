@@ -159,6 +159,7 @@ these, and only these; the report lists each one an output depended on, and
   Different values for a name make that name unknown. The report lists A9
   whenever a resolution relies on these header-derived facts.
   `--no-assume=library-macro-values` keeps A9 for `__cpp_lib_*` only.
+  Library headers do not construct macro-stack pragmas (push_macro/pop_macro) by token pasting; the audit bounds every other form textually (user decision 2026-12-04).
 
 - **A11 (`instantiation-effects`)** (user, 2026-11-20) The program's observable behaviour and its compilation success do not depend on whether the definition of a function friend declared in a template has been instantiated (friend injection / stateful metaprogramming, cf. CWG 2118), nor on the destruction of template parameter objects, of constexpr variables and the temporaries whose lifetime they extend, or of block-scope variables with static or thread storage duration whose declaration control never reached.
   By default every pruned artifact relies on A11; reports print
@@ -839,7 +840,12 @@ alias one compiler predefine; it remains the trusted input below. The pair's
 requirements become the trusted inputs the witness used (so trust revocation
 still applies); the union is kept as `union_requirements` and the witness is
 recorded. Request-gated writes (`__glibcxx_want_*`, GCC 14+) get no witness.
-A9 is unchanged and no assumption is added. Paths
+Macro-stack pragmas are scanned over the whole build after line splicing:
+direct `#pragma push_macro/pop_macro("N")` and literal `_Pragma` forms put N
+out of reach of any witness; stringizing wrappers `_Pragma(#param)` are
+bounded; any other `_Pragma` operand, or the text push_macro/pop_macro
+anywhere else, disables every witness of that build (`witness_disabled`).
+A9 gains one sentence for this rule: Library headers do not construct macro-stack pragmas (push_macro/pop_macro) by token pasting; the audit bounds every other form textually (user decision 2026-12-04). Otherwise A9 is unchanged. Paths
 from other roots cannot contribute. Classification is per root and literal
 value; it is never a library-wide property of a name. Compiler-looking names
 written in H's closure or overridden by command/startup definitions lose

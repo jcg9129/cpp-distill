@@ -380,3 +380,40 @@ def test_codex_round2_2_special_names_defined_as_macros(special):
     del files['0/G']
     _, found = pair(files, 'H', '__cpp_lib_X', '1L')
     assert found['independent'] and 'witness' in found  # control: the keyword or operator
+
+
+STACK_BASE = {'0/H': '#if SWITCH\n#include <F>\n#endif\n#include <F>', '0/F': '#pragma once\n#define __cpp_lib_X 1L'}
+
+
+@pytest.mark.parametrize('g, recognised', [
+    # Codex round 3: a two-level _Pragma wrapper with macro-spelled operations.
+    ('#define _PRAGMA_I(x) _Pragma(#x)\n#define _PRAGMA(x) _PRAGMA_I(x)\n#define _PUSH push_macro\n'
+     '#define _POP pop_macro\n_PRAGMA(_PUSH("__cpp_lib_X"))\n#include <F>\n_PRAGMA(_POP("__cpp_lib_X"))', False),
+    # Direct pragmas continued with backslash-newline: recognised, the name is stacked.
+    ('#pragma push_\\\nmacro("__cpp_lib_X")\n#include <F>\n#pragma pop_macro(\\\n"__cpp_lib_X")', True),
+    # Literal _Pragma operands: recognised, the name is stacked.
+    ('_Pragma("push_macro(\\"__cpp_lib_X\\")")\n#include <F>\n_Pragma("pop_macro(\\"__cpp_lib_X\\")")', True),
+    # Other unboundable forms: non-literal operand, stray text, wrong parameter.
+    ('#define P(x) _Pragma(x)\nP("push_macro(\\"__cpp_lib_X\\")")', False),
+    ('static const char* s = "pop_macro";', False),
+    ('#define W(x) _Pragma(#y)', False)])
+def test_codex_round3_macro_stack_pragmas_fail_closed(g, recognised):
+    _, found = pair(STACK_BASE, 'H', '__cpp_lib_X', '1L')
+    assert found['independent'] and 'witness' in found  # control
+    data = classify({**STACK_BASE, '0/G': g}, PREDEFINES, roots=['H'], trusted_inputs=HOSTED)
+    found = data['roots']['H']['macros']['__cpp_lib_X']['pairs']['1L']
+    assert not found['independent'] and 'witness' not in found
+    assert bool(data.get('witness_disabled')) is not recognised
+
+
+@pytest.mark.parametrize('g', [
+    # pstl_config.h:36 and glibc sys/cdefs.h:807 shapes, with their uses.
+    '#    define _PSTL_PRAGMA(x) _Pragma(#    x)\n#define _PSTL_PRAGMA_SIMD _PSTL_PRAGMA(omp simd)\n'
+    '#define _PSTL_HIDE_FROM_ABI_POP _Pragma("clang attribute pop")',
+    '# define __glibc_macro_warning1(message) _Pragma (#message)\n# define __glibc_macro_warning(message) \\\n'
+    '  __glibc_macro_warning1 (GCC warning message)\n__glibc_macro_warning ("deprecated")',
+    '#define V(...) _Pragma(#__VA_ARGS__)\nV(GCC diagnostic push)'])
+def test_stringizing_pragma_wrappers_stay_bounded(g):
+    data = classify({**STACK_BASE, '0/G': g}, PREDEFINES, roots=['H'], trusted_inputs=HOSTED)
+    assert 'witness_disabled' not in data
+    assert data['roots']['H']['macros']['__cpp_lib_X']['pairs']['1L']['independent']

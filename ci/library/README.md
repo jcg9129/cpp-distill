@@ -253,7 +253,11 @@ A witnessed pair record keeps `dependencies` and adds
 (`chain`: include spellings from H to F; `settled`: macro → writer spelling;
 `trusted`: trusted inputs read) and `requirements` = `witness.trusted`, which
 `apply_trust` and the merger project as before. Every build of the major must
-find its own witness; the merger is unchanged. Literal includes follow search order,
+find its own witness; the merger is unchanged. When a build's headers contain a
+macro-stack pragma whose name cannot be bounded (a non-literal, non-stringizing
+`_Pragma` operand, or push_macro/pop_macro text outside a recognised direct or
+literal pragma), no pair of that build gets a witness, and the audit records
+the reasons in top-level `witness_disabled`. Literal includes follow search order,
 quoted local lookup and `include_next` search position. Files retain
 search-directory index/include spelling, including directory symlink aliases;
 contents are read from the resolved file.
