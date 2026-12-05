@@ -857,11 +857,11 @@ struct Analysis {
     }
     if (const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(outer)) outer = spec->getSpecializedTemplate();
     if (!outer) return {};
-    std::string result;
-    for (std::size_t i = 0; i < namespaces.size(); ++i) {
-      if (i == 0 && namespaces[i] == "std") continue;
-      result += namespaces[i] + "::";
-    }
+    // Names outside std keep their namespace and a leading "::", so a
+    // system header's ::vector never matches the registry's std::vector.
+    const bool standard = !namespaces.empty() && namespaces.front() == "std";
+    std::string result = standard ? "" : "::";
+    for (std::size_t i = standard ? 1 : 0; i < namespaces.size(); ++i) result += namespaces[i] + "::";
     return result + outer->getNameAsString();
   }
   const LibraryOperation* operationRow(std::string_view entity) const {
@@ -922,7 +922,11 @@ struct Analysis {
       // Nested classes of a registered entity belong to it (span::__iter_tag).
       const bool wrapper = row && (row->kind == "container" || row->kind == "iterator" || row->kind == "test");
       const auto before = out.classes.size();
-      for (const auto& arg : spec->getTemplateArgs().asArray()) walkArgument(arg,wrapper ? Role::element : Role::unknown,out,depth+1);
+      // An iterator wrapper's argument is an iterator (a user class there is
+      // unregistered); an unregistered outer position stays unknown inside
+      // registered wrappers (Codex review round 1).
+      const auto inner = !wrapper || role == Role::unknown ? Role::unknown : row->kind == "iterator" ? Role::iterator : Role::element;
+      for (const auto& arg : spec->getTemplateArgs().asArray()) walkArgument(arg,inner,out,depth+1);
       if (!wrapper && out.classes.size() > before && out.unregistered.empty()) out.unregistered = entityOf(spec) + (c == r ? "" : " member " + r->getQualifiedNameAsString());
     }
   }
@@ -1221,7 +1225,9 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     const auto* row = opaqueTrait(a,td) ? a.operationRow("opaque trait") : a.operationRow(entity);
     const bool typed = row && row->kind != "algorithm";
     Analysis::Walk w;
-    for (const auto& arg : args) a.walkArgument(arg,typed ? Analysis::Role::element : Analysis::Role::unknown,w,0);
+    // An iterator wrapper's arguments are iterators (see walkType).
+    const auto role = !typed ? Analysis::Role::unknown : row->kind == "iterator" ? Analysis::Role::iterator : Analysis::Role::element;
+    for (const auto& arg : args) a.walkArgument(arg,role,w,0);
     root(w,typed ? row : nullptr,referenced ? referenced : td,entity,l,row && !typed ? entity + ": not a type" : std::string{});
   }
   // The canonical form of a user alias that names a non-user specialization.
@@ -1257,7 +1263,8 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
       else if (method) a.walkType(a.ast.getCanonicalTagType(method->getParent()),Analysis::Role::element,w);
       // Member templates take iterators or ranges unless they forward
       // constructor arguments; other parameters have the class's element types.
-      const auto role = !f->getPrimaryTemplate() || row->forwarding.contains(f->getNameAsString()) ||
+      // An iterator wrapper's operations take iterators (and integers).
+      const auto role = row->kind == "iterator" ? Analysis::Role::iterator : !f->getPrimaryTemplate() || row->forwarding.contains(f->getNameAsString()) ||
           (isa<CXXConstructorDecl>(f) && row->forwarding.contains(method->getParent()->getNameAsString())) ? Analysis::Role::element : Analysis::Role::iterator;
       for (const auto* arg : args) a.walkType(arg->getType(),role,w);
       explicitArguments(Analysis::Role::unknown);

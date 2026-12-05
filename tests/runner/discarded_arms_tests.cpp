@@ -367,6 +367,9 @@ int main(int argc, char** argv) {
         auto model = input(traitUser+"\n#include <opaque-system.hpp>\n"+use+
           "int main(){return U{}.arm<int>()!=1;}");
         model.parseArgv.insert(model.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
+        // R/seed provenance without A20 (with A20, U::arm is no operation of
+        // is_invocable and its seed is withheld).
+        model.assumeRequirementBoundedOperations = false;
         TraceEnvironment::set(nullptr);
         const auto plain = take(extractPruning(model,options));
         TraceEnvironment::set("1");

@@ -7,14 +7,17 @@
 # dialect without a row fails closed (the class keeps every body seed).
 # Columns: dialect entity kind roles operations clause verification
 #   entity: name below std (inline namespaces dropped, nested namespaces kept)
-#     or the parse library's spelling of an unnamed implementation type
-#     (__gnu_cxx::__normal_iterator is libstdc++'s vector/span iterator).
+#     or, with a leading ::, the parse library's spelling of an unnamed
+#     implementation type (::__gnu_cxx::__normal_iterator is libstdc++'s
+#     vector/span iterator; its arguments are a pointer and the container).
 #   kind container: the class's type arguments are element types; members
 #     apply only core operations (K) to them. roles = members (or the class
 #     name for its constructors) whose own template parameters forward
 #     constructor arguments; other member templates take iterators/ranges.
 #   kind iterator: an iterator wrapper; member and non-member operators of
-#     the wrapper apply no operation to its value type.
+#     the wrapper apply no operation to its value type. Its arguments are
+#     iterators: pointers and registered wrappers only (a user iterator class
+#     fails closed).
 #   kind algorithm: function or customization point object; roles per call
 #     arity, one per argument: element (passed/assigned values), range or
 #     iterator (a standard wrapper or pointer; a user class there fails).
@@ -33,7 +36,7 @@ c++20 span container - - [span.overview] verified
 c++20 initializer_list container - - [support.initlist] verified
 c++20 optional container emplace,value_or,optional - [optional.optional] verified
 c++20 allocator container - - [default.allocator] verified
-c++20 __gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
+c++20 ::__gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
 c++20 reverse_iterator iterator - - [reverse.iterator] verified
 c++20 ranges::copy algorithm 2=range,iterator;3=iterator,iterator,iterator - [alg.copy] verified
 c++20 ranges::fill algorithm 2=range,element;3=iterator,iterator,element - [alg.fill] verified
@@ -144,7 +147,7 @@ c++23 span container - - [span.overview] verified
 c++23 initializer_list container - - [support.initlist] verified
 c++23 optional container emplace,value_or,optional - [optional.optional] verified
 c++23 allocator container - - [default.allocator] verified
-c++23 __gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
+c++23 ::__gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
 c++23 reverse_iterator iterator - - [reverse.iterator] verified
 c++23 ranges::copy algorithm 2=range,iterator;3=iterator,iterator,iterator - [alg.copy] verified
 c++23 ranges::fill algorithm 2=range,element;3=iterator,iterator,element - [alg.fill] verified

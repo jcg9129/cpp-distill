@@ -47,6 +47,8 @@ int main(int argc, char** argv) {
   try {
     TemporaryDirectory work(".requirement-bounded-",std::filesystem::current_path());
     { std::ofstream f(work.path/"empty.cpp"); }
+    // A system header declaring a global namesake of a registered entity.
+    { std::ofstream f(work.path/"vendor.hpp"); f << "template<class T> struct vector { T value; };\n"; }
     auto command = take(parseCompileCommand({"g++","-std=c++23","empty.cpp"},work.path));
     ProbeOptions probe; probe.temporaryRoot = work.path;
     const auto configuration = take(probeConfiguration(command,"A20 test",probe));
@@ -57,6 +59,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0, line = 1; i < text.size(); ++i)
           if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"bounded.hpp",line++});
         auto input = take(preparePruning(configuration,{},flat));
+        input.parseArgv.insert(input.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
         input.discardedArmsGate = "applied"; input.uninstantiatedBodiesJudgeCplusplus = 202302;
         const auto enabled = take(extractPruning(input,options));
         auto off = input; off.assumeRequirementBoundedOperations = false;
@@ -149,6 +152,19 @@ int main(int argc, char** argv) {
          "  template<class U> static U get(U)" + payload + " };\n"
          "int main(){Mint<7> m(3);Handle<Mint<7>> h{&m};return int(std::invoke(&Mint<7>::v,h));}\n",
          {{"Handle::get","system instantiation via"}},{{"Handle<Mint<7","full (invoke: member pointer)"}});
+    // Codex review round 1.
+    test("reverse_iterator over a user iterator",headers+"#include <iterator>\n"+
+         "template<unsigned M> struct It { int* p; using value_type = int; using difference_type = long;\n"
+         "  int& operator*() const { return *p; } It& operator++() { ++p; return *this; } It operator++(int) { It t = *this; ++p; return t; }\n"
+         "  It& operator--() { --p; return *this; } It operator--(int) { It t = *this; --p; return t; } bool operator==(const It&) const = default;\n"
+         "  template<class T> static T unchecked(T)" + payload + " };\n"
+         "using R = std::reverse_iterator<It<7>>;\nstatic_assert(sizeof(R) > 0);\n"+mainEnd,
+         {{"It::unchecked","system instantiation via"}},{{"It<7","full (reverse_iterator: iterator"}});
+    test("registered wrapper inside an unregistered one",headers+mint()+
+         "int main(){std::vector<Mint<7>> a(1),b(1);auto r=std::ranges::copy(a,b.begin());auto&& s=std::move(r);(void)s;return 0;}\n",
+         {{"Mint::unchecked","system instantiation via"}},{{"Mint<7","full (move: unregistered position in ranges::in_out_result"}});
+    test("global namesake of a registered entity","#include <vendor.hpp>\n"+mint()+"::vector<Mint<7>> g;\n"+mainEnd,
+         {{"Mint::unchecked","system instantiation via"}},{{"Mint<7","full (unregistered ::vector"}});
     test("constraint global root",headers+mint()+"template<std::totally_ordered T> int f(T){return 0;}\nstd::vector<Mint<7>> v(2);\nint main(){return f(1);}\n",
          {{"Mint::unchecked","system instantiation via"}},{{"Mint<7","full (global unregistered totally_ordered"}});
     std::cout << passed << " requirement-bounded worker cases passed, " << failed << " failed\n";
