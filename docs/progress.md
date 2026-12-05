@@ -2283,3 +2283,10 @@ range-for fixture.
   vertex-set-path-composite 84,503 → 79,319 B; 30 arms replaced and 6
   `top_tree_impl` constructors removed (proposal §7.6). CI x86_64 sweep still
   to run.
+- Codex review of `6a8d274`, one P1: a judge-only system header spelling
+  `X x(static_cast<int*>(nullptr), 0);` runs a CTAD the parse cannot see, so
+  the arity rule would remove the `X(T*, int)` it needs (silent change; the
+  old blanket veto kept it). User decision 2026-12-05: **widen A6** (system
+  headers never spell a user-declared name; design §1.3). A6 is now reported
+  with any arm replacement or constructor removal; fixture
+  `a6-judge-only-system-ctad`; proposal §7.7.

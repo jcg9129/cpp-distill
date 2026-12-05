@@ -745,3 +745,38 @@ CI judge facts, so bytes are indicative only):
 (parameter pack or ellipsis)`), as predicted in §2.7; 21 arms stay as never
 instantiated. The pruned output builds with GCC 15.2 and Clang 22.1.8
 (`-std=c++23 -O2`) and reproduces the example's `.out`.
+
+### 7.7 Codex review of Stage 1 and widened A6 (2026-12-05)
+
+Codex's review of `6a8d274` found one P1: a judge-only system header can
+spell a user class template and run a CTAD the parse never sees.
+
+```cpp
+template<class T> struct X {
+  static constexpr bool on = std::is_integral_v<T>;
+  X() {} X(void*, int) {} X(T*, int) requires(on) {}
+};
+X() -> X<void>;  X(void*, int) -> X<void>;
+X seed;
+#include <probe.hpp>   // checker: inline int probe() { return 0; }
+                       // judge:   inline int probe() { X x(static_cast<int*>(nullptr), 0); return x.on; }
+int main() { return probe(); }
+```
+
+The parse sees only the 0-argument attempt, so the arity rule removes
+`X(T*, int)`; on the judge the original deduces `X<int>` through that
+constructor's implicit guide (returns 1), the pruned program falls back to
+`X<void>` (returns 0) and the class tripwire passes. The previous blanket
+veto kept the constructor because of `X seed`.
+
+**User decision (2026-12-05): "Widen A6".** The judge's standard library
+headers refer to user-declared classes, class templates and alias templates
+only through types and templates passed to them (template arguments, deduced
+argument types, and base and member types reached from those) and the names
+in the ADL list; they never spell a user-declared name (design §1.3). This
+excludes the counterexample, and is what the D3h arity rule, Part A and
+Stage 2's R-reachability quarantine rely on for judge-only system code. A6 is
+now reported whenever an arm is replaced or a constructor removed, not only
+when a family is removed. The counterexample is the `constrained_out` fixture
+`a6-judge-only-system-ctad` (parse-visible program: removed, relying on
+widened A6). No other code change.

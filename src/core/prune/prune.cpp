@@ -719,6 +719,12 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     for (auto i : result.value().stubbedBodies) for (auto range : m.uninstantiatedBodies[i].bodies) deleted.push_back(range);
     std::sort(deleted.begin(),deleted.end(),[](auto a,auto b) { return a.begin < b.begin; });
     std::erase_if(result.value().replacedArms,[&](auto i) { return covered(m.constexprArms[i].arm); });
+    // D3g/D3h decisions see only the parse's system headers. Widened A6
+    // (user, 2026-12-05) excludes judge-only system code spelling a user
+    // name, e.g. a CTAD attempt that the arity rule or CTAD provenance
+    // cannot see.
+    if (!result.value().replacedArms.empty() || !result.value().removedConstructors.empty())
+      result.value().assumptions.insert("A6");
     return result;
   };
   auto result = retentionPass(m);

@@ -142,6 +142,15 @@ these, and only these; the report lists each one an output depended on, and
   are not in the registry; separate rules cover them (§4.7). A6 covers the
   standard headers only, not GNU extension headers (§4.7 preconditions); an
   unsupported dialect disables pruning.
+  Widened (user, 2026-12-05): the judge's standard library headers refer to
+  user-declared classes, class templates and alias templates only through
+  types and templates passed to them (template arguments, deduced argument
+  types, and base and member types reached from those) and the names in the
+  ADL list; they never spell a user-declared name. This excludes, for
+  example, a judge-only header performing class template argument deduction
+  on a user template by its name, which no parse-side analysis can see
+  (§4.7 *CTAD provenance*, D3h conditions 4/5). A6 is reported whenever a
+  family is removed, an arm is replaced or a constructor is removed.
 - **A7** (user, 2026-11-18) The program's observable behaviour does not depend on
   constant evaluation reaching an implementation limit (constexpr call depth,
   loop/operation limits, template instantiation depth); in particular no
@@ -1984,6 +1993,9 @@ Eligibility is decided from the AST before retention and does not depend on it:
   GCC 13.5 none; GCC 14.4, 15.3, 16.2 in C++23 only). Treating a compiler as
   forming them only withholds provenance. The gate is part of the serialized
   worker input (protocol 20) and reported as `inherited-CTAD gate: <value>`.
+  Only attempts in the parse are certified; widened A6 (§1.3) is what
+  excludes judge-only system headers that perform CTAD on a user template by
+  name. D3j's planned R-reachability quarantine (Stage 2) relies on it too.
 - *Target-equal facts.* With a profile snapshot, the worker compares Clang's
   parse predefines with the judge's initial facts for
   `__SIZEOF_{SHORT,INT,LONG,LONG_LONG,POINTER,SIZE_T,WCHAR_T,FLOAT,DOUBLE,LONG_DOUBLE}__`, `__CHAR_BIT__`,
@@ -2132,6 +2144,10 @@ constructor). It is kept, with the reason reported, unless all of these hold:
    makes the target's arity unknown (`class template argument deduction:
    unknown arity`). Reasons: `class template argument deduction: arity N`,
    `… parameter pack or ellipsis`, `inheriting constructors: CTAD on D (…)`.
+   Attempts only a judge-side system header would make are excluded by
+   widened A6 (§1.3; Codex counterexample: a judge header spelling
+   `X x(static_cast<int*>(nullptr), 0);` would need the removed
+   `X(T*, int)`), and the Stage 2 R-reachability quarantine relies on it too.
 6. The constructor has no explicit specialization or explicit instantiation,
    and no friend declaration names it.
 7. The declaration and C cross no macro invocation and contain no source
@@ -2723,7 +2739,7 @@ reachability, `#endif` whether its block was resolved or kept; generated
 The header also names the parse configuration, every pruning-disable
 reason, the pruning-policy version, the ADL registry version and the dialect
 and extension coverage used (D3-2-7); A6 is listed whenever a family was
-removed; a failed candidate's analysis is reported but certifies nothing
+removed, an arm replaced or a constructor removed; a failed candidate's analysis is reported but certifies nothing
 about the artifact written. With `--no-line-markers` the report (and
 stderr) has `line markers omitted: …` and a `pruned without line markers`
 check, or one `line markers kept: <reason>` line per reason (at most ten).

@@ -85,6 +85,11 @@ int main(int argc, char** argv) {
         if (name == "successful conjunct history" &&
             report.find("sizeof(long)==0: not portable: sizeof; false: dead in every specialization") == report.npos)
           throw Error{"missing successful conjunct history"};
+        if (name == "a6-judge-only-system-ctad-report") {
+          const auto retained = take(computeRetention(enabled));
+          if (retained.removedConstructors.size() != 1 || !retained.assumptions.contains("A6"))
+            throw Error{"constructor removal must rely on (widened) A6: removed=" + std::to_string(retained.removedConstructors.size()) + " restored=" + std::to_string(retained.restoredConstructors.size()) + (retained.disabledReasons.empty() ? std::string() : " disabled: " + retained.disabledReasons.front())};
+        }
         if (name == "bounded conjunct reasons" && enabled.constrainedConstructors.front().reason.size() > 2080)
           throw Error{"unbounded conjunct history"};
         input.assumeConstrainedOutMembers = false;
@@ -272,6 +277,17 @@ int main(int argc, char** argv) {
     inheritedGate = "possible";
     test("atl-like-ctad-inherited-gate",topImpl+"int main(){Pub p(1,2,3,4,5,6,7);}","inherited-guide gate",8);
     inheritedGate.clear();
+    // Codex counterexample (2026-12-05): a judge-only probe.hpp spelling
+    // `X x(static_cast<int*>(nullptr),0);` would need X(T*,int). The checking
+    // header performs no CTAD, so the parse-visible program removes it; only
+    // widened A6 (headers never spell a user name) excludes the judge header.
+    { std::ofstream f(work.path/"probe.hpp"); f << "inline int probe(){return 0;}\n"; }
+    test("a6-judge-only-system-ctad","#include <type_traits>\ntemplate<class T>struct X{static constexpr bool on=std::is_integral_v<T>;X(){} X(void*,int){} X(T*,int)requires(on){int padding=0;padding+=1;padding+=2;padding+=3;(void)padding;}};"
+      "X()->X<void>;X(void*,int)->X<void>;X seed;\n#include <probe.hpp>\nint main(){return probe();}","would-remove");
+    // The same program with the checking probe written in user code (a test
+    // system header disables retention): the removal is reported under A6.
+    test("a6-judge-only-system-ctad-report","#include <type_traits>\ntemplate<class T>struct X{static constexpr bool on=std::is_integral_v<T>;X(){} X(void*,int){} X(T*,int)requires(on){int padding=0;padding+=1;padding+=2;padding+=3;(void)padding;}};"
+      "X()->X<void>;X(void*,int)->X<void>;X seed;inline int probe(){return 0;}int main(){return probe();}","would-remove");
     const std::string ctadDerived = "template<class T>struct X{X(){} X(double){} X(int)requires(false){}};template<class T>struct D:X<T>{using X<T>::X;D(){} D(T){}};";
     test("derived-explicit-guide-no-ctad",ctadDerived+"D(int)->D<int>;D<int>d;int main(){}","would-remove");
     test("derived-implicit-guides-alias-no-ctad",ctadDerived+"template<class T>using Alias=D<T>;Alias<int>d;int main(){}","would-remove");
