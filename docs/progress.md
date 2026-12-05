@@ -706,6 +706,23 @@ memory limit before switching the host compiler. The downloaded SDK was deleted
 after verification; the CLI and Clang regression also run after its deletion.
 The branch remains uncommitted on the latest `origin/main`.
 
+## A20 requirement-bounded operations: shelved (2026-12-05)
+
+User decisions 2026-12-05: proceed with a new opt-in assumption A20 (library
+code applies to a type only the operations the standard requires for the use
+it is given), then shelve it. Implemented on branch `a20-requirement-bounded`
+(567c3c3, not merged): registry `data/names/library-operations.txt`, narrowed
+S1/S2 body seeds for D3g/D3i only, Stage 0 trace of every R edge. Three Codex
+rounds found 9 escapes, all closed by failing closed. After round 2 the atl
+programs convolution-mod-1000000007 / exp / composition went 51,742 → 51,247,
+55,026 → 54,568, 72,266 → 71,826; closing round 3 (dependent member calls,
+dependent iterator/allocator positions, comparator-taking overloads) fails
+closed on atl's own concepts and reachable dependent code, so the sound
+version is byte-identical to main. Recovering the gain needs a provenance
+analysis or a further assumption (proposal §10). Details:
+`docs/reviews/2026-12-05-trait-only-r{,-codex}.md`. The assumption list is
+unchanged (A20 not adopted).
+
 ## A13 unreferenced-overloads: shelved (2026-11-24)
 
 Per-declaration rule-1 pruning (PR #113) was closed unmerged. Review fixes cut
