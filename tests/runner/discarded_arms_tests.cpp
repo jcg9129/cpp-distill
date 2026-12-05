@@ -6,6 +6,8 @@
 #include "core/temporary.h"
 #include "core/process/process.h"
 #include <algorithm>
+#include <filesystem>
+#include <functional>
 #include <fstream>
 #include <vector>
 #include <cstdlib>
@@ -39,10 +41,10 @@ int main(int argc, char** argv) {
     auto configuration = take(probeConfiguration(command,"D3g test",po));
     PruneWorkerOptions options; options.executable = std::filesystem::absolute(argv[1]); options.temporaryRoot = work.path;
     std::string inheritedGate; // Empty: the prepared model's own gate.
-    auto input = [&](const std::string& text, bool targetEqual = false, bool cpp23 = false) {
+    auto input = [&](const std::string& text, bool targetEqual = false, bool cpp23 = false, const Configuration* other = nullptr) {
       ResolveResult flat; flat.text = text;
       for (std::size_t i = 0, line = 1; i < text.size(); ++i) if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"original.hpp",line++});
-      auto m = take(preparePruning(configuration,{},flat));
+      auto m = take(preparePruning(other ? *other : configuration,{},flat));
       // Isolate the analysis from the pipeline's separately unit-tested gate.
       m.discardedArmsGate = "applied"; m.discardedArmsJudge = "GCC 15.2.0"; m.discardedArmsChecking = "Clang 22.1.8";
       if (!inheritedGate.empty()) m.inheritedCtadGate = inheritedGate;
@@ -506,6 +508,231 @@ int main(int argc, char** argv) {
     test("numeric limits max target equal","#include <limits>\nint main(){if constexpr(std::numeric_limits<int>::max()>7)return 0;else return 1;}","would-remove",true);
     test("integer identity target equal","#include <type_traits>\nint main(){if constexpr(std::is_same_v<long,long>)return 0;else return 1;}","would-remove",true);
     test("library fast typedef","#include <cstdint>\n#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint_fast32_t,unsigned long>)return 0;else return 1;}","library typedef",true);
+    // Typedef resolution and identity operands (2026-12-05,
+    // reviews/2026-12-05-typedef-identity.md): reader-like dispatch.
+    const std::string reader = "#include <cstdint>\n#include <string>\n#include <type_traits>\n#include <concepts>\n"
+      "struct M{};template<class U,U V>struct Mod{};\n"
+      "template<class T>int read_one(){/*b*/if constexpr(std::is_same_v<T,bool>)return 1;else /*c*/if constexpr(std::is_same_v<T,char>)return 2;"
+      "else /*s*/if constexpr(std::is_same_v<T,std::string>)return 3;else return 4;}\n";
+    test("identity: char operand",reader+"int main(){return read_one<M>()!=4;}","would-remove",false,false,true,"/*c*/");
+    test("identity: string operand",reader+"int main(){return read_one<M>()!=4;}","would-remove",false,false,true,"/*s*/");
+    test("identity: char and string instances",reader+"int main(){return read_one<char>()+read_one<std::string>()!=5;}","would-remove",false,false,true,"/*b*/");
+    test("identity: uint32_t argument target equal",reader+"int main(){return read_one<Mod<std::uint32_t,998244353>>()!=4;}","would-remove",true,false,true,"/*b*/");
+    test("identity: uint32_t argument strict",reader+"int main(){return read_one<Mod<std::uint32_t,998244353>>()!=4;}","builtin integer identity",false,false,true,"/*b*/");
+    test("identity: uint32_t instance target equal",reader+"int main(){return read_one<std::uint32_t>()!=4;}","would-remove",true,false,true,"/*s*/");
+    test("identity: deduced char source","#include <type_traits>\nstruct M{};template<class T>int g(T){if constexpr(std::is_same_v<T,M>)return 0;else return 1;}int main(){char c=0;return g(c)!=1;}","would-remove");
+    test("identity: same_as char","#include <concepts>\nstruct M{};template<class T>int f(){if constexpr(std::same_as<T,char>)return 0;else return 1;}int main(){return f<M>()!=1;}","would-remove");
+    test("identity: user template over char","#include <type_traits>\ntemplate<class U>struct S{};template<class T>int f(){if constexpr(std::is_same_v<T,S<signed char>>)return 0;else return 1;}int main(){return f<S<char>>()!=1;}","builtin integer identity");
+    test("identity: user template over char target equal","#include <type_traits>\ntemplate<class U>struct S{};template<class T>int f(){if constexpr(std::is_same_v<T,S<signed char>>)return 0;else return 1;}int main(){return f<S<char>>()!=1;}","would-remove",true);
+    test("identity: uint8_t strict","#include <cstdint>\n#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint8_t,unsigned char>)return 0;else return 1;}","library typedef uint8_t");
+    test("identity: uint8_t target equal","#include <cstdint>\n#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint8_t,unsigned char>)return 0;else return 1;}","would-remove",true);
+    test("identity: uint16_t global typedef target equal","#include <stdint.h>\n#include <type_traits>\nint main(){if constexpr(std::is_same_v<uint16_t,unsigned short>)return 0;else return 1;}","would-remove",true);
+    // Library typedefs from a real -isystem header (line markers keep the
+    // main file, so they would stay user declarations).
+    auto systemTypedef = [&](const std::string& name, const std::string& header, const std::string& text, const std::string& expected) {
+      try {
+        { std::ofstream f(work.path / "typedef-system.hpp"); f << header; }
+        auto m = input("#include <typedef-system.hpp>\n" + text,true);
+        m.parseArgv.insert(m.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
+        m = take(extractPruning(m,options));
+        bool ok = false;
+        for (const auto& arm : m.constexprArms) ok |= !arm.wouldRemove && arm.reason.find(expected) != arm.reason.npos;
+        if (!ok) {
+          std::cerr << "FAIL " << name << ": expected " << expected << '\n';
+          for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
+          ++failed;
+        } else { ++passed; std::cout << "PASS " << name << '\n'; }
+      } catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
+    };
+    systemTypedef("identity: typedef in another library namespace","namespace lib{typedef unsigned uint32_t;}\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<lib::uint32_t,unsigned>)return 0;else return 1;}","library typedef uint32_t");
+    systemTypedef("identity: global typedef not the predefined type","typedef unsigned long uint16_t;\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<uint16_t,unsigned long>)return 0;else return 1;}","library typedef uint16_t");
+    // Codex review of bfd8c31: a vendor -isystem header defining a global
+    // uint32_t per compiler is not the standard typedef.
+    systemTypedef("identity: vendor uint32_t per compiler","#ifdef __clang__\nusing uint32_t = unsigned int;\n#else\nusing uint32_t = unsigned long;\n#endif\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<uint32_t,unsigned int>)return 1;else return 0;}","library typedef uint32_t");
+    systemTypedef("identity: vendor std uint32_t","namespace std{using uint32_t = unsigned int;}\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint32_t,unsigned int>)return 1;else return 0;}","library typedef uint32_t");
+    systemTypedef("identity: vendor uint8_t category","typedef unsigned char uint8_t;\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_signed_v<uint8_t>)return 1;else return 0;}","library typedef uint8_t");
+    // Codex review of ec1db66: provenance is the search entry that found the
+    // header, real paths under command roots are rejected, and command roots
+    // overlapping a compiler directory disable the shortcut. `inc` stands in
+    // for a compiler system directory.
+    const std::string vendorHeader = "#ifdef __clang__\nusing uint32_t = unsigned int;\n#else\nusing uint32_t = unsigned long;\n#endif\n";
+    const std::string vendorUse = "#include <type_traits>\n#include <cstdint>\nint main(){if constexpr(std::is_same_v<uint32_t,unsigned int>)return 1;else return 0;}";
+    int provenanceCase = 0;
+    auto provenance = [&](const std::string& name, const std::function<void(PruningModel&,const std::filesystem::path&)>& setup, const std::string& expected) {
+      try {
+        const auto root = work.path / ("provenance-" + std::to_string(++provenanceCase));
+        std::filesystem::create_directories(root / "inc");
+        auto m = input(vendorUse,true);
+        setup(m,root);
+        m = take(extractPruning(m,options));
+        bool ok = false;
+        for (const auto& arm : m.constexprArms)
+          ok |= expected == "would-remove" ? arm.wouldRemove : (!arm.wouldRemove && arm.reason.find(expected) != arm.reason.npos);
+        if (!ok) {
+          std::cerr << "FAIL " << name << ": expected " << expected << '\n';
+          for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
+          ++failed;
+        } else { ++passed; std::cout << "PASS " << name << '\n'; }
+      } catch (const std::exception& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.what() << '\n'; }
+      catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
+    };
+    auto write = [](const std::filesystem::path& p, const std::string& text) { std::filesystem::create_directories(p.parent_path()); std::ofstream(p) << text; };
+    auto searchFirst = [](PruningModel& m, const std::filesystem::path& dir) { m.parseArgv.insert(m.parseArgv.begin(),{"-isystem",pathToUtf8(dir)}); };
+    provenance("provenance: header in a compiler directory (control)",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc"));
+    },"would-remove");
+    provenance("provenance: nested vendor directory",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/vendor/cstdint",vendorHeader); searchFirst(m,root / "inc/vendor");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "inc/vendor"));
+    },"library typedef uint32_t");
+    provenance("provenance: nested vendor directory found by its own entry",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/vendor/cstdint",vendorHeader); searchFirst(m,root / "inc/vendor"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc"));
+    },"library typedef uint32_t");
+    provenance("provenance: symlink into a vendor root",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "vendor/cstdint",vendorHeader); std::filesystem::create_symlink("../vendor/cstdint",root / "inc/cstdint");
+      searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "vendor"));
+    },"library typedef uint32_t");
+    provenance("provenance: symlinked command root alias",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); std::filesystem::create_directory_symlink("inc",root / "alias");
+      searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "alias"));
+    },"library typedef uint32_t");
+    provenance("provenance: command root ancestor of a compiler directory",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root));
+    },"library typedef uint32_t");
+    provenance("provenance: unmodelled include option",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.standardProvenanceRefused = true;
+    },"library typedef uint32_t");
+    // Codex review of ee2ea78: the shortcut needs every command argument on a
+    // positive allowlist, no response file and no search-path environment;
+    // otherwise no compiler directory is recorded and every arm is kept.
+    { std::ofstream(work.path / "flags.rsp") << "-std=gnu++20\n"; }
+    const auto vendor = pathToUtf8(work.path / "vendor");
+    std::filesystem::create_directories(work.path / "empty-root");
+    std::filesystem::create_directories(work.path / "vendor/include");
+    { std::ofstream(work.path / "vendor/cstdint") << vendorHeader; std::ofstream(work.path / "vendor/include/cstdint") << vendorHeader; }
+    // expectRefused: the run refuses the shortcut (no compiler directory);
+    // a vendor directory never becomes a compiler directory, and its fake
+    // <cstdint> (searched first when `searchVendor`) never qualifies.
+    auto commandCase = [&](const std::string& name, std::vector<std::string> argv, bool refusedExpected, const char* environment = nullptr,
+                           bool searchVendor = false, std::optional<bool> replacedOverride = std::nullopt) {
+      std::optional<std::string> saved;
+      if (environment) if (const char* v = std::getenv(environment)) saved = v;
+      auto restore = [&] {
+        if (!environment) return;
+#ifndef _WIN32
+        if (saved) setenv(environment,saved->c_str(),1); else unsetenv(environment);
+#endif
+      };
+      try {
+#ifndef _WIN32
+        if (environment) setenv(environment,pathToUtf8(work.path / "vendor").c_str(),1);
+#endif
+        auto command = parseCompileCommand(argv,work.path);
+        if (!command.ok()) {
+          restore();
+          if (refusedExpected) { ++passed; std::cout << "PASS " << name << " (command rejected)\n"; }
+          else { ++failed; std::cerr << "FAIL " << name << ": " << command.error().message << '\n'; }
+          return;
+        }
+        auto probe = probeConfiguration(command.value(),name,po);
+        if (!probe.ok()) {
+          restore();
+          if (refusedExpected) { ++passed; std::cout << "PASS " << name << " (compiler rejected the command)\n"; }
+          else { ++failed; std::cerr << "FAIL " << name << ": " << probe.error().message << '\n'; }
+          return;
+        }
+        auto probed = std::move(probe.value());
+        auto m = input(vendorUse,true,false,&probed);
+        restore();
+        const bool refused = m.standardProvenanceRefused && m.compilerSystemDirectories.empty();
+        for (const auto& dir : m.compilerSystemDirectories)
+          if (std::error_code ec; std::filesystem::equivalent(pathFromUtf8(dir),work.path / "vendor",ec) || dir.find("vendor") != dir.npos)
+            throw Error{"command root recorded as a compiler directory: " + dir};
+        if (searchVendor) m.parseArgv.insert(m.parseArgv.begin(),{"-isystem",vendor});
+        m = take(extractPruning(m,options));
+        bool replaced = false;
+        for (const auto& arm : m.constexprArms) replaced |= arm.wouldRemove;
+        if (refused == refusedExpected && replaced == replacedOverride.value_or(!refusedExpected && !searchVendor)) { ++passed; std::cout << "PASS " << name << '\n'; }
+        else {
+          ++failed; std::cerr << "FAIL " << name << ": refused=" << refused << " replaced=" << replaced << '\n';
+          for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
+          for (const auto& r : m.disabledReasons) std::cerr << "  " << r << '\n';
+        }
+      } catch (const Error& e) { restore(); ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
+    };
+    commandCase("allowlist: plain command (control)",{"g++","-std=gnu++20","-O2","-Wall","-DLOCAL","empty.cpp"},false);
+    commandCase("allowlist: -B vendor prefix",{"g++","-std=gnu++20","-B" + vendor + "/","empty.cpp"},true);
+    commandCase("allowlist: response file",{"g++","@flags.rsp","empty.cpp"},true);
+    commandCase("allowlist: -nostdinc++ with a vendor directory",{"g++","-std=gnu++20","-nostdinc++","-isystem",vendor,"empty.cpp"},true);
+    commandCase("allowlist: -I root with a fake cstdint",{"g++","-std=gnu++20","-I",vendor,"empty.cpp"},false,nullptr,true);
+    commandCase("allowlist: -isystem root with a fake cstdint",{"g++","-std=gnu++20","-isystem",vendor,"empty.cpp"},false,nullptr,true);
+    commandCase("allowlist: -isystem root without the fake header",{"g++","-std=gnu++20","-isystem",pathToUtf8(work.path / "empty-root"),"empty.cpp"},false);
+    commandCase("allowlist: sysroot-prefixed -I",{"g++","-std=gnu++20","-I=/vendor","empty.cpp"},true);
+    commandCase("allowlist: -stdlib",{"g++","-std=gnu++20","-stdlib=libc++","empty.cpp"},true);
+    commandCase("allowlist: -m64",{"g++","-std=gnu++20","-m64","empty.cpp"},true);
+    // Codex review of e85e3e0: the embedded resource directory as a command
+    // root (a fake <cstdint> there cannot be created in the test VM, so the
+    // overlap rule alone must refuse: the real <cstdint> arm is kept too).
+    const auto resourceInclude = std::string(pruningResourceDirectory) + "/include";
+    commandCase("provenance: -isystem the resource directory",{"g++","-std=gnu++20","-isystem",resourceInclude,"empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I the resource directory",{"g++","-std=gnu++20","-I",resourceInclude,"empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I inside the resource directory",{"g++","-std=gnu++20","-I",resourceInclude + "/sub","empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I containing the resource directory",{"g++","-std=gnu++20","-I",std::string(pruningResourceDirectory),"empty.cpp"},false,nullptr,false,false);
+    commandCase("allowlist: unknown option",{"g++","-std=gnu++20","-fno-strict-aliasing","empty.cpp"},true);
+    commandCase("allowlist: reserved -D",{"g++","-std=gnu++20","-D__UINT32_TYPE__=unsigned long","empty.cpp"},true);
+#ifndef _WIN32
+    commandCase("allowlist: CPATH",{"g++","-std=gnu++20","empty.cpp"},true,"CPATH");
+#endif
+    systemTypedef("identity: string typedef outside std","#include <string>\nnamespace lib{typedef std::string string;}\n",
+      "#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,lib::string>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef string");
+    test("identity: wchar_t operand","#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,wchar_t>)return 0;else return 1;}int main(){return f<M>()!=1;}","extended or character type");
+    test("identity: char signedness concept","#include <concepts>\ntemplate<class T>int f(){if constexpr(std::signed_integral<T>)return 0;else return 1;}int main(){return f<char>();}","character type");
+    test("identity: char in category and identity","#include <type_traits>\ntemplate<class T>int f(){if constexpr(!std::is_integral_v<T>&&std::is_same_v<T,char>)return 0;else return 1;}int main(){return f<char>()!=1;}","character type");
+    test("identity: char through arithmetic alias","#include <type_traits>\ntemplate<bool>struct S{};template<class U>using A=S<(U(-1)<0)>;template<class T>int f(){if constexpr(std::is_same_v<T,S<true>>)return 0;else return 1;}int main(){return f<A<char>>()<0;}","character type");
+    test("identity: char through alias operand","#include <type_traits>\ntemplate<bool>struct S{};template<class U>using A=S<(U(-1)<0)>;struct M{};template<class T>int f(){if constexpr(std::is_same_v<T,A<char>>)return 0;else return 1;}int main(){return f<M>()!=1;}","character type");
+    test("identity: char member typedef","#include <type_traits>\ntemplate<class U>struct S{using type=U;};struct M{};template<class T>int f(){if constexpr(std::is_same_v<T,S<char>::type>)return 0;else return 1;}int main(){return f<M>()!=1;}","character type");
+    test("identity: u8 literal type","#include <type_traits>\nint main(){if constexpr(std::is_same_v<decltype(u8'a'),char>)return 0;else return 1;}","not portable");
+    test("identity: char8_t operand","#include <type_traits>\nint main(){if constexpr(std::is_same_v<char8_t,char>)return 0;else return 1;}","would-remove");
+    test("identity: string sizeof","#include <string>\ntemplate<class T>int f(){if constexpr(sizeof(T)==1)return 0;else return 1;}int main(){return f<std::string>()!=1;}","not portable",true);
+    test("identity: string category","#include <string>\n#include <type_traits>\ntemplate<class T>int f(){if constexpr(!std::is_class_v<T>)return 0;else return 1;}int main(){return f<std::string>()!=1;}","library type");
+    test("identity: string value_type","#include <string>\n#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,std::string::value_type>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef");
+    test("identity: spelled basic_string","#include <string>\n#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,std::basic_string<char>>)return 0;else return 1;}int main(){return f<M>()!=1;}","library trait basic_string");
+    test("identity: wstring","#include <string>\n#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,std::wstring>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef wstring");
+    test("identity: string through remove_cvref","#include <string>\n#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<std::remove_cvref_t<T>,M>)return 0;else return 1;}int main(){return f<const std::string&>()!=1;}","library type");
+    test("identity: library concept regular","#include <concepts>\nstruct M{};template<class T>int f(){if constexpr(!std::regular<T>)return 0;else return 1;}int main(){return f<M>()!=1;}","library trait regular");
+    // User variable templates in dependent conditions and concepts.
+    const std::string variable = "#include <type_traits>\nstruct M{};struct N{};template<class T>constexpr bool is_m_v=std::is_same_v<T,M>;\n";
+    test("variable template in dependent condition",variable+"template<class T>int f(){if constexpr(is_m_v<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","would-remove");
+    test("variable template in concept",variable+"template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","would-remove");
+    test("variable template partial specialization",variable+"template<class T>constexpr bool is_m_v<T*> =true;template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","variable template specialization");
+    test("variable template explicit specialization",variable+"template<>constexpr bool is_m_v<int> =true;template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","variable template specialization");
+    test("explicitly specialized member variable template in concept",
+      "struct X{};template<class T>struct A{template<class U>static constexpr bool flag=true;};"
+      "template<>template<class U>inline constexpr bool A<X>::flag=char(-1)<0;"
+      "template<class U>concept C=A<X>::flag<U>;template<class T>int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>()<0;}","variable template specialization");
+    test("member variable template of a primary in concept",
+      "struct X{};template<class T>struct A{template<class U>static constexpr bool flag=false;};"
+      "template<class U>concept C=A<X>::flag<U>;template<class T>int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>();}","would-remove");
+    test("variable template over library base member",
+      "#include <type_traits>\nstruct M{};struct N{};template<class T>struct is_m:std::bool_constant<std::is_same_v<T,M>>{};template<class T>constexpr bool is_m_v=is_m<T>::value;"
+      "template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","dependent member access");
+    // Codex 2026-12-05: inside a constraint, forming a specialization of a
+    // constrained template can fail substitution and decide the value.
+    test("constrained variable template in concept","struct X{};template<class T>requires(sizeof(T)>0&&char(-1)<0)inline constexpr bool flag=true;"
+      "template<class T>concept C=flag<T>;template<class T>constexpr int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>()<0;}","constrained");
+    test("constrained class template in concept","#include <type_traits>\nstruct X{};template<class T>requires(sizeof(T)>0&&char(-1)<0)struct G{};"
+      "template<class T>concept C=std::is_same_v<G<T>,G<T>>;template<class T>constexpr int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>()<0;}","constrained template in a constraint");
+    test("constrained alias template in concept","#include <type_traits>\nstruct X{};template<class T>requires(sizeof(T)>0&&char(-1)<0)using G=T;"
+      "template<class T>concept C=std::is_same_v<G<T>,X>;template<class T>constexpr int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>()<0;}","constrained template in a constraint");
+    test("constrained class template outside a constraint","#include <type_traits>\nstruct X{};struct M{};template<class T>requires(sizeof(T)>0)struct G{};"
+      "template<class T>constexpr int f(){if constexpr(std::is_same_v<T,G<M>>)return 1;else return 0;}int main(){return f<X>();}","would-remove");
     test("transitive conditional base","#include <type_traits>\nstruct A{};struct B{};struct D:std::conditional_t<sizeof(long)==8,A,B>{};struct E:D{};int main(){if constexpr(std::is_base_of_v<A,E>)return 0;else return 1;}","sizeof");
     test("remove cvref","#include <type_traits>\nstruct A{};int main(){if constexpr(std::is_same_v<std::remove_cvref_t<const A&>,A>)return 0;else return 1;}","would-remove");
     test("conditional type portable","#include <type_traits>\nstruct A{};struct B{};int main(){if constexpr(std::is_same_v<std::conditional_t<true,A,B>,A>)return 0;else return 1;}","would-remove");

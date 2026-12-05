@@ -58,6 +58,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
 | CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
+| Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 
 ## Current state (2026-12-04)
 
@@ -2297,6 +2298,47 @@ range-for fixture.
   headers never spell a user-declared name; design §1.3). A6 is now reported
   with any arm replacement or constructor removal; fixture
   `a6-judge-only-system-ctad`; proposal §7.7.
+
+### Implementation notes (typedef resolution and identity operands, 2026-12-05)
+
+User-approved request of 2026-12-05 (atl `read_one` dispatch). Proposal,
+Codex check and addendum:
+[`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md),
+[`-codex.md`](reviews/2026-12-05-typedef-identity-codex.md); design §4.7
+*Identity operands*, *Target-equal facts*, user variable templates and
+constraint contexts. No assumption changes.
+
+- (a) Target-equal facts also compare `__{INT8,UINT8,INT16,UINT16,UINT32}_TYPE__`
+  (`src/core/prune/extract.cpp`). Library typedefs `[u]int{8,16,32,64}_t`,
+  `size_t`, `ptrdiff_t`, `intmax_t` at global scope or in `std` resolve only
+  to the builtin the parse's own predefine spells (`Analysis::predefinedIntegers`).
+- (b)/(c) `Portable::identity`: identity-row operands admit plain `char` and
+  `std::string` (typedef of `std` over `basic_string<char, char_traits<char>,
+  allocator<char>>`); cleared by expressions, other rows, alias templates,
+  member typedefs and qualifiers; `identityOnly` decides the site mode (arms
+  and D3h); cache keys include it.
+- (d) The "library trait is_signed_integral_v" reason was a misreport: user
+  variable templates in an `UnresolvedLookupExpr` were sent to the registry.
+  They are now certified like user concepts (no specializations, no
+  constraints). atl's arm stays kept, now as `dependent member access`
+  (`value` inherited from `std::bool_constant`).
+- Codex finding (constrained templates inside a constraint can decide its
+  value by substitution failure; partly pre-existing): `Portable::constraint`
+  in concept constraint expressions and D3h conjuncts taints constrained user
+  class/alias/variable templates.
+- Tests: `discarded_arms` 420 (+42), `constrained_out` 212 (+6); local ARM64
+  runs (`~/.cache/distill-build/typedef-identity`, deleted afterwards) of
+  `unit` (370 passed, 3 skipped), `unit_jobs`, `unit_verify_final`,
+  `prune_extract_models`, `member_pruning`, `discarded_arms`(+`_pipeline`),
+  `constrained_out`(+`_pipeline`), `arity_dead_guides`(+`_pipeline`),
+  `uninstantiated_bodies`(+`_pipeline`) pass.
+- Indicative (ARM64, atl `5f3ca87`, `--shorten-names`, short bytes):
+  `--judge cses` is not target-equal here, so nothing changes (48,610 /
+  44,139). With a local target-equal aarch64 GCC 15.2 profile (scratch, not
+  shipped): `convolution-mod` 44,139 → 43,963 (−176; `reader.hpp:405/406/411`
+  replaced, `read` stubbed), `dynamic-tree-vertex-add-path-sum` unchanged
+  48,775 (blocked by `atl::signed_integral`). All outputs build with GCC 15.2
+  and Clang 22.1.8 and match `.out`. CI x86_64 sweep still to run.
 
 ### Implementation notes (CTAD Stage 2, 2026-12-05)
 

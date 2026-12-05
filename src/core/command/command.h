@@ -28,6 +28,7 @@ struct Permission {
 struct CompileCommand {
   std::filesystem::path compiler, source, cwd;
   std::vector<Arg> args;
+  bool responseFile = false; // An @file was expanded into args.
   std::vector<IncludePath> userIncludePaths() const;
   std::vector<IncludePath> systemIncludePaths() const;
   std::vector<LocalMacro> localMacros() const;

@@ -91,6 +91,7 @@ Result<CompileCommand> parse(std::vector<std::string> argv, std::filesystem::pat
   if (ec) return Error{"invalid working directory: " + ec.message()};
   CompileCommand cmd{pathFromUtf8(argv[0]), {}, cwd.lexically_normal(), {}};
   std::vector<std::filesystem::path> active;
+  cmd.responseFile = std::any_of(argv.begin() + 1, argv.end(), [](const auto& w) { return w.starts_with('@'); });
   auto expanded = expand({argv.begin() + 1, argv.end()}, cmd.cwd, 0, active);
   if (!expanded.ok()) return expanded.error();
   argv = std::move(expanded.value());

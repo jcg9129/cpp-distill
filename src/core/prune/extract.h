@@ -13,6 +13,13 @@ Result<PruningModel> preparePruning(const Configuration&, const InlineResult&, c
                                   const std::vector<std::string>& keep = {});
 // Compare the audited target facts; type macros use specifier multisets.
 bool discardedArmsTargetEqual(const PruningModel&, std::string_view predefines);
+// Standard-library provenance (§4.7): every command argument and profile flag
+// is on the positive allowlist: no option that changes the compiler's own
+// search list, target or types, no response file, -D/-U of non-reserved
+// names, and -I/-iquote/-isystem only with literal paths.
+bool standardProvenanceCommand(const CompileCommand&, const std::vector<std::string>& profileFlags);
+// True when an environment variable could change GCC's include search.
+bool standardProvenanceEnvironment();
 struct PruneWorkerOptions {
   std::filesystem::path executable, temporaryRoot;
   std::chrono::milliseconds timeout{30000};

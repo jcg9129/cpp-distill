@@ -1868,6 +1868,19 @@ Eligibility is decided from the AST before retention and does not depend on it:
   exception. Every deferred resolution must pass the specialization-selection
   check above.
   Also admitted: user concepts with portable constraint expressions;
+  *user variable templates* named with dependent arguments (in a pattern or a
+  concept's constraint; 2026-12-05,
+  [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md)),
+  certified like user concepts: written arguments and defaults, no partial or
+  explicit specialization and no associated constraints, a `constexpr`
+  pattern of `bool` or builtin integer type with a portable initializer (no
+  member deferral); valued instances of a direct use are still checked on the
+  specialization. *Constraint contexts* (a user concept's constraint
+  expression, a D3h conjunct): naming a specialization of a user class, alias
+  or variable template that has associated constraints taints
+  (`constrained template in a constraint`), because substitution failure
+  there makes the constraint false instead of ill-formed, so the template's
+  own constraints would decide the value (Codex, 2026-12-05);
   *trivial accessors*: a call to a `constexpr` (not `consteval`) user
   function, either a static member function or a namespace-scope function,
   whose body is exactly `return E;` with E portable. The call must name a
@@ -1949,6 +1962,27 @@ Eligibility is decided from the AST before retention and does not depend on it:
   integer types other than `char`/`wchar_t`, since target renaming of
   `std::int64_t` (`long` vs `long long`) preserves category and signedness.
   Identity atoms admit builtin integer types only when target-equal.
+- *Identity operands* (2026-12-05,
+  [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md)).
+  The type arguments of an `identity` registry row (`is_same`, `is_same_v`,
+  `same_as`) are checked in *identity mode*, kept through cv-qualifiers,
+  references, pointers, arrays, function types, user typedefs (not member
+  typedefs) and the arguments of user class template specializations, and
+  cleared by every expression, every other registry row, alias templates,
+  member lookups and qualifiers. Identity mode additionally admits plain
+  `char` (distinct from `signed char` and `unsigned char` on every
+  implementation, [basic.fundamental]; its signedness stays tainted) and
+  `std::string`: the typedef `string` of namespace `std` whose canonical type
+  is `basic_string<char, char_traits<char>, allocator<char>>` of namespace
+  `std` (inline namespaces such as `__cxx11` looked through), or that record
+  type itself. [string.syn] fixes that specialization; the libstdc++ dual ABI
+  only selects which class it is, consistently within a TU, so identity with
+  any other admitted type cannot observe it. Spelled `basic_string<…>`,
+  `wstring`, `pmr::string`, `string::value_type` and `std::string` outside
+  identity mode (`sizeof`, category traits, members) stay tainted; `wchar_t`
+  stays tainted. A parameter recorded only in identity mode (pattern and all
+  valued instances) has its written sites certified in identity mode; any
+  other recording uses the full rule.
 - *Per-member argument dependence* (2026-12-05,
   [`reviews/2026-12-05-per-member-portability.md`](reviews/2026-12-05-per-member-portability.md)).
   "Depends on" is per template parameter. The classifier records every
@@ -2041,15 +2075,49 @@ Eligibility is decided from the AST before retention and does not depend on it:
 - *Target-equal facts.* With a profile snapshot, the worker compares Clang's
   parse predefines with the judge's initial facts for
   `__SIZEOF_{SHORT,INT,LONG,LONG_LONG,POINTER,SIZE_T,WCHAR_T,FLOAT,DOUBLE,LONG_DOUBLE}__`, `__CHAR_BIT__`,
-  `__{SIZE,PTRDIFF,INTMAX,INT64,UINT64,INT32,WCHAR,CHAR16,CHAR32}_TYPE__`,
+  `__{SIZE,PTRDIFF,INTMAX,INT8,UINT8,INT16,UINT16,INT32,UINT32,INT64,UINT64,WCHAR,CHAR16,CHAR32}_TYPE__`,
   `__CHAR_UNSIGNED__`, `__SIZEOF_INT128__`, `__BYTE_ORDER__` and the `__LDBL_*`
   format macros. If all are equal and known, `sizeof` of exactly those builtin
   types (not `bool`, not alignment), builtin integer identity and integer
   widths are portable, and so are `std::numeric_limits<T>::{min,max,digits,
   is_signed}` for those builtin integer T (registry rows marked
   target-equal); otherwise the strict rules
-  above apply. Library-computed typedefs (`std::uint_fast32_t`, iterator
-  difference types) stay tainted either way. Without a profile, strict.
+  above apply. Under target-equal facts the library typedefs `int8_t`,
+  `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`,
+  `uint64_t`, `size_t`, `ptrdiff_t` and `intmax_t` declared at global scope or
+  in `std` *by a standard header* are their builtin type (Codex reviews of
+  `bfd8c31` and `ec1db66`): every redeclaration lies in a file that header
+  search found through one of the compiler's own system directories
+  (protocol 22's `compilerSystemDirectories`; the search entry is the file's
+  name minus the spelled include, a quoted include may also resolve beside a
+  validated includer, never by containing-directory prefix), whose real path
+  is under no command `-I`/`-isystem`/`-iquote` root, reached only through such
+  files from an `#include <H>` with H on the standard-header list. A command
+  root equal to, inside or containing a compiler directory (real paths)
+  disables the rule for the run, and so does any user-command or profile
+  argument outside a positive allowlist (`-std=`, `-O*`, `-g*`, `-W*`, `-w`,
+  `-pedantic*`, `-pipe`, `-fno-exceptions`, `-fno-rtti`, the harmless link
+  options, `-D`/`-U` of non-reserved names, and `-I`/`-iquote`/`-isystem`
+  with literal paths, which are never compiler directories), a response file,
+  or a search-path environment variable (`CPATH`, `C_INCLUDE_PATH`,
+  `CPLUS_INCLUDE_PATH`, `GCC_EXEC_PREFIX`, `COMPILER_PATH`, …); the compiler
+  directories then come only from a probe of an allowlisted command. Beneath
+  the embedded Clang resource directory only the shipped embedded headers,
+  found through that entry, qualify, and a command root overlapping it
+  disables the rule too. User
+  redeclarations, vendor headers and symlinks into command roots never
+  qualify. The same provenance gates `std::string` below and the existing
+  category relaxation for `intN_t`. The builtin must be exactly the type the
+  parse's own predefine spells (`__UINT32_TYPE__` for `uint32_t`, …); the
+  compared facts make that the judge's predefine. That the judge's
+  `<cstdint>`/`<cstddef>` typedefs equal its compiler's predefines is an
+  implementation fact (GCC defines these macros as the typedefs' underlying
+  types; its testsuite checks the system `<stdint.h>` against them), already
+  relied on before 2026-12-05 for `int64_t`, `int32_t` and `size_t`; a
+  violation fails at a tripwire. Library-computed typedefs
+  (`std::uint_fast32_t`, `uintmax_t`, iterator difference types,
+  `make_unsigned_t`) and typedefs of other namespaces stay tainted either
+  way. Without a profile, strict.
 - *Vetoes* (the arm is kept): the condition is a declaration
   (`if constexpr (constexpr bool b = …)`); the arm or the condition crosses a
   macro invocation or contains a source directive; the arm contains a
@@ -2384,7 +2452,7 @@ traits, helper templates) can be removed too. Removals add no text and are
 never restoration candidates. The decision runs on the final AST before
 dependency extraction; it needs no constraint probe, so both D3h passes
 compute it identically. The setting is part of the serialized worker input
-(protocol 21). `--no-assume=arity-dead-guides` gives byte-identical output to
+(protocol 21; 22 adds the compiler system directories, §4.7 target-equal facts). `--no-assume=arity-dead-guides` gives byte-identical output to
 the policy without D3j. Enabled analyses report `D3j arity-dead-guides`
 among their policies, and `A6` whenever a guide is removed. The fallback
 ladder's second rung, "pruned without A16, A18, A19 and D3j", also disables
