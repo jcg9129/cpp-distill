@@ -163,24 +163,25 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
                  "-nostdinc++", "-nostdsysteminc", "-nobuiltininc", "-resource-dir", std::string(pruningResourceDirectory)};
   auto add = [&](std::string flag, std::string value) { m.parseArgv.push_back(std::move(flag)); m.parseArgv.push_back(std::move(value)); };
   bool resource = false;
-  // The compiler's own system directories, exactly as spelled in parseArgv:
-  // probe directories that no command -I/-isystem path names, and the Clang
-  // resource directory standing in for GCC's internal one (§4.7 target-equal
-  // facts and identity operands: standard-library declaration provenance).
-  const auto commandPaths = [&] {
-    auto paths = c.command.systemIncludePaths();
-    for (auto& p : c.command.userIncludePaths()) paths.push_back(std::move(p));
-    return paths;
-  }();
-  const auto commandNamed = [&](const std::filesystem::path& dir) {
-    for (const auto& p : commandPaths) {
-      std::error_code ec;
-      const auto a = c.command.cwd / dir, b = c.command.cwd / p.path;
-      if ((std::filesystem::equivalent(a,b,ec) && !ec) || a.lexically_normal() == b.lexically_normal()) return true;
+  // Standard-library provenance inputs (§4.7 target-equal facts and identity
+  // operands): the probe's system directories exactly as spelled in parseArgv
+  // plus the Clang resource directory standing in for GCC's internal one,
+  // and every command include root. The worker compares real paths and
+  // disables the shortcut when a command root overlaps a compiler directory.
+  m.compilerSystemDirectories.clear(); m.commandIncludeRoots.clear(); m.commandIncludeRootsUnknown = false;
+  for (const auto& a : c.command.args) {
+    if (a.option == "-I" || a.option == "-isystem" || a.option == "-iquote") {
+      if (a.value.empty() || a.value.starts_with("=") || a.value.starts_with("$")) m.commandIncludeRootsUnknown = true;
+      else m.commandIncludeRoots.push_back(pathToUtf8(c.command.cwd / pathFromUtf8(a.value)));
+    } else {
+      // Any other include-search option (-idirafter, -iprefix, -iwithprefix*,
+      // -imultilib, -iframework, -F, -nostdinc*, -I-) is not modelled here.
+      const auto& w = a.spelling.empty() ? a.option : a.spelling.front();
+      if ((w.starts_with("-i") && !w.starts_with("-include") && !w.starts_with("-imacros")) ||
+          w.starts_with("-nostdinc") || w == "-I-" || w.starts_with("-F") || w.starts_with("--include") ||
+          w.starts_with("-cxx-isystem")) m.commandIncludeRootsUnknown = true;
     }
-    return false;
-  };
-  m.compilerSystemDirectories.clear();
+  }
   for (const auto& d : c.probe.searchLists.directories) {
     if (d.gccInternal) {
       if (!resource) {
@@ -190,7 +191,7 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
       resource = true; continue;
     }
     add(d.framework ? "-iframework" : d.kind == IncludeKind::quote ? "-iquote" : "-isystem", pathToUtf8(c.command.cwd / d.path));
-    if (d.kind != IncludeKind::quote && !d.framework && !commandNamed(d.path))
+    if (d.kind != IncludeKind::quote && !d.framework)
       m.compilerSystemDirectories.push_back(pathToUtf8(c.command.cwd / d.path));
   }
   if (!resource) {
@@ -287,7 +288,8 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
       return disabled("pruning worker failed or reached a limit" + context(&r));
     auto model = parsePruningModel(r.stdoutText);
     if (!model.ok()) return disabled("invalid pruning worker result: " + model.error().message + context(&r));
-    if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
+    if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories ||
+        model.value().commandIncludeRoots != in.commandIncludeRoots || model.value().commandIncludeRootsUnknown != in.commandIncludeRootsUnknown || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
         model.value().sourceDirectives != in.sourceDirectives || model.value().includes != in.includes ||
         model.value().keepNames != in.keepNames || model.value().keepOffsets != in.keepOffsets || model.value().dialect != in.dialect ||
         model.value().unknownInUserCode != in.unknownInUserCode ||

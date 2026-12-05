@@ -403,3 +403,21 @@ rule (typedef and the `basic_string`/`char_traits`/`allocator` templates) and
 the pre-existing category relaxation for `intN_t`. Codex's vendor program and
 two variants are fixtures (arms kept); all 13 suites pass (`discarded_arms`
 425).
+
+**Codex diff review, round 3 (on `ec1db66`).** Provenance by directory
+prefix let `/usr/include/vendor/cstdint` (found through `-isystem
+/usr/include/vendor`) pass as a file beneath the trusted `/usr/include`.
+Fixed: a file qualifies only through the search entry that found it (its
+name minus the spelled include must be one of the compiler directories, or,
+for a quoted include, the validated includer's directory); its real path must
+lie under no command `-I`/`-isystem`/`-iquote` root (new model fields
+`commandIncludeRoots` and `commandIncludeRootsUnknown`, still protocol 22);
+a command root equal to, inside or containing a compiler directory (real
+paths, symlinks resolved), or any other include-search option, disables the
+rule for the run. The include-line parser accepts one trailing comment
+(libstdc++ writes `#include <bits/requires_hosted.h> // container`).
+Fixtures: Codex's nested vendor directory (with and without the command root
+listed), a symlink from a compiler directory into a vendor root, a symlinked
+command-root alias of a compiler directory, an ancestor command root, an
+unmodelled include option (all kept) and a control (replaced).
+`discarded_arms` 432; all 13 suites pass.

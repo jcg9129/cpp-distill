@@ -2085,13 +2085,19 @@ Eligibility is decided from the AST before retention and does not depend on it:
   above apply. Under target-equal facts the library typedefs `int8_t`,
   `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`,
   `uint64_t`, `size_t`, `ptrdiff_t` and `intmax_t` declared at global scope or
-  in `std` *by a standard header* (every redeclaration in a file beneath the
-  compiler's own system include directories, protocol 22's
-  `compilerSystemDirectories`, reached only through such files from an
-  `#include <H>` with H on the standard-header list; command `-isystem`
-  (vendor) headers and user redeclarations never qualify, Codex review of
-  `bfd8c31`; the same provenance gates `std::string` below and the existing
-  category relaxation for `intN_t`) are their builtin type, but only when it is exactly the type the
+  in `std` *by a standard header* are their builtin type (Codex reviews of
+  `bfd8c31` and `ec1db66`): every redeclaration lies in a file that header
+  search found through one of the compiler's own system directories
+  (protocol 22's `compilerSystemDirectories`; the search entry is the file's
+  name minus the spelled include, a quoted include may also resolve beside a
+  validated includer, never by containing-directory prefix), whose real path
+  is under no command `-I`/`-isystem`/`-iquote` root, reached only through such
+  files from an `#include <H>` with H on the standard-header list. A command
+  root equal to, inside or containing a compiler directory (real paths), or
+  any other include-search option, disables the rule for the run. User
+  redeclarations, vendor headers and symlinks into command roots never
+  qualify. The same provenance gates `std::string` below and the existing
+  category relaxation for `intN_t`. The builtin must be exactly the type the
   parse's own predefine spells (`__UINT32_TYPE__` for `uint32_t`, …); the
   compared facts make that the judge's predefine. That the judge's
   `<cstdint>`/`<cstddef>` typedefs equal its compiler's predefines is an

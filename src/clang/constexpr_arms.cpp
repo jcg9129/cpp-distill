@@ -290,53 +290,108 @@ struct Analysis {
   // target-equal facts). A library typedef resolves only to this type.
   std::map<std::string,QualType,std::less<>> predefinedIntegers;
   mutable std::map<const Decl*,bool> standardLibraryDecls;
-  // A file beneath one of the compiler's own system include directories
-  // (model.compilerSystemDirectories, spelled as in parseArgv; command
-  // -I/-isystem directories are not among them).
-  bool compilerFile(FileID file) const {
-    const auto ref = sm.getFileEntryRefForID(file);
-    if (!ref) return false;
-    llvm::SmallString<256> name(ref->getName());
-    llvm::sys::path::remove_dots(name,true);
-    for (const auto& directory : model.compilerSystemDirectories) {
-      llvm::SmallString<256> dir(directory);
-      llvm::sys::path::remove_dots(dir,true);
-      if (name.size() > dir.size() && name.starts_with(dir) && llvm::sys::path::is_separator(name[dir.size()])) return true;
-    }
-    return false;
+  // Standard-library provenance inputs (§4.7, Codex reviews of bfd8c31 and
+  // ec1db66): the compiler's own system directories as spelled in parseArgv,
+  // their real paths, and the real paths of every command include root.
+  std::vector<std::string> compilerDirectories;
+  std::vector<std::string> compilerReal, commandReal;
+  bool provenanceDisabled = false;
+  static std::string normal(llvm::StringRef path) {
+    llvm::SmallString<256> s(path);
+    llvm::sys::path::remove_dots(s,true);
+    return std::string(s);
   }
-  // Standard-library declaration provenance (§4.7, Codex review of bfd8c31):
-  // every redeclaration lies in a compiler system header, reached only
-  // through compiler system headers from an `#include <H>` in the TU with H
-  // on the standard-header list. User code, command -isystem (vendor)
-  // headers and anything else make a declaration non-standard.
+  static bool within(llvm::StringRef path, llvm::StringRef dir) {
+    return path == dir || (path.size() > dir.size() && path.starts_with(dir) && llvm::sys::path::is_separator(path[dir.size()]));
+  }
+  static std::optional<std::string> real(llvm::StringRef path) {
+    llvm::SmallString<256> s;
+    if (llvm::sys::fs::real_path(path,s)) return std::nullopt;
+    return normal(s);
+  }
+  void provenanceInputs() {
+    const std::string resource = normal(std::string(pruningResourceDirectory) + "/include");
+    for (const auto& dir : model.compilerSystemDirectories) {
+      compilerDirectories.push_back(normal(dir));
+      if (normal(dir) == resource) continue;
+      if (const auto r = real(dir)) compilerReal.push_back(*r);
+    }
+    for (const auto& root : model.commandIncludeRoots) {
+      const auto r = real(root);
+      commandReal.push_back(r ? *r : normal(root));
+    }
+    // A command root equal to, inside or containing a compiler directory
+    // disables the shortcut for this run.
+    for (const auto& c : commandReal) for (const auto& d : compilerReal)
+      if (within(c,d) || within(d,c)) provenanceDisabled = true;
+    if (model.commandIncludeRootsUnknown) provenanceDisabled = true;
+  }
+  // The include directive at `include` (in `file`): its spelled header name
+  // and whether it uses angle brackets. Only #include and #include_next.
+  std::optional<std::pair<std::string,bool>> directive(FileID file, clang::SourceLocation include) const {
+    const auto buffer = sm.getBufferData(file);
+    const auto offset = sm.getFileOffset(include);
+    const auto begin = buffer.rfind('\n',offset == 0 ? 0 : offset - 1);
+    auto line = buffer.substr(begin == llvm::StringRef::npos || offset == 0 ? 0 : begin + 1);
+    line = line.substr(0,line.find('\n')).trim();
+    if (!line.consume_front("#")) return std::nullopt;
+    line = line.ltrim();
+    if (!line.consume_front("include_next") && !line.consume_front("include")) return std::nullopt;
+    line = line.ltrim();
+    const bool angle = line.consume_front("<");
+    if (!angle && !line.consume_front("\"")) return std::nullopt;
+    const auto close = line.find(angle ? '>' : '"');
+    if (close == llvm::StringRef::npos) return std::nullopt;
+    // Only whitespace or one trailing comment may follow the header name.
+    auto rest = line.substr(close + 1).trim();
+    if (rest.consume_front("/*")) {
+      const auto end = rest.find("*/");
+      if (end == llvm::StringRef::npos || !rest.substr(end + 2).trim().empty()) return std::nullopt;
+    } else if (!rest.empty() && !rest.starts_with("//")) return std::nullopt;
+    return std::pair{std::string(line.substr(0,close)),angle};
+  }
+  // Standard-library declaration provenance: every redeclaration lies in a
+  // file that Clang's header search found through one of the compiler's own
+  // system directories (the search entry is the file's name minus the spelled
+  // include; a quoted include may also resolve beside a validated includer),
+  // whose real path is under no command include root, reached only through
+  // such files from an `#include <H>` in the TU with H on the standard-header
+  // list. User code, vendor -I/-isystem headers, symlinks into them and runs
+  // whose command roots overlap a compiler directory never qualify.
   bool standardLibrary(const Decl* d) const {
-    if (!d) return false;
+    if (!d || provenanceDisabled) return false;
     if (const auto found = standardLibraryDecls.find(d->getCanonicalDecl()); found != standardLibraryDecls.end()) return found->second;
+    const std::string resource = normal(std::string(pruningResourceDirectory) + "/include");
     bool ok = true;
     for (const Decl* r : d->redecls()) {
       const auto loc = sm.getExpansionLoc(r->getLocation());
       if (loc.isInvalid() || user(loc)) { ok = false; break; }
       FileID file = sm.getFileID(loc);
       for (unsigned depth = 0; ok; ++depth) {
-        if (depth > 256 || !compilerFile(file)) { ok = false; break; }
+        const auto ref = sm.getFileEntryRefForID(file);
         const auto include = sm.getExpansionLoc(sm.getIncludeLoc(file));
-        if (include.isInvalid()) { ok = false; break; }
+        if (depth > 256 || !ref || include.isInvalid()) { ok = false; break; }
         const FileID parent = sm.getFileID(include);
+        const auto spelled = directive(parent,include);
+        if (!spelled || spelled->first.empty() || llvm::sys::path::is_absolute(spelled->first) ||
+            llvm::StringRef(spelled->first).contains("..") || llvm::StringRef(spelled->first).contains('\\')) { ok = false; break; }
+        const auto name = normal(ref->getName());
+        const std::string suffix = "/" + spelled->first;
+        if (!llvm::StringRef(name).ends_with(suffix)) { ok = false; break; }
+        const auto dir = name.substr(0,name.size() - suffix.size());
+        bool found = std::find(compilerDirectories.begin(),compilerDirectories.end(),dir) != compilerDirectories.end();
+        if (!found && !spelled->second && parent != sm.getMainFileID())
+          if (const auto includer = sm.getFileEntryRefForID(parent))
+            found = normal(llvm::sys::path::parent_path(normal(includer->getName()))) == dir;
+        if (!found) { ok = false; break; }
+        if (!within(name,resource)) {
+          const auto path = real(name);
+          if (!path) { ok = false; break; }
+          for (const auto& root : commandReal) if (within(*path,root)) ok = false;
+          if (!ok) break;
+        }
         if (parent != sm.getMainFileID()) { file = parent; continue; }
-        const auto buffer = sm.getBufferData(parent);
-        const auto offset = sm.getFileOffset(include);
-        const auto begin = buffer.rfind('\n',offset == 0 ? 0 : offset - 1);
-        auto line = buffer.substr(begin == llvm::StringRef::npos ? 0 : begin + 1);
-        line = line.substr(0,line.find('\n')).trim();
-        if (!line.consume_front("#")) { ok = false; break; }
-        line = line.ltrim();
-        if (!line.consume_front("include")) { ok = false; break; }
-        line = line.ltrim();
-        if (!line.consume_front("<")) { ok = false; break; }
-        const auto close = line.find('>');
-        if (close == llvm::StringRef::npos || !line.substr(close + 1).trim().empty() ||
-            !isStandardHeader(std::string_view(line.data(),close))) ok = false;
+        if (!spelled->second || !isStandardHeader(spelled->first)) ok = false;
         break;
       }
       if (!ok) break;
@@ -450,6 +505,7 @@ struct Analysis {
     const auto* value = std::getenv("DISTILL_D3G_TRACE");
     tracing = value && std::string_view(value) == "1";
     predefinedIntegerTypes(c.getPreprocessor().getPredefines());
+    provenanceInputs();
   }
   void predefinedIntegerTypes(std::string_view predefines) {
     static const std::pair<const char*,const char*> names[] = {

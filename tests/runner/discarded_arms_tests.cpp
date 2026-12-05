@@ -6,6 +6,8 @@
 #include "core/temporary.h"
 #include "core/process/process.h"
 #include <algorithm>
+#include <filesystem>
+#include <functional>
 #include <fstream>
 #include <vector>
 #include <cstdlib>
@@ -554,6 +556,59 @@ int main(int argc, char** argv) {
       "#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint32_t,unsigned int>)return 1;else return 0;}","library typedef uint32_t");
     systemTypedef("identity: vendor uint8_t category","typedef unsigned char uint8_t;\n",
       "#include <type_traits>\nint main(){if constexpr(std::is_signed_v<uint8_t>)return 1;else return 0;}","library typedef uint8_t");
+    // Codex review of ec1db66: provenance is the search entry that found the
+    // header, real paths under command roots are rejected, and command roots
+    // overlapping a compiler directory disable the shortcut. `inc` stands in
+    // for a compiler system directory.
+    const std::string vendorHeader = "#ifdef __clang__\nusing uint32_t = unsigned int;\n#else\nusing uint32_t = unsigned long;\n#endif\n";
+    const std::string vendorUse = "#include <type_traits>\n#include <cstdint>\nint main(){if constexpr(std::is_same_v<uint32_t,unsigned int>)return 1;else return 0;}";
+    int provenanceCase = 0;
+    auto provenance = [&](const std::string& name, const std::function<void(PruningModel&,const std::filesystem::path&)>& setup, const std::string& expected) {
+      try {
+        const auto root = work.path / ("provenance-" + std::to_string(++provenanceCase));
+        std::filesystem::create_directories(root / "inc");
+        auto m = input(vendorUse,true);
+        setup(m,root);
+        m = take(extractPruning(m,options));
+        bool ok = false;
+        for (const auto& arm : m.constexprArms)
+          ok |= expected == "would-remove" ? arm.wouldRemove : (!arm.wouldRemove && arm.reason.find(expected) != arm.reason.npos);
+        if (!ok) {
+          std::cerr << "FAIL " << name << ": expected " << expected << '\n';
+          for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
+          ++failed;
+        } else { ++passed; std::cout << "PASS " << name << '\n'; }
+      } catch (const std::exception& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.what() << '\n'; }
+      catch (const Error& e) { ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
+    };
+    auto write = [](const std::filesystem::path& p, const std::string& text) { std::filesystem::create_directories(p.parent_path()); std::ofstream(p) << text; };
+    auto searchFirst = [](PruningModel& m, const std::filesystem::path& dir) { m.parseArgv.insert(m.parseArgv.begin(),{"-isystem",pathToUtf8(dir)}); };
+    provenance("provenance: header in a compiler directory (control)",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc"));
+    },"would-remove");
+    provenance("provenance: nested vendor directory",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/vendor/cstdint",vendorHeader); searchFirst(m,root / "inc/vendor");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "inc/vendor"));
+    },"library typedef uint32_t");
+    provenance("provenance: nested vendor directory found by its own entry",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/vendor/cstdint",vendorHeader); searchFirst(m,root / "inc/vendor"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc"));
+    },"library typedef uint32_t");
+    provenance("provenance: symlink into a vendor root",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "vendor/cstdint",vendorHeader); std::filesystem::create_symlink("../vendor/cstdint",root / "inc/cstdint");
+      searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "vendor"));
+    },"library typedef uint32_t");
+    provenance("provenance: symlinked command root alias",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); std::filesystem::create_directory_symlink("inc",root / "alias");
+      searchFirst(m,root / "inc"); m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root / "alias"));
+    },"library typedef uint32_t");
+    provenance("provenance: command root ancestor of a compiler directory",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRoots.push_back(pathToUtf8(root));
+    },"library typedef uint32_t");
+    provenance("provenance: unmodelled include option",[&](PruningModel& m, const std::filesystem::path& root) {
+      write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc");
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRootsUnknown = true;
+    },"library typedef uint32_t");
     systemTypedef("identity: string typedef outside std","#include <string>\nnamespace lib{typedef std::string string;}\n",
       "#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,lib::string>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef string");
     test("identity: wchar_t operand","#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,wchar_t>)return 0;else return 1;}int main(){return f<M>()!=1;}","extended or character type");
