@@ -46,7 +46,23 @@ int main(int argc, char** argv) {
       for (; i; --i) expected = expected.substr(std::min(expected.size(),expected.find('|')+1));
       return expected.substr(0,expected.find('|'));
     };
-    auto test = [&](const std::string& name, const std::string& text, std::string_view expected, std::size_t count, bool a11 = true) {
+    // Judge-side runtime oracle: compile the original and the rendered
+    // pruned program with GCC against a judge-only header (A6-conforming:
+    // it never spells a user name) and require the same exit status.
+    const auto judgeRun = [&](const std::string& tag, const std::string& source, const std::string& judgeHeader) {
+      const auto dir = work.path/("judge-" + tag);
+      std::filesystem::create_directories(dir/"include");
+      { std::ofstream f(dir/"include"/"sys_probe.hpp"); f << judgeHeader; }
+      { std::ofstream f(dir/"main.cpp"); f << source; }
+      ProcessSpec build; build.cwd = dir; build.timeout = std::chrono::seconds(60);
+      build.argv = {"g++","-std=c++23","-w","-isystem","include","-o","main","main.cpp"};
+      const auto built = take(runProcess(build));
+      if (built.exitCode) throw Error{"judge build failed (" + tag + "): " + built.stderrText};
+      ProcessSpec run; run.cwd = dir; run.timeout = std::chrono::seconds(10); run.argv = {pathToUtf8(dir/"main")};
+      return take(runProcess(run)).exitCode;
+    };
+    auto test = [&](const std::string& name, const std::string& text, std::string_view expected, std::size_t count, bool a11 = true,
+                    const std::string& judgeHeader = {}) {
       try {
         ResolveResult flat; flat.text = text;
         for (std::size_t i = 0, line = 1; i < text.size(); ++i)
@@ -89,6 +105,13 @@ int main(int argc, char** argv) {
             const auto r = g.declarations.front();
             if (rendered.provenance.text.find(text.substr(r.begin,r.end-r.begin)) != std::string::npos) throw Error{"guide text survived"};
           }
+        }
+        if (!judgeHeader.empty()) {
+          const auto pruned = take(renderSource(enabled,er.disabledReasons.empty() ? &er : nullptr)).provenance.text;
+          const auto original = judgeRun(name + "-original",text,judgeHeader), result = judgeRun(name + "-pruned",pruned,judgeHeader);
+          if (original != result) throw Error{"judge run changed: " + std::to_string(original) + " -> " + std::to_string(result)};
+          // The judge selects H's user guide in the original (H<long>).
+          if (name.starts_with("codex-") && original != 1) throw Error{"judge counterexample inactive: " + std::to_string(original)};
         }
         input.assumeArityDeadGuides = false;
         const auto disabled = take(extractPruning(input,options));
@@ -147,6 +170,21 @@ int main(int argc, char** argv) {
     test("specialization-passed-to-system","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;\nint main(){std::vector<Item<int>> v;(void)v;}","system-reachable",1);
     test("template-argument-of-passed-type","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;template<class T>struct Box{};\nint main(){std::vector<Box<Item<int>>> v;(void)v;}","system-reachable",1);
     test("derived-reachable","#include <vector>\ntemplate<class T>struct B{B(T){}};template<class T>B(T,int,int)->B<T>;template<class T>struct D:B<T>{using B<T>::B;};\nint main(){std::vector<D<int>> v;(void)v;}","system-reachable",1);
+    // Codex review of 20793f2 (P1 x3): judge-only headers reaching H through
+    // a template default, an unused partial specialization and a callback.
+    // The checking header is sys_probe.hpp: probe(A) returns 0.
+    { std::ofstream f(work.path/"sys_probe.hpp"); f << "namespace sys{template<class A>int probe(A){return 0;}}\n"; }
+    const std::string h = "template<class T=int>struct H{H(int){} static constexpr bool value=__is_same(T,long);};H(int)->H<long>;\n";
+    const std::string inspect = "namespace sys{template<template<class>class C,class T>int inspect(C<T>*){using R=decltype(C(0));return R::value;}\n";
+    test("codex-template-default",h+"struct API{template<class T=H<int>>using value_type=T;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,inspect+"template<class A>int probe(A){using V=typename A::template value_type<>;return inspect(static_cast<V*>(nullptr));}}\n");
+    test("codex-unused-partial-specialization",h+"template<class T>struct API{};template<class T>struct API<T*>{using value_type=H<int>;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API<int>{});}",
+         "system-reachable",1,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using V=typename C<T*>::value_type;return inspect(static_cast<V*>(nullptr));}}\n");
+    test("codex-callback-body",h+"struct API{template<class F>void operator()(F f){f(static_cast<H<int>*>(nullptr));}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,inspect+"template<class A>int probe(A a){int result=-1;a([&](auto* p){result=inspect(p);});return result;}}\n");
+    test("category-trait-argument","#include <type_traits>\ntemplate<class T>struct Item{Item(T){}};Item(int)->Item<long>;\nint main(){return std::is_same_v<Item<int>,int>;}","system-reachable",1);
+    test("body-reference-from-reachable-class","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int)->Item<long>;struct Node{void f(){Item<int>* p=nullptr;(void)p;}};\nint main(){std::vector<Node> v;(void)v;}","system-reachable",1);
+    test("unrelated-class-not-reachable","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;struct Node{};\nint main(){std::vector<Node> v;Item<int> i(1);(void)v;(void)i;}","remove",1);
     // Aggregate deduction suppression.
     test("aggregate-capable","template<class T>struct Agg{T a;int b;};template<class T>Agg(T,int,int)->Agg<T>;Agg<int> x{1,2};int main(){}","aggregate deduction possible",1);
     test("aggregate-undefined","template<class T>struct Fwd;template<class T>Fwd(T,int)->Fwd<T>;int main(){}","aggregate deduction possible",1);

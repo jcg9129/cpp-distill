@@ -2267,23 +2267,37 @@ reason reported, unless all of these hold:
    (after default arguments) up to all, a function parameter pack possibly
    empty, `...` unbounded. G is arity-dead if no counted attempt's count is
    accepted (`class template argument deduction: arity N [(CTAD on D)]`).
-3. *R-reachability quarantine* (Codex finding 1). C is kept whole if system
-   code could name it without spelling it: C, a class or class template
-   enclosing C, or a class inheriting C's constructors is reachable from what
-   is passed to system code: the classes of R (§4.7 D3g system use), their
-   ADL-associated classes, every argument of a system class, function,
-   variable or alias template specialization or concept-id (written or
-   deduced, also in dependent code; opaque standard traits excepted, as for
-   R), and every template passed to a system template as a template-template
-   argument (S3); closed under template arguments (a specialization exposes
-   its template through template-template deduction), bases, member types,
-   member aliases and alias templates, member class templates, data members
-   and member function signatures (`system-reachable class template`,
-   `member of a system-reachable class`). The quarantine is sufficient only
-   because of widened A6 (§1.3): judge headers refer to user templates only
-   through what is passed to them and never spell a user name, so a
-   judge-only attempt is either visible in the parse or made on a quarantined
-   template.
+3. *R-reachability quarantine* (Codex finding 1; made conservative by
+   construction after the Codex review of the first implementation, which
+   found three escapes: a template parameter default, an unused partial
+   specialization and a callback body). C is kept whole if C, a class or
+   class template enclosing C, or a class inheriting C's constructors is
+   *reachable*. Seeds are everything passed to system code: the classes of
+   R (§4.7 D3g system use) and their ADL-associated classes, every argument
+   of a system class, function, variable or alias template specialization or
+   concept-id (written or deduced, also in dependent code), the argument and
+   callee types of every call whose callee is not a resolved user function
+   (system functions, function pointers, callable parameters, dependent
+   calls) and of every system or dependent construction, the templates passed
+   as template-template arguments (S3), and the S1/S2 seeds. No trait is
+   exempt: R exempts category-only standard traits (`is_same`) because D3g
+   has a tripwire, D3j has none. A reachable declaration is traversed whole,
+   as written (patterns, also never instantiated): template parameter lists
+   and defaults, constraints, bases, all members including nested classes and
+   friends, every member function body whatever its return type, out-of-line
+   definitions, default arguments, default member initializers and exception
+   specifications; a reachable class template brings all its partial and
+   explicit specializations; a reachable member brings its whole class.
+   Every user declaration, type and template referenced anywhere in that text
+   becomes reachable, to a fixpoint; a dependent name (`T::x`, `t.f()`,
+   `typename T::type`, `T::template X`, unresolved calls) reaches every user
+   declaration with that name. A name that cannot be resolved this way
+   quarantines every guide in the TU (`system reachability unresolved`).
+   Reasons: `system-reachable class template`, `member of a system-reachable
+   class`. The quarantine is sufficient only because of widened A6 (§1.3):
+   judge headers refer to user templates only through what is passed to them
+   and never spell a user name, so a judge-only attempt is either visible in
+   the parse or made on a template reachable from what was passed.
 4. *Aggregate deduction.* The aggregate deduction candidate exists only while
    C has no user guide. C is kept whole unless the primary template's
    definition declares a constructor or inherits constructors (C++20
@@ -3054,8 +3068,13 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
   placeholder, pack expansion and alias-template CTAD (unknown arity, kept);
   Codex finding 1 (`API::Item` reachable from `sys::probe<API>()`), a member
   alias template, a template-template argument to a system template, a
-  specialization or template argument passed to `std::vector`, and a derived
-  class in R (quarantined); aggregate-capable, undefined and dependent-base
+  specialization or template argument passed to `std::vector`, a derived
+  class in R, an `auto` return, a dependent system call, a category trait
+  argument, a body reference from a class in R, and the three Codex review
+  counterexamples (template parameter default, unused partial
+  specialization, callback body; each compiled with GCC against its
+  judge-only header, original and pruned exit statuses compared)
+  (quarantined); aggregate-capable, undefined and dependent-base
   classes (kept); macro, macro-argument and lambda guides (kept); a system
   header guide (no candidate); explicit and non-template guides (removed, kept
   under `--no-assume=instantiation-effects`); P2582 inherited guides under

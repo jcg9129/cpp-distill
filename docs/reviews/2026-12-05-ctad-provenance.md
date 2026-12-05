@@ -798,14 +798,21 @@ quarantine relies on widened A6 (§7.7). Changes against §3.3:
   constructors count for its guides, transitively (P2582).
 - *R-reachability quarantine* (Codex finding 1, §7.1): a class template is
   kept whole when it, an enclosing class, or a class inheriting its
-  constructors is reachable from what system code is passed: R and its
-  ADL-associated classes, every argument of a system template specialization
-  or concept-id (written or deduced, dependent calls included; opaque standard
-  traits excepted as for R), templates passed as template-template arguments
-  (S3), and S1/S2 seed signatures; closed under template arguments, bases,
-  member types and aliases, member templates, data members and member function
-  signatures (bodies only for placeholder return types). Codex's `API::Item`
-  example is the fixture `member-template-of-passed-type` (kept).
+  constructors is reachable from what system code is passed. Revised after
+  Codex's review of `20793f2` (three P1 escapes: a template parameter
+  default `template<class T = H<int>> using value_type = T;`, an unused
+  partial specialization `API<T*>` naming `H<int>`, and a `void` callback
+  body passing `H<int>*`): the closure is now conservative by construction.
+  Every reachable declaration is traversed whole as written (template heads
+  and defaults, constraints, all members and specializations, every body,
+  default arguments and member initializers, friends, nested classes), every
+  user declaration, type and template it references becomes reachable to a
+  fixpoint, dependent names reach every same-named user declaration, and an
+  unresolvable name quarantines all guides. The category-trait exemption of R
+  is dropped for D3j (no tripwire). Fixtures `codex-template-default`,
+  `codex-unused-partial-specialization` and `codex-callback-body` compile the
+  original and pruned programs with GCC against Codex's judge-only headers
+  (original returns 1) and require equal results; the guide is kept.
 - *Aggregate rule*: all of C's guides are kept unless the primary definition
   declares or inherits a constructor (an undefined C keeps them). §3.3 kept
   only the first guide; keeping all is simpler and only loses bytes on

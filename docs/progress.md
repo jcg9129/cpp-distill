@@ -57,7 +57,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A16 discarded-arms (D3g) | done (#139–#142, #146): dead `if constexpr` arms replaced by tripwires; portable-condition classifier, argument provenance, target-equal facts, CWG2518 gate |
 | A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
-| CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | in review: Stage 1 PR #158; Stage 2 branch `ctad-stage2` (D3j arity-dead deduction guides) |
+| CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
 
 ## Current state (2026-12-04)
 
@@ -80,8 +80,8 @@ policies, each with its own assumption and `--no-assume` opt-out:
   [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
   Short bodies are restore candidates, as for D3g arms.
 
-In review (branches `ctad-stage1`, PR #158, and `ctad-stage2`): CTAD Stage 1
-(CTAD argument provenance, D3h arity rule, widened A6) and Stage 2, policy D3j
+Merged: CTAD Stage 1 (#158: CTAD argument provenance, D3h arity rule,
+widened A6). In review (branch `ctad-stage2`): CTAD Stage 2, policy D3j
 `arity-dead-guides` (user deduction guides that no CTAD attempt can consider,
 removed without a tripwire; no new assumption, relies on widened A6;
 `--no-assume=arity-dead-guides`). See the CTAD implementation notes at the end.
@@ -2352,3 +2352,16 @@ R-reachability quarantine (Codex finding 1) relies on widened A6.
 
   All six outputs build with GCC 15.2 and Clang 22.1.8 (`-std=c++23 -O2`) and
   reproduce the examples' `.out`. CI x86_64 sweep still to run.
+
+Revision after Codex's review of `20793f2` (three P1 escapes from the
+reachability closure: a template parameter default, an unused partial
+specialization, a `void` callback body). The closure is now conservative by
+construction (design §4.7 D3j item 3): reachable declarations are traversed
+whole and everything they reference joins, to a fixpoint; dependent names
+reach every same-named user declaration; an unresolvable name quarantines all
+guides; calls through non-user callees pass their argument types; the
+category-trait exemption is dropped. The three counterexamples are worker
+fixtures run with GCC against Codex's judge-only headers (original returns 1;
+the guide is kept, pruned returns 1). The atl gains above are unchanged
+(72,575 / 61,494 / 49,047 bytes, same guide counts, GCC 15/Clang 22 runs ok):
+100% of the gain survives. Rebased onto main `59ecdff` (#158).

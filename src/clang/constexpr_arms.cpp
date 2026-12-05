@@ -3476,43 +3476,88 @@ public:
   bool found = false;
   bool VisitLambdaExpr(LambdaExpr*) { found = true; return true; }
 };
-// What system code can name under widened A6 (§1.3): the classes and
-// templates passed to it, and everything reached from those through
-// template arguments, bases, members, member types and aliases, member
-// templates and signatures. Deliberately broader than R: R is the set of
-// concrete classes for D3g, while D3j asks which class templates a judge
-// header could perform CTAD on without spelling a user name (Codex finding 1:
-// `A::template Item` reached from a type A passed to the library).
+// What system code can reach under widened A6 (§1.3), conservative by
+// construction: starting from what is passed to system code (R, its
+// ADL-associated classes, arguments of system templates, template-template
+// arguments, S1/S2 seeds), every user declaration, type and template that a
+// reachable declaration references anywhere is reachable too, to a fixpoint.
+// A reachable declaration is traversed whole: template parameter lists and
+// defaults, constraints, bases, members, member function bodies (patterns,
+// also uninstantiated, whatever the return type), default arguments and
+// member initializers, exception specifications, friends and nested classes.
+// A reachable class template also exposes all its partial and explicit
+// specializations. Dependent names resolve to every user declaration with
+// that name. Anything that cannot be resolved quarantines every guide.
+// (Codex review of 20793f2: template defaults, unused partial
+// specializations and callback bodies.)
 struct GuideReach {
   Analysis& a;
   std::set<const CXXRecordDecl*> templates, classes;
-  std::set<const CXXRecordDecl*> seen;
-  std::vector<const CXXRecordDecl*> work;
+  std::set<const Decl*> seen;
+  std::vector<const Decl*> work;
   std::set<const Type*> types;
-  std::set<const FunctionDecl*> functionsSeen;
+  std::map<std::string,std::vector<const NamedDecl*>> names;
+  std::set<std::string> namesSeen;
+  std::string unresolved;
   explicit GuideReach(Analysis& analysis) : a(analysis) {}
-  void record(const CXXRecordDecl* r) {
-    if (!r || r->isInjectedClassName()) return;
-    r = r->getCanonicalDecl();
-    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
-      for (const auto& arg : spec->getTemplateArgs().asArray()) argument(arg);
-    if (!a.user(r->getLocation())) return;
-    if (seen.insert(r).second) work.push_back(r);
+  void fail(std::string why) { if (unresolved.empty()) unresolved = std::move(why); }
+  void schedule(const Decl* d) {
+    if (!d || !a.user(d->getLocation())) return;
+    if (seen.insert(d).second) work.push_back(d);
   }
-  void templateDecl(const TemplateDecl* t) {
-    if (!t || !a.user(t->getLocation())) return;
+  void record(const CXXRecordDecl* r) {
+    if (!r) return;
+    if (r->isInjectedClassName()) if (const auto* parent = dyn_cast<CXXRecordDecl>(r->getDeclContext())) r = parent;
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r)) {
+      for (const auto& arg : spec->getTemplateArgs().asArray()) argument(arg);
+      templateDecl(spec->getSpecializedTemplate());
+      // Explicit specializations are their own spelling; instantiations are
+      // covered by their pattern (a partial specialization or the primary).
+      if (!spec->isExplicitSpecialization() && !isa<ClassTemplatePartialSpecializationDecl>(spec)) return;
+    }
+    if (!a.user(r->getLocation())) return;
+    if (const auto* t = r->getDescribedClassTemplate()) { templateDecl(t); return; }
+    const auto* p = cast<CXXRecordDecl>(pattern(r));
+    classes.insert(constructorPattern(r));
+    schedule(p ? p : r);
+  }
+  // traversed: the template is being traversed inline as a member.
+  void templateDecl(const TemplateDecl* t, bool traversed = false) {
+    if (!t) return;
     if (const auto* c = dyn_cast<ClassTemplateDecl>(t)) {
+      while (const auto* from = c->getInstantiatedFromMemberTemplate()) c = from;
+      if (!a.user(c->getLocation())) return;
       const auto* key = constructorPattern(c->getTemplatedDecl());
-      templates.insert(key); record(key);
-    } else if (const auto* underlying = dyn_cast<TypeAliasTemplateDecl>(t)) type(underlying->getTemplatedDecl()->getUnderlyingType());
+      templates.insert(key); classes.insert(key);
+      if (!seen.insert(c->getCanonicalDecl()).second) return;
+      if (!traversed) work.push_back(c->getCanonicalDecl());
+      llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+      const_cast<ClassTemplateDecl*>(c)->getPartialSpecializations(partials);
+      for (const auto* partial : partials) { classes.insert(constructorPattern(partial)); schedule(partial); }
+      for (const auto* spec : const_cast<ClassTemplateDecl*>(c)->specializations())
+        if (spec->isExplicitSpecialization() || spec->isExplicitInstantiationOrSpecialization()) schedule(spec);
+    } else if (isa<TemplateTemplateParmDecl>(t)) return;
+    else if (const auto* f = dyn_cast<FunctionTemplateDecl>(t)) function(f->getTemplatedDecl());
+    else if (const auto* parent = dyn_cast<CXXRecordDecl>(t->getDeclContext())) record(parent); // member alias/variable template
+    else schedule(t); // alias, variable and concept templates
+  }
+  void templateName(TemplateName n) {
+    if (const auto* d = n.getAsTemplateDecl()) { templateDecl(d); return; }
+    if (const auto* dependent = n.getAsDependentTemplateName()) {
+      if (const auto* id = dependent->getName().getIdentifier()) name(id->getName().str());
+      else fail("dependent template name without identifier");
+      return;
+    }
+    if (n.getAsSubstTemplateTemplateParmPack() || n.getAsAssumedTemplateName()) return;
+    if (const auto* overloaded = n.getAsOverloadedTemplate()) for (const auto* d : *overloaded) decl(d);
   }
   void argument(const TemplateArgument& arg) {
     switch (arg.getKind()) {
     case TemplateArgument::Type: type(arg.getAsType()); break;
     case TemplateArgument::Template: case TemplateArgument::TemplateExpansion:
-      templateDecl(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl()); break;
+      templateName(arg.getAsTemplateOrTemplatePattern()); break;
     case TemplateArgument::Pack: for (const auto& x : arg.pack_elements()) argument(x); break;
-    case TemplateArgument::Declaration: type(arg.getAsDecl()->getType()); break;
+    case TemplateArgument::Declaration: decl(arg.getAsDecl()); type(arg.getAsDecl()->getType()); break;
     case TemplateArgument::StructuralValue: case TemplateArgument::NullPtr: type(arg.getNonTypeTemplateArgumentType()); break;
     default: break;
     }
@@ -3524,42 +3569,61 @@ struct GuideReach {
     if (const auto* m = t->getAs<MemberPointerType>()) { record(m->getMostRecentCXXRecordDecl()); type(m->getPointeeType()); }
     if (const auto* f = t->getAs<FunctionProtoType>()) { type(f->getReturnType()); for (auto p : f->param_types()) type(p); }
     if (const auto* spec = t->getAs<TemplateSpecializationType>()) {
-      templateDecl(spec->getTemplateName().getAsTemplateDecl());
+      templateName(spec->getTemplateName());
       for (const auto& arg : spec->template_arguments()) argument(arg);
     }
-    if (const auto* deduced = t->getAs<DeducedTemplateSpecializationType>()) templateDecl(deduced->getTemplateName().getAsTemplateDecl());
+    if (const auto* deduced = t->getAs<DeducedTemplateSpecializationType>()) templateName(deduced->getTemplateName());
+    if (const auto* dependent = t->getAs<DependentNameType>()) name(dependent->getIdentifier()->getName().str());
+    if (const auto* typedefType = t->getAs<TypedefType>()) { decl(typedefType->getDecl()); type(typedefType->getDecl()->getUnderlyingType()); }
+    if (const auto* e = t->getAs<EnumType>()) decl(e->getDecl());
     if (const auto* r = t->getAsCXXRecordDecl()) record(r);
-    if (const auto* typedefType = t->getAs<TypedefType>()) type(typedefType->getDecl()->getUnderlyingType());
     const auto canonical = a.ast.getCanonicalType(t);
     if (canonical != t) type(canonical);
   }
-  void member(const Decl* d) {
+  // Every user declaration with this name (dependent and unresolved names).
+  void name(const std::string& spelling) {
+    if (!namesSeen.insert(spelling).second) return;
+    if (const auto it = names.find(spelling); it != names.end()) for (const auto* d : it->second) decl(d);
+  }
+  void decl(const Decl* d) {
+    if (!d) return;
     if (const auto* shadow = dyn_cast<UsingShadowDecl>(d)) d = shadow->getTargetDecl();
-    if (const auto* r = dyn_cast<CXXRecordDecl>(d)) record(r);
-    else if (const auto* t = dyn_cast<TemplateDecl>(d)) {
-      templateDecl(t);
-      if (const auto* f = dyn_cast<FunctionTemplateDecl>(t)) function(f->getTemplatedDecl());
-      else if (const auto* v = dyn_cast<VarTemplateDecl>(t)) type(v->getTemplatedDecl()->getType());
-    } else if (const auto* named = dyn_cast<TypedefNameDecl>(d)) type(named->getUnderlyingType());
-    else if (const auto* f = dyn_cast<FunctionDecl>(d)) function(f);
-    else if (const auto* value = dyn_cast<ValueDecl>(d)) type(value->getType());
-  }
-  // A signature names its types; a placeholder return type is only known
-  // from the body (also when the parse never deduced it).
-  void function(const FunctionDecl* f);
-  void run() {
-    for (std::size_t next = 0; next < work.size(); ++next) {
-      const auto* concrete = work[next];
-      classes.insert(constructorPattern(concrete));
-      if (concrete->getDescribedClassTemplate()) templates.insert(constructorPattern(concrete));
-      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete)) templateDecl(spec->getSpecializedTemplate());
-      const CXXRecordDecl* definition = concrete->getDefinition();
-      if (!definition) definition = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
-      if (!definition) continue;
-      for (const auto& base : definition->bases()) type(base.getType());
-      for (const auto* d : definition->decls()) member(d);
+    if (const auto* t = dyn_cast<TemplateDecl>(d)) { templateDecl(t); return; }
+    if (const auto* r = dyn_cast<CXXRecordDecl>(d)) { record(r); return; }
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) { function(f); return; }
+    if (!a.user(d->getLocation())) return;
+    if (isa<NamespaceDecl,NamespaceAliasDecl,LabelDecl,TemplateTypeParmDecl,NonTypeTemplateParmDecl>(d)) return;
+    // Locals and parameters are traversed with their function.
+    if (d->getDeclContext()->isFunctionOrMethod()) return;
+    if (const auto* e = dyn_cast<EnumConstantDecl>(d)) { decl(cast<Decl>(e->getDeclContext())); return; }
+    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(d)) { templateDecl(spec->getSpecializedTemplate()); return; }
+    if (const auto* v = dyn_cast<VarDecl>(d)) {
+      if (const auto* from = v->getInstantiatedFromStaticDataMember()) v = from;
+      if (const auto* definition = v->getDefinition(); definition && definition->isOutOfLine()) schedule(definition);
+      d = v;
     }
+    // A member makes its whole class reachable.
+    if (const auto* parent = dyn_cast<CXXRecordDecl>(d->getDeclContext())) { record(parent); return; }
+    schedule(pattern(d) ? pattern(d) : d);
   }
+  void function(const FunctionDecl* f) {
+    if (!f) return;
+    if (const auto* t = f->getPrimaryTemplate()) { templateDecl(t); return; }
+    if (const auto* p = f->getTemplateInstantiationPattern()) f = p;
+    if (const auto* from = f->getInstantiatedFromMemberFunction()) f = from;
+    if (!a.user(f->getLocation())) return;
+    // A template's head (defaults, constraints) belongs to its template.
+    const auto add = [&](const FunctionDecl* x) {
+      if (const auto* t = x->getDescribedFunctionTemplate()) schedule(t); else schedule(x);
+    };
+    if (const auto* parent = dyn_cast<CXXRecordDecl>(f->getDeclContext())) {
+      record(parent); // In-class declarations and bodies come with the class.
+      for (const auto* redecl : f->redecls()) if (redecl->isOutOfLine()) add(redecl);
+      return;
+    }
+    for (const auto* redecl : f->redecls()) add(redecl);
+  }
+  void run();
   std::string quarantine(const CXXRecordDecl* key) const {
     if (templates.contains(key) || classes.contains(key)) return "system-reachable class template";
     for (const auto* d = key->getDeclContext(); d; d = d->getParent())
@@ -3570,28 +3634,90 @@ struct GuideReach {
     return {};
   }
 };
-class ReturnTypes final : public RecursiveASTVisitor<ReturnTypes> {
-  GuideReach& reach;
+// Traverses one reachable declaration whole (patterns, not instantiations,
+// whose concrete arguments are reached separately).
+class ReachTraversal final : public RecursiveASTVisitor<ReachTraversal> {
+  GuideReach& r;
+  const Decl* root;
 public:
-  explicit ReturnTypes(GuideReach& r) : reach(r) {}
-  bool VisitTypeLoc(TypeLoc l) { reach.type(l.getType()); return true; }
-  bool VisitReturnStmt(ReturnStmt* s) { if (const auto* v = s->getRetValue()) reach.type(v->getType()); return true; }
-  bool VisitLambdaExpr(LambdaExpr* e) { reach.record(e->getLambdaClass()); return true; }
+  ReachTraversal(GuideReach& reach, const Decl* d) : r(reach), root(d) {}
+  bool shouldVisitTemplateInstantiations() const { return false; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool shouldVisitLambdaBody() const { return true; }
+  bool TraverseDecl(Decl* d) {
+    if (!d) return true;
+    // Separately scheduled out-of-line pieces keep their own traversal.
+    if (d != root) {
+      if (const auto* f = dyn_cast<FunctionDecl>(d)) r.function(f);
+      if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) r.function(t->getTemplatedDecl());
+    }
+    return RecursiveASTVisitor::TraverseDecl(d);
+  }
+  bool TraverseTemplateName(TemplateName n) { r.templateName(n); return RecursiveASTVisitor::TraverseTemplateName(n); }
+  bool VisitTypeLoc(TypeLoc l) { r.type(l.getType()); return true; }
+  bool VisitExpr(Expr* e) { r.type(e->getType()); return true; }
+  bool VisitDeclRefExpr(DeclRefExpr* e) { r.decl(e->getDecl()); r.decl(e->getFoundDecl()); return true; }
+  bool VisitMemberExpr(MemberExpr* e) { r.decl(e->getMemberDecl()); return true; }
+  bool VisitOverloadExpr(OverloadExpr* e) {
+    for (const auto* d : e->decls()) r.decl(d);
+    r.name(e->getName().getAsString());
+    return true;
+  }
+  bool VisitCXXDependentScopeMemberExpr(CXXDependentScopeMemberExpr* e) { r.name(e->getMember().getAsString()); return true; }
+  bool VisitDependentScopeDeclRefExpr(DependentScopeDeclRefExpr* e) { r.name(e->getDeclName().getAsString()); return true; }
+  bool VisitCXXConstructExpr(CXXConstructExpr* e) { r.decl(e->getConstructor()); return true; }
+  bool VisitCXXNewExpr(CXXNewExpr* e) { r.decl(e->getOperatorNew()); r.decl(e->getOperatorDelete()); return true; }
+  bool VisitCXXDeleteExpr(CXXDeleteExpr* e) { r.decl(e->getOperatorDelete()); return true; }
+  bool VisitLambdaExpr(LambdaExpr* e) { r.record(e->getLambdaClass()); return true; }
+  bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) { r.decl(e->getNamedConcept()); return true; }
+  bool VisitUsingShadowDecl(UsingShadowDecl* d) { r.decl(d->getTargetDecl()); return true; }
+  bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
+  bool VisitUnresolvedUsingTypenameDecl(UnresolvedUsingTypenameDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
+  bool VisitFriendDecl(FriendDecl* d) {
+    if (const auto* f = d->getFriendDecl()) r.decl(f);
+    if (const auto* t = d->getFriendType()) r.type(t->getType());
+    return true;
+  }
+  bool VisitCXXRecordDecl(CXXRecordDecl* d) {
+    if (d != root && !d->isInjectedClassName() && !d->getDescribedClassTemplate()) {
+      // Nested classes defined here are traversed inline; others separately.
+      r.classes.insert(constructorPattern(d));
+      if (d->isThisDeclarationADefinition()) r.seen.insert(d->getCanonicalDecl());
+      else r.record(d);
+    }
+    if (d->hasDefinition() && d == d->getDefinition()) for (const auto& base : d->bases()) r.type(base.getType());
+    return true;
+  }
+  bool VisitClassTemplateDecl(ClassTemplateDecl* d) {
+    if (d != root) r.templateDecl(d,d->getTemplatedDecl()->isThisDeclarationADefinition());
+    return true;
+  }
 };
-void GuideReach::function(const FunctionDecl* f) {
-  if (!f || !functionsSeen.insert(f).second) return;
-  type(f->getType());
-  if (f->getReturnType()->getContainedAutoType())
-    if (const auto* body = f->getBody()) { ReturnTypes r(*this); r.TraverseStmt(const_cast<Stmt*>(body)); }
+void GuideReach::run() {
+  for (std::size_t next = 0; next < work.size(); ++next) {
+    const auto* d = work[next];
+    if (const auto* c = dyn_cast<ClassTemplateDecl>(d)) {
+      // Every template head (defaults may sit on any) and the definition.
+      for (const auto* redecl : c->redecls())
+        ReachTraversal(*this,redecl).TraverseDecl(const_cast<RedeclarableTemplateDecl*>(static_cast<const RedeclarableTemplateDecl*>(redecl)));
+      continue;
+    }
+    if (const auto* r = dyn_cast<CXXRecordDecl>(d)) {
+      if (const auto* definition = r->getDefinition()) d = definition;
+    }
+    ReachTraversal(*this,d).TraverseDecl(const_cast<Decl*>(d));
+  }
 }
 // Widened A6: every argument of a system template specialization or
 // concept-id (class, function, variable, alias; deduced or written) is
-// passed to system code, whether or not the parse's library uses it. Opaque
-// standard traits are exempt, as for R (§4.7 D3g system use).
+// passed to system code, whether or not the parse's library uses it, and so
+// is every argument of a call or construction that system code (or an
+// unresolved callee) receives. No trait is exempt: unlike R for D3g, D3j has
+// no tripwire, so category-only traits (is_same) are treated like any other.
 class SystemArguments final : public RecursiveASTVisitor<SystemArguments> {
   Analysis& a;
   GuideReach& reach;
-  bool system(const Decl* t) const { return t && !a.user(t->getLocation()) && !opaqueTrait(a,t); }
+  bool system(const Decl* t) const { return t && !a.user(t->getLocation()); }
   void arguments(llvm::ArrayRef<TemplateArgument> args) { for (const auto& arg : args) reach.argument(arg); }
 public:
   SystemArguments(Analysis& analysis, GuideReach& r) : a(analysis), reach(r) {}
@@ -3602,11 +3728,11 @@ public:
     return true;
   }
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
-    if (system(d->getSpecializedTemplate()) && !opaqueTrait(a,d)) arguments(d->getTemplateArgs().asArray());
+    if (system(d->getSpecializedTemplate())) arguments(d->getTemplateArgs().asArray());
     return true;
   }
   bool VisitVarTemplateSpecializationDecl(VarTemplateSpecializationDecl* d) {
-    if (system(d->getSpecializedTemplate()) && !opaqueTrait(a,d)) arguments(d->getTemplateArgs().asArray());
+    if (system(d->getSpecializedTemplate())) arguments(d->getTemplateArgs().asArray());
     return true;
   }
   bool VisitTemplateSpecializationType(TemplateSpecializationType* t) {
@@ -3626,13 +3752,25 @@ public:
     return true;
   }
   bool VisitCallExpr(CallExpr* e) {
-    // A dependent call whose candidates include system functions passes its
-    // argument types (deduced on instantiation) to system code.
-    const auto* callee = e->getCallee() ? dyn_cast<UnresolvedLookupExpr>(e->getCallee()->IgnoreParenImpCasts()) : nullptr;
-    if (!callee) return true;
-    bool systemCandidate = false;
-    for (const auto* d : callee->decls()) systemCandidate |= !a.user(d->getLocation());
-    if (systemCandidate) for (const auto* arg : e->arguments()) reach.type(arg->getType());
+    // Arguments reach system code through a system callee, and possibly
+    // through any callee that is not a resolved user function: a dependent
+    // or overloaded name, a function pointer or a callable parameter.
+    const auto* f = e->getDirectCallee();
+    bool systemCallee = !f || !a.user(f->getLocation()) || e->isTypeDependent();
+    if (const auto* callee = e->getCallee() ? dyn_cast<UnresolvedLookupExpr>(e->getCallee()->IgnoreParenImpCasts()) : nullptr)
+      for (const auto* d : callee->decls()) systemCallee |= !a.user(d->getLocation());
+    if (systemCallee) {
+      for (const auto* arg : e->arguments()) reach.type(arg->getType());
+      if (const auto* callee = e->getCallee()) reach.type(callee->getType());
+    }
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    if (system(e->getConstructor())) for (const auto* arg : e->arguments()) reach.type(arg->getType());
+    return true;
+  }
+  bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+    for (const auto* arg : e->arguments()) reach.type(arg->getType());
     return true;
   }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
@@ -3640,6 +3778,18 @@ public:
     bool systemCandidate = false;
     for (const auto* d : e->decls()) systemCandidate |= !a.user(d->getLocation());
     if (systemCandidate) for (const auto& arg : e->template_arguments()) reach.argument(arg.getArgument());
+    return true;
+  }
+};
+// User declarations by name, for dependent names in reachable code.
+class GuideNames final : public RecursiveASTVisitor<GuideNames> {
+  Analysis& a;
+  std::map<std::string,std::vector<const NamedDecl*>>& names;
+public:
+  GuideNames(Analysis& analysis, std::map<std::string,std::vector<const NamedDecl*>>& n) : a(analysis), names(n) {}
+  bool VisitNamedDecl(NamedDecl* d) {
+    if (a.user(d->getLocation()) && !d->getDeclName().isEmpty() && !d->getDeclContext()->isFunctionOrMethod())
+      names[d->getDeclName().getAsString()].push_back(d);
     return true;
   }
 };
@@ -3696,6 +3846,7 @@ void decideGuides(Analysis& a, const Constructors& found, const GuideReach& reac
     if (reason.empty() && !target) reason = "deduced template unknown";
     if (reason.empty() && found.unknownDeduction) reason = "class template argument deduction: unresolved target";
     if (reason.empty() && found.unknownInheritingConstructors) reason = "inheriting constructors: unresolved";
+    if (reason.empty() && !reach.unresolved.empty()) reason = "system reachability unresolved: " + reach.unresolved;
     if (reason.empty() && possiblyAggregate(target)) reason = "aggregate deduction possible";
     // Classes whose CTAD can draw on these guides: the template itself (and
     // its alias templates, which the attempt accounting resolves) and every
@@ -3806,8 +3957,10 @@ void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compil
       reach.record(r);
     } else if (const auto* named = dyn_cast<TypeAliasDecl>(node.decl)) {
       if (const auto* t = named->getDescribedAliasTemplate()) reach.templateDecl(t);
-    } else if (const auto* f = dyn_cast<FunctionDecl>(node.decl)) reach.function(f); // S1/S2 and ADL hooks
+    } else reach.decl(node.decl); // S1/S2 members, initializers and ADL hooks
   }
+  GuideNames index(analysis,reach.names);
+  index.TraverseDecl(tu);
   SystemArguments arguments(analysis,reach);
   arguments.TraverseDecl(tu);
   reach.run();

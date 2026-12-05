@@ -61,10 +61,10 @@ int main(int argc, char** argv) {
       // arity-2 base guide stays; the arity-4 one is removed.
       {"inherited guides",
         "#include <cstdio>\n#include <type_traits>\n"
-        "template<class T> struct B { B(T, int) {} B(T, int, int, int) {} };\n"
+        "template<class T> struct B { static constexpr int tag = int(sizeof(T)); B(T, int) {} B(T, int, int, int) {} };\n"
         "template<class T> B(T, long) -> B<int>;\ntemplate<class T> B(T, int, int, int) -> B<int>;\n"
         "template<class T> struct D : B<T> { using B<T>::B; };\ntemplate<class T> D(T, long) -> D<int>;\n"
-        "int main() { D d(1.5, 2); std::printf(\"%d\\n\", int(std::is_same_v<decltype(d), D<int>>)); }\n",1,2},
+        "int main() { D d(1.5, 2); std::printf(\"%d\\n\", d.tag); }\n",1,2},
       {"braced and default arguments",
         "#include <cstdio>\n"
         "template<class T> struct C { int n; C(T) : n(1) {} C(T, int, int) : n(3) {} C(T, int, int, int) : n(4) {} };\n"
