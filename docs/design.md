@@ -159,6 +159,7 @@ these, and only these; the report lists each one an output depended on, and
   Different values for a name make that name unknown. The report lists A9
   whenever a resolution relies on these header-derived facts.
   `--no-assume=library-macro-values` keeps A9 for `__cpp_lib_*` only.
+  Library headers do not construct macro-stack pragmas (push_macro/pop_macro) by token pasting; the audit bounds every other form textually (user decision 2026-12-04).
 
 - **A11 (`instantiation-effects`)** (user, 2026-11-20) The program's observable behaviour and its compilation success do not depend on whether the definition of a function friend declared in a template has been instantiated (friend injection / stateful metaprogramming, cf. CWG 2118), nor on the destruction of template parameter objects, of constexpr variables and the temporaries whose lifetime they extend, or of block-scope variables with static or thread storage duration whose declaration control never reached.
   By default every pruned artifact relies on A11; reports print
@@ -809,7 +810,42 @@ value macros are followed through all writes reachable from H and their
 conditions; a prefix alone grants no exemption. Undefined request alternatives
 are known false only when installed writes establish their internal request
 role. Include-edge conditions on **all** paths from H to the definition's file
-propagate transitively, including conditional alternatives and cycles. Paths
+propagate transitively, including conditional alternatives and cycles, and are
+recorded for every write; this all-path union alone decides absence, identity,
+`default` classifications, `<reset-undef>` and taint. A **positive literal
+pair** whose union is not empty may additionally be independent on a **form A
+witness** in that build (user, 2026-12-04, "Narrow GCC 13 rule", after a Codex
+soundness review; see
+[`reviews/2026-12-04-library-config-dependence.md`](reviews/2026-12-04-library-config-dependence.md),
+"Revision after Codex review"). It needs an untainted root; an include chain
+from H to the target file F whose every edge is provably taken (each level a
+verified wrapper guard of its file or true under this build's compiler
+predefine values; fixed-false and unknown edges do not count, and any
+unproven operand, call, character or unsigned literal, `?:` or overflow makes
+the whole test unknown, with no short-circuit rescue), reading only
+stable compiler inputs and macros completed lexically earlier in the same file;
+every reachable write of the name in F's content, as object-like integer
+literals with no reachable undef or unsupported write (and in the whole build
+file set every write of the name is that same literal, with no undef or
+macro-stack pragma, and the simulation also holds when another header defined
+it first), with conditions that
+read only stable compiler inputs and settled macros and select one value
+(conditional groups simulated once each, in execution order). A
+settled support macro has, in the **whole** build file set, only literal
+writes in one file content with compiler-input conditions and no undef or
+macro-stack pragma, and its writer is completed before the read by a taken
+include whose target cannot reach the reading file. Files are identified by
+content. `_GLIBCXX_HOSTED` may be read under the same timing proof and may
+alias one compiler predefine; it remains the trusted input below. The pair's
+requirements become the trusted inputs the witness used (so trust revocation
+still applies); the union is kept as `union_requirements` and the witness is
+recorded. Request-gated writes (`__glibcxx_want_*`, GCC 14+) get no witness.
+Macro-stack pragmas are scanned over the whole build after line splicing:
+direct `#pragma push_macro/pop_macro("N")` and literal `_Pragma` forms put N
+out of reach of any witness; stringizing wrappers `_Pragma(#param)` are
+bounded; any other `_Pragma` operand, or the text push_macro/pop_macro
+anywhere else, disables every witness of that build (`witness_disabled`).
+A9 gains one sentence for this rule: Library headers do not construct macro-stack pragmas (push_macro/pop_macro) by token pasting; the audit bounds every other form textually (user decision 2026-12-04). Otherwise A9 is unchanged. Paths
 from other roots cannot contribute. Classification is per root and literal
 value; it is never a library-wide property of a name. Compiler-looking names
 written in H's closure or overridden by command/startup definitions lose
@@ -868,7 +904,9 @@ dependencies fail closed, except for the narrowly justified inputs below.
 Native-model names are excluded from trusted compiler inputs under native flags. Unsupported
 replacement forms and unresolved computed includes also fail closed; they
 may reduce coverage and are visible in reports. Whole-file guards and nested
-`#ifndef X` / `#define X` wrappers carry textual evidence. All installed writes must have the matching guard role and
+`#ifndef X` / `#define X` wrappers carry textual evidence; the wrapper define
+is `#define X`, `#define X 1` or `#define X` followed by any blanks and `1`
+(libstdc++ spells four guards with a tab). All installed writes must have the matching guard role and
 identical file contents (aliases are allowed); conflicting writes,
 undefinitions and command/startup overrides revoke guard trust. Only the
 wrapper's actual negative test is exempted, never arbitrary positive/value
@@ -1003,13 +1041,17 @@ would demote otherwise valid feature decisions (including Codeforces
 `__cpp_lib_to_chars`). Standard integer names retain strict target/ordered-flag
 selection; the feature fallback cannot supply their values or absences.
 
-The embedder enforces a 1,000,000-byte generated-source budget. The complete
+The embedder enforces a 1,200,000-byte generated-source budget. The complete
 14-build generator-5 input matrix measured on 2026-11-22 produces a 74,900,608-byte
 baseline and 1,654,630 source bytes before integer-only standard-name selection.
 Selection retains 503 names (248 feature-test, 255 standard), including
 `FLT_EVAL_METHOD`, and reduces the source to 916,768 bytes, leaving about 9%
 headroom. The unchanged generator-4 committed baseline emits 588,498 bytes.
 These measurements do not import or approve a new production baseline.
+
+The form A witness baseline imported on 2026-12-05 (library run 47419376856)
+embeds to 1,074,038 bytes, so the budget was raised from 1,000,000 to
+1,200,000 bytes (about 12% headroom).
 
 **Default library configuration.** Track a separate, monotone Boolean at every
 point. It holds iff on every path to that point there has been no user

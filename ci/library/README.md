@@ -151,7 +151,7 @@ decoded once on first use into one reserved string and a sorted span of views;
 the views remain valid for the process lifetime. The 32,555-name baseline emits
 about 588 KB of C++ source including feature transitions, down from 852 KB with
 one string-view literal per member. Generator 5 widens transitions to standard
-integer macros with an enforced source budget of 1,000,000 bytes. The complete
+integer macros with an enforced source budget of 1,200,000 bytes. The complete
 14-build generator-5 artifacts measured on 2026-11-22 produce 74,900,608 baseline
 bytes and 1,654,630 source bytes before integer-only standard-name selection.
 Selecting 503 names (248 feature-test plus 255 standard, including
@@ -229,13 +229,42 @@ The audit's unit is a fresh TU containing only `#include <H>`. For each root H,
 a definition inherits its own conditions and the conditions on **all** include
 paths from H to its file. A conditional alternative still counts when another
 path is unconditional. Paths from other roots do not contribute, including
-writes to request/value/candidate macros. Literal includes follow search order,
+writes to request/value/candidate macros.
+
+The all-path union decides absence, identity, defaults, resets and taint. A
+positive literal pair whose union requirements are not empty may additionally
+be independent on a **form A witness** (`Witnesses` in `audit.py`; rule and
+review in `docs/reviews/2026-12-04-library-config-dependence.md`, "Revision
+after Codex review"): an untainted root; an include chain from H to the only
+writer file content F whose every edge is provably taken (verified wrapper
+guard, or true under the capture's predefine values; unknown and fixed-false
+conditions fail); writes of the name in F that are integer literals with no
+reachable undef and conditions reading only stable compiler inputs and
+*settled* support macros. A settled macro has literal writes in one file
+content across the build's whole header set, compiler-input conditions, no
+undef or `push_macro`/`pop_macro`, and a writer completed by an earlier taken
+include, in the reading file, whose target cannot reach that file. Files are
+identified by content. `_GLIBCXX_HOSTED` may be read under the same timing
+proof (its write may alias a compiler predefine) and remains a trusted input.
+There is no witness for request-gated GCC 14+ `bits/version.h` writes.
+
+A witnessed pair record keeps `dependencies` and adds
+`union_requirements` (the all-path requirements), `witness`
+(`chain`: include spellings from H to F; `settled`: macro → writer spelling;
+`trusted`: trusted inputs read) and `requirements` = `witness.trusted`, which
+`apply_trust` and the merger project as before. Every build of the major must
+find its own witness; the merger is unchanged. When a build's headers contain a
+macro-stack pragma whose name cannot be bounded (a non-literal, non-stringizing
+`_Pragma` operand, or push_macro/pop_macro text outside a recognised direct or
+literal pragma), no pair of that build gets a witness, and the audit records
+the reasons in top-level `witness_disabled`. Literal includes follow search order,
 quoted local lookup and `include_next` search position. Files retain
 search-directory index/include spelling, including directory symlink aliases;
 contents are read from the resolved file.
 
 Whole-file guards and nested `#ifndef X` / `#define X` wrappers are verified
-against all installed writes and command/startup overrides. Only the actual
+against all installed writes and command/startup overrides. The define may be
+`#define X`, `#define X 1` or `#define X` followed by any blanks and `1`. Only the actual
 negative wrapper test is exempted, not arbitrary positive/value tests of X.
 Conflicting writes or different file contents sharing X revoke the exemption.
 A negative guard test before entering another guarded file is exempted only
