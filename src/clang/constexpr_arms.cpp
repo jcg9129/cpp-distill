@@ -260,6 +260,10 @@ struct Analysis {
   // whole TU (§4.7 per-member argument rule: such a class is never
   // position-restricted).
   std::set<const ClassTemplateDecl*> memberSpecialized;
+  // dep(M) per pattern member and the recursion guard, shared by every
+  // classifier of this analysis (§4.7 per-member argument rule).
+  std::map<const Decl*,std::optional<std::set<unsigned>>> memberDependence;
+  std::set<const Decl*> memberActive;
   std::map<Node,std::vector<Node>> edges;
   std::set<const FunctionDecl*> activeBodies;
   unsigned statementDepth = 0;
@@ -2632,8 +2636,6 @@ struct Portable {
   }
   // dep(M): the positions of M's class template that M's declared type and
   // in-class initializer record, certified on the primary's pattern.
-  std::map<const Decl*,std::optional<std::set<unsigned>>> memberDependence;
-  std::set<const Decl*> memberActive;
   std::optional<std::set<unsigned>> memberPositions(const VarDecl* m) {
     if (!m || !m->isStaticDataMember()) return std::nullopt;
     if (const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(m->getDeclContext())) {
@@ -2647,9 +2649,15 @@ struct Portable {
     if (!a.user(pattern->getLocation()) || !pattern->isConstexpr() || !pattern->getInit()) return std::nullopt;
     for (const auto* r : pattern->redecls()) if (r->isOutOfLine()) return std::nullopt;
     const auto* key = pattern->getCanonicalDecl();
-    if (const auto found = memberDependence.find(key); found != memberDependence.end()) return found->second;
-    if (!memberActive.insert(key).second) return std::nullopt;
-    Portable sub(a); sub.deferMembers = true;
+    // The guard and cache live in Analysis, shared by every nested
+    // sub-classifier, and the sub-classifier continues this one's budget, so
+    // mutually recursive members fall back instead of recursing (Codex
+    // review of caa8fd9, P2).
+    if (const auto found = a.memberDependence.find(key); found != a.memberDependence.end()) return found->second;
+    if (!a.memberActive.insert(key).second) return std::nullopt;
+    Budget budget(*this);
+    if (!budget) { a.memberActive.erase(key); return std::nullopt; }
+    Portable sub(a); sub.deferMembers = true; sub.nodes = nodes; sub.depth = depth;
     const auto* info = pattern->getTypeSourceInfo();
     bool ok = info && (info->getType()->getContainedAutoType() ? sub.sourceAuto(pattern) : sub.sourceInteger(info)) && sub.expr(pattern->getInit());
     std::optional<std::set<unsigned>> result;
@@ -2665,8 +2673,11 @@ struct Portable {
         result->insert(*at);
       }
     }
-    memberActive.erase(key);
-    memberDependence.emplace(key,result);
+    nodes = std::max(nodes,sub.nodes);
+    a.memberActive.erase(key);
+    // A result computed while an enclosing member was active may be a cycle
+    // fallback; cache only results computed from the outermost member.
+    if (a.memberActive.empty()) a.memberDependence.emplace(key,result);
     return result;
   }
   // The template-id a qualifier spells, through user typedefs/aliases.
@@ -2742,7 +2753,7 @@ struct Portable {
   }
   // N2: certify an instance's contexts at the positions attributed to them.
   bool contextsProvenance(const std::vector<const Decl*>& contexts, const std::set<const Decl*>& needed,
-                          const Decl* self = nullptr, const std::set<unsigned>* selfPositions = nullptr) {
+                          const Decl* self = nullptr, const std::set<unsigned>* selfPositions = nullptr, bool* fallback = nullptr) {
     std::map<const Decl*,std::set<unsigned>> at;
     bool attributed = true;
     for (const auto* p : needed) {
@@ -2755,6 +2766,15 @@ struct Portable {
     // positions already being certified.
     if (attributed && self) if (const auto it = at.find(self->getCanonicalDecl()); it != at.end())
       for (const auto i : it->second) if (!selfPositions || !selfPositions->contains(i)) attributed = false;
+    // Within a restricted certification of self, an unattributed record or a
+    // self position outside those being certified cannot be covered here:
+    // the caller must redo self with the all-arguments check (Codex review
+    // of caa8fd9, P1). Never skip self while falling back.
+    if (self && !attributed) {
+      if (!fallback) return fail("argument provenance unavailable");
+      *fallback = true;
+      return true;
+    }
     for (const auto* d : contexts) {
       if (self && d->getCanonicalDecl() == self->getCanonicalDecl()) continue;
       const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(d);
@@ -2825,7 +2845,9 @@ struct Portable {
       opaque = savedOpaque;
       if (defaultsOpen) return std::nullopt;
       if (!recorded) return false;
-      if (!contextsProvenance(site.contexts,*recorded,s,&positions)) return false;
+      bool fallback = false;
+      if (!contextsProvenance(site.contexts,*recorded,s,&positions,&fallback)) return false;
+      if (fallback) return std::nullopt;
     }
     return true;
   }
@@ -2966,7 +2988,9 @@ struct Portable {
     }();
     opaque = savedOpaque;
     if (!result || !*result) return result;
-    if (!contextsProvenance(site.contexts,recorded,s,&positions)) return false;
+    bool fallback = false;
+    if (!contextsProvenance(site.contexts,recorded,s,&positions,&fallback)) return false;
+    if (fallback) return std::nullopt;
     return true;
   }
   bool provenance(const Decl* d) {

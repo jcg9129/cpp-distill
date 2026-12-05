@@ -692,6 +692,17 @@ int main(int argc, char** argv) {
         "template<class>struct No{static constexpr bool value=false;};template<class T>using Choice=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::steady_clock>,Yes<T>,No<T>>;"
         "template<template<class>class F,bool B>struct C{int run(){if constexpr(B&&F<Token>::value)return 1;else return 0;}};"
         "int main(){return C<Choice,true>{}.run();}","not portable",true);
+      // Codex review of caa8fd9: P1, a self-site reading an unneeded position
+      // (here Unstable is Stable on libstdc++, so Next names the same
+      // specialization) must not be skipped; P2, mutually recursive members
+      // must terminate and fall back.
+      test("per-member: self-site outside the certified positions","#include <chrono>\n#include <type_traits>\nstruct Stable{};struct Other{};"
+        "using Unstable=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::system_clock>,Stable,Other>;"
+        "template<class A,class B>struct C{using Next=C<B,B>;int run(){if constexpr(std::is_same_v<A,Stable>)return 1;else return 0;}};"
+        "int main(){return C<Stable,Unstable>::Next{}.run();}","not portable",true);
+      test("per-member: mutually recursive members","template<class T>struct A;template<class T>struct B{static constexpr bool flag=false&&A<T>::flag;};"
+        "template<class T>struct A{static constexpr bool flag=false&&B<T>::flag;};"
+        "template<class T>int run(){if constexpr(A<T>::flag)return 1;else return 0;}int main(){return run<int>();}","not portable",true);
     }
     test("alias pack unknown pattern arity","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class...Ts>int f(){if constexpr(std::is_same_v<A<Ts...>,n::C<bool>>)return 0;else return 1;}int main(){return f<>();}","alias expansion arity unavailable");
     const std::string memberArm = "template<class T>int run(){if constexpr(T::flag)return 1;else return 0;}";
