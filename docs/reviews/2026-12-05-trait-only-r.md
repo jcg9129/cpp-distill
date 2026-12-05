@@ -635,3 +635,69 @@ narrow the proposal. Where an answer conflicts with §3–§7, this section wins
   are in K.
 - The broad registry in §3.3 and the cross-library certification claim are
   dropped for now.
+
+## 10. Implementation and review record (2026-12-05)
+
+User decision 2026-12-05: "Proceed with A20", on by default, opt-out
+`--no-assume=requirement-bounded-operations`, scope as §3.6/§9. Implemented on
+branch `a20-requirement-bounded` (design §1.3 A20, §4.7 *Requirement-bounded
+seeds*, §4.9). Registry: `data/names/library-operations.txt` (version
+`A20-1-n4861-n4950`, kinds container/iterator/algorithm/test, per-arity
+argument roles, fail closed). Stage 0: every R edge is now logged per class
+(`R-edge` trace lines, about 1,300 for convolution-mod-1000000007) and each
+system edge's attribution is traced (`A20 edge … attribution=…`).
+
+Differences from §3/§9 found while implementing:
+- Per-edge attribution through the system use graph is incomplete (concept
+  satisfaction and SFINAE-only instantiations such as `__declval<C>` and
+  `__is_array_unknown_bounds<C>` have no predecessors). System edges are
+  attributed at class level (a registered root of C or of a closure source);
+  the graph decides only for classes without a root.
+- Closure types do not propagate fullness to their captures (unnamed
+  members); without this every `mod_int` captured by a lambda was full.
+- An association made inside library code (libstdc++'s enum
+  `__is_nonvolatile_trivially_copyable<C>::__value`) is bounded by the class's
+  own O; otherwise every friend of `mod_int` stayed seeded.
+- Global roots: dependent hand-offs in constraints or in code reachable from
+  the narrowed seeds add their operations to every class; atl needed rows for
+  `min`/`max`, `to_chars`/`from_chars`, `<bit>`, the range access CPOs and
+  concepts, `invoke`, `numeric_limits`, `conjunction`/`disjunction` and the
+  class transform traits.
+- The main remaining limiter is outside A20: a converting constructor
+  template (K) reaches its whole class through its self type (graph rule), so
+  `mod_int(I)` keeps 13–17 bodies.
+
+Codex review rounds (`codex-run review`, request = design excerpt, registry
+and diff):
+1. P1 `reverse_iterator<I>` gave the user iterator the element role; P2 a
+   registered wrapper inside an unregistered one reset the role; P2 a global
+   `::vector` in a system header matched the `std::vector` row. Fixed (iterator
+   role, unknown stays unknown, `::` prefix), fixtures added.
+2. P1 dependent calls ignored their arguments' roles; P1 a user allocator of
+   `vector` was an element; P1 a comparison returning its own class escaped
+   the proxy rule. Fixed (dependent calls walk arguments, dependent
+   range/iterator arguments fail closed; container parameter role; results of
+   comparisons and calls protected), fixtures added.
+3. P1 dependent member calls (`values.assign(r.first, r.last)` in a dormant
+   copy constructor of a class in R); P1 dependent template arguments in
+   iterator/allocator positions; P1 `min(initializer_list, comp)` invokes the
+   comparator. Fixed by failing closed (dependent member calls on anything but
+   a registered wrapper without member templates; dependent types in
+   non-element positions; `()` added to min/max), fixtures added.
+
+**Stopped after round 3.** The round-3 fixes are sound but remove the whole
+atl gain: atl's constraints and reachable templates contain dependent member
+calls on objects of unknown type (`{ b.value() }` in `modular_integer`,
+`static_modulus::mul`, `scalar_ntt::twiddles`) and dependent `ranges::size`,
+`ranges::data`, `ranges::fill` and `range_value_t` uses, so a global root fails
+closed and no class is narrowed. The underlying problem is the one §6 risk
+(b) named: code the judge may instantiate anew (reachable dependent patterns
+and constraints) can hand any class to any library entity, and only its
+dependent spelling is visible. Bounding it needs either a provenance
+analysis of which classes reach each dependent hand-off, or an assumption
+that excludes judge-only instantiations of reachable patterns. Indicative
+bytes (ARM64, `--judge cses --shorten-names`): before 51,742 / 55,026 /
+72,266; after round 2 51,247 / 54,568 / 71,826 (8/5/4 bodies stubbed only
+under A20, GCC 15 and Clang 22 build and match `.out`); after round 3
+identical to before. `--no-assume=requirement-bounded-operations` is
+byte-identical to origin/main.

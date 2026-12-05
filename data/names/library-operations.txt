@@ -25,7 +25,8 @@
 #   operations: operators beyond K that the entity's specification applies
 #     to its element/tested types; a comparison implies all comparisons.
 #     INVOKE ([func.require]) applies () to the callable and, for a member
-#     pointer, unary * to the receiver: invocable rows list both.
+#     pointer, unary * to the receiver: invocable rows list both. min/max
+#     with two arguments may be (initializer_list, comparator): () too.
 # Range and iterator tests reach a class's begin/end/size/data/empty (ADL
 # names, in K) and the iterator types they return; a user class returned by
 # an operation in K or O(C) is never narrowed (proxy rule, design §4.7).
@@ -101,8 +102,8 @@ c++20 bit_width algorithm 1=element - [bit.pow.two] verified
 c++20 has_single_bit algorithm 1=element - [bit.pow.two] verified
 c++20 bit_ceil algorithm 1=element - [bit.pow.two] verified
 c++20 bit_floor algorithm 1=element - [bit.pow.two] verified
-c++20 min algorithm 1=range;2=element,element < [alg.min.max] verified
-c++20 max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++20 min algorithm 1=range;2=element,element <,() [alg.min.max] verified
+c++20 max algorithm 1=range;2=element,element <,() [alg.min.max] verified
 c++20 conjunction test - - [meta.logical] verified
 c++20 disjunction test - - [meta.logical] verified
 c++20 negation test - - [meta.logical] verified
@@ -139,8 +140,8 @@ c++20 addressof algorithm 1=element - [specialized.addressof] verified
 c++20 as_const algorithm 1=element - [utility.as.const] verified
 c++20 exchange algorithm 2=element,element - [utility.exchange] verified
 c++20 declval algorithm 0= - [declval] verified
-c++20 ranges::min algorithm 1=range;2=element,element < [alg.min.max] verified
-c++20 ranges::max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++20 ranges::min algorithm 1=range;2=element,element <,() [alg.min.max] verified
+c++20 ranges::max algorithm 1=range;2=element,element <,() [alg.min.max] verified
 c++23 vector container emplace,emplace_back - [vector.overview] verified
 c++23 array container - - [array.overview] verified
 c++23 span container - - [span.overview] verified
@@ -212,8 +213,8 @@ c++23 bit_width algorithm 1=element - [bit.pow.two] verified
 c++23 has_single_bit algorithm 1=element - [bit.pow.two] verified
 c++23 bit_ceil algorithm 1=element - [bit.pow.two] verified
 c++23 bit_floor algorithm 1=element - [bit.pow.two] verified
-c++23 min algorithm 1=range;2=element,element < [alg.min.max] verified
-c++23 max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 min algorithm 1=range;2=element,element <,() [alg.min.max] verified
+c++23 max algorithm 1=range;2=element,element <,() [alg.min.max] verified
 c++23 conjunction test - - [meta.logical] verified
 c++23 disjunction test - - [meta.logical] verified
 c++23 negation test - - [meta.logical] verified
@@ -250,5 +251,5 @@ c++23 addressof algorithm 1=element - [specialized.addressof] verified
 c++23 as_const algorithm 1=element - [utility.as.const] verified
 c++23 exchange algorithm 2=element,element - [utility.exchange] verified
 c++23 declval algorithm 0= - [declval] verified
-c++23 ranges::min algorithm 1=range;2=element,element < [alg.min.max] verified
-c++23 ranges::max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 ranges::min algorithm 1=range;2=element,element <,() [alg.min.max] verified
+c++23 ranges::max algorithm 1=range;2=element,element <,() [alg.min.max] verified

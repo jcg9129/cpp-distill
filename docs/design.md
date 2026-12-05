@@ -1854,11 +1854,18 @@ Eligibility is decided from the AST before retention and does not depend on it:
     object named by its variable), a member access, and their dependent
     forms. The registry row of E (kinds `container`, `iterator`,
     `algorithm` with per-arity argument roles, `test`) gives C's role:
-    element (a container's or iterator wrapper's type argument, a pointee,
-    an `element` argument), tested type, callable (`()` plus K), range or
-    iterator. A user class in a range, iterator, member-pointer or
-    unregistered position, or handed to an entity without a verified row
-    (`sort`, `accumulate`, `deque`, `hash`, …), keeps every seed. The
+    element (a container's first type argument, a pointee, an `element`
+    argument), tested type, callable (`()` plus K), range, iterator (an
+    iterator wrapper's arguments) or container parameter (a container's
+    other type arguments: an allocator). A user class in a range, iterator,
+    container-parameter, member-pointer or unregistered position (also
+    nested inside registered wrappers), or handed to an entity without a
+    verified row (`sort`, `accumulate`, `deque`, `hash`, a non-`std` namesake
+    such as `::vector`, …), keeps every seed. A dependent hand-off walks its
+    known arguments with their roles; a dependent type in a non-element
+    position, a dependent argument in a range or iterator position, and a
+    dependent member call on an object that is not a registered container
+    or iterator wrapper (or that may select a member template) fail closed. The
     verified opaque traits count as `test` rows without operations; nested
     test traits (`disjunction<is_same<C,X>>`) and nested classes of a
     registered container belong to that row. A comparison in O(C) adds all
@@ -1867,7 +1874,8 @@ Eligibility is decided from the AST before retention and does not depend on it:
     by a user specialization of a standard template (S4), returned by a
     user function that system code calls or by an operation in K or O of
     another class (a proxy result: `Flag<T>` from `operator==`, an iterator
-    from `begin`), when a system edge of C (every R edge is recorded, not
+    from `begin`; a comparison or call returning its own class counts too),
+    when a system edge of C (every R edge is recorded, not
     only the first) cannot be attributed to a registered root of C or of a
     class whose closure reaches C (or to a global root reaching the edge's
     owner in the system use graph), when an R edge in user context has no

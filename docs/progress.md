@@ -57,6 +57,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A16 discarded-arms (D3g) | done (#139–#142, #146): dead `if constexpr` arms replaced by tripwires; portable-condition classifier, argument provenance, target-equal facts, CWG2518 gate |
 | A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
+| A20 requirement-bounded operations (D3g/D3i seeds) | branch `a20-requirement-bounded`: implemented and reviewed (3 Codex rounds); the round-3 fail-closed fixes leave no atl gain; needs a user decision (proposal §10) |
 | CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
 
 ## Current state (2026-12-04)
@@ -2417,3 +2418,32 @@ deleted afterwards): `unit`(+`_jobs`, `_verify_final`), `discarded_arms`
 arms), subtree-sum 53,573 → 53,323 (24 arms), GCC 15/Clang 22 ok; the 15
 `link_cut_tree_impl` constructors stay kept by D3h condition 4 (arity-4
 inherited guides). CI x86_64 sweep still to run.
+
+### Implementation notes (A20 requirement-bounded operations, 2026-12-05)
+
+User decision 2026-12-05 ("Proceed with A20"); design §1.3 A20, §4.7
+*Requirement-bounded seeds*, §4.9; proposal, Codex review and record in
+[`reviews/2026-12-05-trait-only-r.md`](reviews/2026-12-05-trait-only-r.md)
+§10. Registry `data/names/library-operations.txt` (embedded, digest in the
+report), protocol 22, `--no-assume=requirement-bounded-operations`, the
+fallback ladder's second rung also disables A20. D3h and D3j keep every seed
+(their suites pass unchanged). The `discarded_arms` and
+`uninstantiated_bodies` suites now state their expectations without A20 and
+check that the A20 run only adds flagged removals; new suite
+`requirement_bounded` (worker fixtures for every negative case named in the
+brief and Codex's counterexamples, GCC/Clang runtime runs of the positive
+cases, opt-out byte identity). Local ARM64 runs (`~/.cache/distill-build/a20`,
+deleted afterwards): `unit`(+`_jobs`, `_verify_final`), `discarded_arms`,
+`discarded_arms_pipeline`, `constrained_out`(+`_pipeline`),
+`uninstantiated_bodies`(+`_pipeline`), `arity_dead_guides`(+`_pipeline`),
+`member_pruning`, `prune_extract_models`, `requirement_bounded`,
+`cli_options`, `cli_help` pass.
+
+Codex rounds 1–3 found 3 + 3 + 3 P1/P2 holes, all closed by failing closed.
+After round 3 no atl class is narrowed (dependent member calls on unknown
+object types in atl's constraints and reachable templates), so the atl output
+is byte-identical to origin/main; after round 2 the gain was 495 / 458 / 440
+bytes (convolution-mod-1000000007, exp-of-formal-power-series,
+composition-of-formal-power-series). Stopped as instructed: closing the
+round-3 class of findings without losing the gain needs a decision (proposal
+§10). CI x86_64 sweep not run.

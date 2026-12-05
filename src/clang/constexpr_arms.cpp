@@ -892,6 +892,7 @@ struct Analysis {
     std::vector<std::pair<const CXXRecordDecl*,Role>> classes;
     bool dependent = false, memberPointer = false, templateTemplate = false;
     std::string unregistered; // first unregistered wrapper on a path to a class
+    std::string unsafe;       // role of a dependent type in a non-element position
   };
   // Every user class reachable from a type handed to a non-user entity, with
   // its role: element types of registered containers and iterator wrappers,
@@ -899,7 +900,12 @@ struct Analysis {
   void walkType(QualType t, Role role, Walk& out, unsigned depth = 0) {
     if (t.isNull() || depth > 64) { out.dependent |= depth > 64; return; }
     t = ast.getCanonicalType(t.getNonReferenceType()).getUnqualifiedType();
-    if (t->isDependentType()) out.dependent = true;
+    if (t->isDependentType()) {
+      out.dependent = true;
+      // A dependent type in a non-element position may become a user class
+      // there (Codex review round 3).
+      if (role != Role::element && t->getAs<TemplateTypeParmType>() && out.unsafe.empty()) out.unsafe = std::string(roleName(role));
+    }
     if (const auto* p = t->getAs<PointerType>()) { walkType(p->getPointeeType(),role == Role::unknown ? role : Role::element,out,depth+1); return; }
     if (const auto* array = ast.getAsArrayType(t)) { walkType(array->getElementType(),role == Role::unknown ? role : Role::element,out,depth+1); return; }
     if (const auto* m = t->getAs<MemberPointerType>()) {
@@ -914,8 +920,15 @@ struct Analysis {
       return;
     }
     if (const auto* spec = t->getAs<TemplateSpecializationType>()) {
-      // Dependent specialization: the walk can only see written classes.
-      for (const auto& arg : spec->template_arguments()) walkArgument(arg,Role::unknown,out,depth+1);
+      // Dependent specialization: a registered non-user template keeps its
+      // roles; anything else is an unknown position.
+      const auto* td = spec->getTemplateName().getAsTemplateDecl();
+      const auto* row = td && !user(td->getLocation()) ? operationRow(entityOf(td)) : nullptr;
+      const bool wrapper = row && (row->kind == "container" || row->kind == "iterator" || row->kind == "test");
+      const auto inner = !wrapper || role == Role::unknown ? Role::unknown : row->kind == "iterator" ? Role::iterator : Role::element;
+      const auto args = spec->template_arguments();
+      for (std::size_t i = 0; i < args.size(); ++i)
+        walkArgument(args[i],i && row && row->kind == "container" && inner == Role::element ? Role::parameter : inner,out,depth+1);
       return;
     }
     const auto* r = t->getAsCXXRecordDecl();
@@ -962,6 +975,7 @@ struct Analysis {
     if (w.memberPointer && failure.empty()) failure = entity + ": member pointer";
     if (w.templateTemplate && failure.empty()) failure = entity + ": template template argument";
     if (!row && failure.empty()) failure = "unregistered " + (entity.empty() ? std::string("entity") : entity);
+    if (!w.unsafe.empty() && failure.empty()) failure = entity + ": dependent " + w.unsafe;
     if (w.dependent && (constraint || !contexts.empty()))
       dependentRoots.push_back({{referenced,row,entity,failure},contexts,constraint});
     for (const auto& [r,role] : w.classes) {
@@ -1604,6 +1618,41 @@ public:
     }
     root(w,row,referenced,entity,l,failure);
   }
+  // A dependent member call (Codex review round 3): on a user class it is a
+  // user call; on a registered container or iterator wrapper its arguments
+  // are elements only when no member of that name is a template (else they
+  // may be iterators); on any other or unknown object type it fails closed.
+  void dependentMemberRoot(const Expr* callee, const std::vector<const Expr*>& args, clang::SourceLocation l) {
+    QualType base; DeclarationName name; bool arrow = false;
+    if (const auto* m = dyn_cast<UnresolvedMemberExpr>(callee)) { base = m->isImplicitAccess() ? QualType() : m->getBaseType(); name = m->getMemberName(); arrow = m->isArrow(); }
+    else if (const auto* m = dyn_cast<CXXDependentScopeMemberExpr>(callee)) { base = m->isImplicitAccess() ? QualType() : m->getBaseType(); name = m->getMember(); arrow = m->isArrow(); }
+    if (base.isNull()) return; // this->member: a member of the enclosing (user) class
+    if (arrow) if (const auto* p = base->getAs<PointerType>()) base = p->getPointeeType();
+    base = base.getNonReferenceType();
+    const CXXRecordDecl* record = base->getAsCXXRecordDecl();
+    const TemplateDecl* td = nullptr;
+    if (const auto* spec = base->getAs<TemplateSpecializationType>()) td = spec->getTemplateName().getAsTemplateDecl();
+    if (!record && td) if (const auto* c = dyn_cast<ClassTemplateDecl>(td)) record = c->getTemplatedDecl();
+    if (record && a.user(record->getLocation())) return;
+    if (const auto* inj = base->getAs<InjectedClassNameType>(); inj && a.user(inj->getDecl()->getLocation())) return;
+    Analysis::Walk w; w.dependent = true;
+    std::string entity = record ? Analysis::entityOf(record) : td ? Analysis::entityOf(td) : std::string("unknown object");
+    const auto* row = record || td ? a.operationRow(entity) : nullptr;
+    std::string failure;
+    if (!record && !td) failure = "dependent member call on an unknown object type";
+    else if (!row || (row->kind != "container" && row->kind != "iterator")) failure = entity + ": dependent member call";
+    else {
+      a.walkType(base,Analysis::Role::element,w);
+      bool templated = false;
+      if (const auto* definition = record ? record->getDefinition() : nullptr)
+        for (const auto* d : definition->lookup(name)) templated |= isa<FunctionTemplateDecl>(d);
+      else templated = true;
+      if (templated && !row->forwarding.contains(name.getAsString()))
+        for (const auto* arg : args) if (arg->isTypeDependent()) { failure = entity + "::" + name.getAsString() + ": dependent iterator argument"; break; }
+      for (const auto* arg : args) if (!arg->isTypeDependent()) a.walkType(arg->getType(),templated ? Analysis::Role::iterator : Analysis::Role::element,w);
+    }
+    root(w,row,record ? static_cast<const Decl*>(record) : td,entity,l,failure);
+  }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
     if (rootSite(e->getExprLoc()) && !rootCallees.contains(e))
       for (const auto& entity : lookupEntities(e)) {
@@ -1670,7 +1719,7 @@ public:
         } else if (const auto* u = dyn_cast_or_null<UnresolvedLookupExpr>(callee)) {
           for (const auto& entity : lookupEntities(u)) dependentCallRoot(entity,nullptr,args,e->getExprLoc());
           rootCallees.insert(u);
-        }
+        } else if (isa_and_nonnull<UnresolvedMemberExpr,CXXDependentScopeMemberExpr>(callee)) dependentMemberRoot(callee,args,e->getExprLoc());
       }
     }
     auto origin = trace(e->getDirectCallee() && e->getDirectCallee()->isImplicit() ? "implicit special member" : "call",e->getExprLoc());

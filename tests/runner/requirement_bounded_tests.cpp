@@ -186,6 +186,24 @@ int main(int argc, char** argv) {
          "  bool operator!() const { const bool positive = value > 0; const bool negative = value < 0; return !positive && !negative; } };\n"
          "int main(){X<0> a, b; return std::min(a, b).value;}\n",
          {{"X::operator!","system instantiation via"}},{{"X<0","full ("}});
+    // Codex review round 3.
+    test("dependent member call on a standard container",headers+
+         "template<int> struct It { int* p; using value_type = int; using difference_type = long; using iterator_category = std::input_iterator_tag;\n"
+         "  int& operator*() const { return *p; } It& operator++() { ++p; return *this; } It operator++(int) { It t = *this; ++p; return t; }\n"
+         "  bool operator==(const It&) const = default; template<class T> static T unchecked(T)" + payload + " };\n"
+         "template<class I> struct C { I first, last; C() = default; C(C&&) noexcept = default;\n"
+         "  C(const C& r) : first(r.first), last(r.last) { std::vector<int> values; values.assign(r.first, r.last); } };\n"
+         "std::vector<C<It<0>>> v;\n"+mainEnd,
+         {{"It::unchecked","system instantiation via"}},{{"It<0","full ("}});
+    test("dependent allocator argument",headers+
+         "template<class T> struct Alloc { using value_type = T; Alloc() = default; template<class U> Alloc(const Alloc<U>&) {}\n"
+         "  T* allocate(std::size_t n) { return new T[n]; } void deallocate(T* p, std::size_t) { delete[] p; }\n"
+         "  template<class U> bool operator==(const Alloc<U>&) const { return true; }\n"
+         "  template<class X> static X unchecked(X){ int dead_payload = 1; dead_payload += 2; return X(dead_payload); } };\n"
+         "template<class A> struct Box { A allocator; Box() = default; Box(Box&&) noexcept = default;\n"
+         "  Box(const Box& o) : allocator(o.allocator) { std::vector<int, A> values(allocator); values.push_back(1); } };\n"
+         "std::vector<Box<Alloc<int>>> v;\n"+mainEnd,
+         {{"Alloc::unchecked","system instantiation via"}},{{"Alloc<int","full ("}});
     test("constraint global root",headers+mint()+"template<std::totally_ordered T> int f(T){return 0;}\nstd::vector<Mint<7>> v(2);\nint main(){return f(1);}\n",
          {{"Mint::unchecked","system instantiation via"}},{{"Mint<7","full (global unregistered totally_ordered"}});
     std::cout << passed << " requirement-bounded worker cases passed, " << failed << " failed\n";
