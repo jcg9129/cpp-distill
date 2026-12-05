@@ -2294,7 +2294,16 @@ reason reported, unless all of these hold:
    and deduced return type; normalizing a specialization or instantiation to
    its pattern only adds the pattern, never replaces the specialization
    (Codex round 2: `template<> auto hidden<API>(API) { return H<int>(0); }`,
-   `template<> inline auto hidden<API> = H<int>(0);`).
+   `template<> inline auto hidden<API> = H<int>(0);`). A reachable class
+   template also brings all its user deduction guides (template heads,
+   defaults, constraints, signature and return type: `K(int) -> K<H<int>>`).
+   Roots additionally include every user partial or explicit specialization
+   of a system template or system member (`std::hash<API>`,
+   `std::tuple_element<0, API>`, `formatter`, `tuple_size`, iterator
+   traits), selected by system customization lookup, and every user
+   declaration placed in a system namespace (Codex round 3). Concepts,
+   using-declarations, `using enum`, friends and namespace-scope variables
+   with their initializers are traversed when reached.
    Every user declaration, type and template referenced anywhere in that text
    becomes reachable, to a fixpoint; a dependent name (`T::x`, `t.f()`,
    `typename T::type`, `T::template X`, unresolved calls) reaches every user
@@ -3078,10 +3087,12 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
   specialization or template argument passed to `std::vector`, a derived
   class in R, an `auto` return, a dependent system call, a category trait
   argument, a body reference from a class in R, a variable-template partial
-  specialization, an explicit member specialization, and the five Codex
+  specialization, an explicit member specialization, and the eight Codex
   review counterexamples (round 1: template parameter default, unused
   partial specialization, callback body; round 2: explicit function-template
-  and variable-template specializations; each compiled with GCC against its
+  and variable-template specializations; round 3: a reachable template's
+  guide return type, `std::tuple_element<0, API>`, plus a `std::hash<API>`
+  case; each compiled with GCC against its
   judge-only header, original and pruned exit statuses compared)
   (quarantined); aggregate-capable, undefined and dependent-base
   classes (kept); macro, macro-argument and lambda guides (kept); a system

@@ -3714,6 +3714,7 @@ public:
   bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) { r.decl(e->getNamedConcept()); return true; }
   bool VisitDecl(Decl* d) { r.related(d); return true; }
   bool VisitUsingShadowDecl(UsingShadowDecl* d) { r.decl(d->getTargetDecl()); return true; }
+  bool VisitUsingEnumDecl(UsingEnumDecl* d) { r.decl(d->getEnumDecl()); return true; }
   bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
   bool VisitUnresolvedUsingTypenameDecl(UnresolvedUsingTypenameDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
   bool VisitFriendDecl(FriendDecl* d) {
@@ -3835,25 +3836,53 @@ class GuideSpecializations final : public RecursiveASTVisitor<GuideSpecializatio
     auto& list = reach.specializations[GuideReach::origin(key)];
     if (std::find(list.begin(),list.end(),spec) == list.end()) list.push_back(spec);
   }
+  // A specialization of a system template or system member (std::hash,
+  // tuple_element, formatter, iterator_traits, ...) is selected by system
+  // customization lookup: it is a root (Codex round 3).
+  void systemOrigin(const Decl* key, const Decl* spec) {
+    if (key && !a.user(key->getLocation())) roots.push_back(spec);
+  }
+  bool systemNamespace(const DeclContext* context) const {
+    for (; context; context = context->getParent())
+      if (const auto* ns = dyn_cast<NamespaceDecl>(context))
+        for (const auto* redecl : ns->redecls()) if (!a.user(redecl->getLocation())) return true;
+    return false;
+  }
 public:
+  std::vector<const Decl*> roots;
   GuideSpecializations(Analysis& analysis, GuideReach& r) : a(analysis), reach(r) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
+  bool VisitDecl(Decl* d) {
+    // Any user declaration placed in std or another system namespace.
+    if (a.user(d->getLocation()) && !isa<NamespaceDecl>(d) && !d->getDeclContext()->isFunctionOrMethod() &&
+        (systemNamespace(d->getDeclContext()) || systemNamespace(d->getLexicalDeclContext())))
+      roots.push_back(d);
+    return true;
+  }
   bool VisitFunctionDecl(FunctionDecl* f) {
     if (!a.user(f->getLocation()) || !GuideReach::explicitSpecialization(f)) return true;
-    if (const auto* t = f->getPrimaryTemplate()) add(t,f);
-    if (const auto* from = f->getInstantiatedFromMemberFunction()) add(from,f);
+    if (const auto* t = f->getPrimaryTemplate()) { add(t,f); systemOrigin(t,f); }
+    if (const auto* from = f->getInstantiatedFromMemberFunction()) { add(from,f); systemOrigin(from,f); }
     return true;
   }
   bool VisitVarDecl(VarDecl* v) {
     if (!a.user(v->getLocation()) || !GuideReach::explicitSpecialization(v)) return true;
-    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(v)) add(spec->getSpecializedTemplate(),v);
-    if (const auto* from = v->getInstantiatedFromStaticDataMember()) add(from,v);
+    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(v)) { add(spec->getSpecializedTemplate(),v); systemOrigin(spec->getSpecializedTemplate(),v); }
+    if (const auto* from = v->getInstantiatedFromStaticDataMember()) { add(from,v); systemOrigin(from,v); }
     return true;
   }
   bool VisitCXXRecordDecl(CXXRecordDecl* r) {
     if (!a.user(r->getLocation()) || !GuideReach::explicitSpecialization(r)) return true;
-    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r)) add(spec->getSpecializedTemplate(),r);
-    if (const auto* from = r->getInstantiatedFromMemberClass()) add(from,r);
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r)) { add(spec->getSpecializedTemplate(),r); systemOrigin(spec->getSpecializedTemplate(),r); }
+    if (const auto* from = r->getInstantiatedFromMemberClass()) { add(from,r); systemOrigin(from,r); }
+    return true;
+  }
+  // A reachable class template brings its user deduction guides (template
+  // heads, defaults, constraints, signature and return type; Codex round 3).
+  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* g) {
+    if (!a.user(g->getLocation()) || g->isImplicit() || g->getTemplateInstantiationPattern()) return true;
+    const Decl* written = g->getDescribedFunctionTemplate() ? static_cast<const Decl*>(g->getDescribedFunctionTemplate()) : g;
+    add(g->getDeducedTemplate(),written);
     return true;
   }
 };
@@ -4039,6 +4068,7 @@ void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compil
   index.TraverseDecl(tu);
   GuideSpecializations specializations(analysis,reach);
   specializations.TraverseDecl(tu);
+  for (const auto* root : specializations.roots) reach.decl(root);
   SystemArguments arguments(analysis,reach);
   arguments.TraverseDecl(tu);
   reach.run();

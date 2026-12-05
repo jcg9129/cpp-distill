@@ -190,6 +190,14 @@ int main(int argc, char** argv) {
          "template<>auto hidden<API>(API){return H<int>(0);}\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1,true,callProbe,false);
     test("codex-variable-explicit-specialization",h+"template<class T>inline auto hidden=0;\nstruct API{template<class T>auto operator()(T)const{return hidden<T>;}};\n"
          "template<>inline auto hidden<API> =H<int>(0);\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1,true,callProbe,false);
+    // Codex round 3: a reachable template's own guide names H; a user
+    // specialization of a system template (customization lookup) names H.
+    test("codex-guide-of-reachable-template",h+"template<class T>struct K{using value_type=T;K(int){}};K(int)->K<H<int>>;\n#include <sys_probe.hpp>\nint main(){return sys::probe(K<int>(0));}",
+         "system-reachable",2,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using D=decltype(C(0));using V=typename D::value_type;return inspect(static_cast<V*>(nullptr));}}\n");
+    test("codex-system-template-specialization","#include <tuple>\n"+h+"struct API{};template<>struct std::tuple_element<0,API>{using type=H<int>;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,"#include <tuple>\n"+inspect+"template<class A>int probe(A){using V=typename std::tuple_element<0,A>::type;return inspect(static_cast<V*>(nullptr));}}\n");
+    test("std-hash-specialization","#include <functional>\n"+h+"struct API{};template<>struct std::hash<API>{H<int> operator()(API)const{return H<int>(0);}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,"#include <functional>\n"+inspect+"template<class A>int probe(A a){auto x=std::hash<A>{}(a);return inspect(&x);}}\n");
     test("variable-partial-specialization",h+"template<class T>inline auto hidden=0;template<class T>inline auto hidden<T*> =H<int>(0);\nstruct API{template<class T>auto operator()(T)const{return hidden<T>;}};\n"
          "#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1);
     test("member-explicit-specialization",h+"template<class T>struct W{static int get(){return 0;}};template<>int W<int>::get(){H<int> x(0);(void)x;return 1;}\nstruct API{int operator()(int)const{return W<int>::get();}};\n"

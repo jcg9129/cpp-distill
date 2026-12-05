@@ -2375,3 +2375,11 @@ to a pattern only adds. Both counterexamples are worker fixtures with the
 GCC judge-header oracle (original 1, guide kept). All 13 suites pass; atl
 before/after re-measured: 79,319 -> 72,575, 68,514 -> 61,494,
 51,191 -> 49,047 (17/18/11 guides removed, GCC 15/Clang 22 ok): unchanged.
+
+Revision after Codex round 3 (on `30ec11a`): reaching a class template now
+brings its user deduction guides; every user specialization of a system
+template or member (std::hash, tuple_element, formatter, ...) and every user
+declaration in a system namespace is a root; `using enum` is followed.
+Fixtures: a reachable template's guide return type, std::tuple_element and
+std::hash (GCC judge-header oracle). All 13 suites pass; atl unchanged
+(72,575 / 61,494 / 49,047, 17/18/11 guides removed, GCC 15/Clang 22 ok).

@@ -825,7 +825,14 @@ quarantine relies on widened A6 (§7.7). Changes against §3.3:
   `codex-function-explicit-specialization` and
   `codex-variable-explicit-specialization` (same judge-header oracle), plus a
   variable-template partial specialization and an explicit member
-  specialization.
+  specialization. Codex round 3 (on `30ec11a`): a reachable class template's
+  own guide (`K(int) -> K<H<int>>`) and user specializations of system
+  templates reached by customization lookup (`std::tuple_element<0, API>`)
+  were outside the closure. Now reaching a class template brings its guides,
+  and every user specialization of a system template or member, and every
+  user declaration in a system namespace, is a root. Fixtures
+  `codex-guide-of-reachable-template`, `codex-system-template-specialization`
+  and `std-hash-specialization`, with the judge-header oracle.
 - *Aggregate rule*: all of C's guides are kept unless the primary definition
   declares or inherits a constructor (an undefined C keeps them). §3.3 kept
   only the first guide; keeping all is simpler and only loses bytes on
