@@ -508,6 +508,10 @@ struct Analysis {
     // A6 bounds library ADL hooks, independently of member-template seeds.
     return f->isOverloadedOperator() || adlNames.contains(f->getNameAsString());
   }
+  static bool comparisonOperator(OverloadedOperatorKind k) {
+    return k == OO_EqualEqual || k == OO_ExclaimEqual || k == OO_Less || k == OO_Greater ||
+        k == OO_LessEqual || k == OO_GreaterEqual || k == OO_Spaceship;
+  }
   void systemReference(const Decl* d) {
     if (!d || opaqueSystemUse) return;
     auto source = traceOrigin; source.target = d;
@@ -521,7 +525,8 @@ struct Analysis {
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
       // A20: the library uses what a user function returns to it (a proxy).
       if (bounded && user(f->getLocation())) if (const auto* r = ast.getCanonicalType(f->getReturnType().getNonReferenceType())->getAsCXXRecordDecl(); r && user(r->getLocation()) &&
-          !(isa<CXXMethodDecl>(f) && cast<CXXMethodDecl>(f)->getParent()->getCanonicalDecl() == r->getCanonicalDecl()))
+          !(isa<CXXMethodDecl>(f) && cast<CXXMethodDecl>(f)->getParent()->getCanonicalDecl() == r->getCanonicalDecl() &&
+            !comparisonOperator(f->getOverloadedOperator()) && f->getOverloadedOperator() != OO_Call))
         resultClasses.emplace(r->getCanonicalDecl(),f);
       if (bounded && user(f->getLocation())) observed.push_back(f);
       seed(f,true);
@@ -876,9 +881,12 @@ struct Analysis {
       if (const auto* row = registry.find(model.dialect,entity.substr(0,entity.size()-2)); row && row->kind == "test") return row;
     return nullptr;
   }
-  enum class Role { element, range, iterator, unknown };
+  // parameter: a container's non-element type argument (an allocator): a
+  // registered standard type or a pointer, never a user class.
+  enum class Role { element, range, iterator, parameter, unknown };
   static std::string_view roleName(Role r) {
-    return r == Role::element ? "element" : r == Role::range ? "range" : r == Role::iterator ? "iterator" : "unregistered position";
+    return r == Role::element ? "element" : r == Role::range ? "range" : r == Role::iterator ? "iterator" :
+        r == Role::parameter ? "container parameter" : "unregistered position";
   }
   struct Walk {
     std::vector<std::pair<const CXXRecordDecl*,Role>> classes;
@@ -926,7 +934,8 @@ struct Analysis {
       // unregistered); an unregistered outer position stays unknown inside
       // registered wrappers (Codex review round 1).
       const auto inner = !wrapper || role == Role::unknown ? Role::unknown : row->kind == "iterator" ? Role::iterator : Role::element;
-      for (const auto& arg : spec->getTemplateArgs().asArray()) walkArgument(arg,inner,out,depth+1);
+      const auto args = spec->getTemplateArgs().asArray();
+      for (std::size_t i = 0; i < args.size(); ++i) walkArgument(args[i],i && row && row->kind == "container" && inner == Role::element ? Role::parameter : inner,out,depth+1);
       if (!wrapper && out.classes.size() > before && out.unregistered.empty()) out.unregistered = entityOf(spec) + (c == r ? "" : " member " + r->getQualifiedNameAsString());
     }
   }
@@ -1227,7 +1236,8 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     Analysis::Walk w;
     // An iterator wrapper's arguments are iterators (see walkType).
     const auto role = !typed ? Analysis::Role::unknown : row->kind == "iterator" ? Analysis::Role::iterator : Analysis::Role::element;
-    for (const auto& arg : args) a.walkArgument(arg,role,w,0);
+    for (std::size_t i = 0; i < args.size(); ++i)
+      a.walkArgument(args[i],i && row && row->kind == "container" ? Analysis::Role::parameter : role,w,0);
     root(w,typed ? row : nullptr,referenced ? referenced : td,entity,l,row && !typed ? entity + ": not a type" : std::string{});
   }
   // The canonical form of a user alias that names a non-user specialization.
@@ -1563,18 +1573,43 @@ public:
     auto origin = trace("member access",e->getExprLoc());
     a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
+  // Non-user entities a dependent name can resolve to, also by ADL.
+  std::set<std::string> lookupEntities(const UnresolvedLookupExpr* e) const {
+    std::set<std::string> entities;
+    for (const auto* d : e->decls()) if (!a.user(d->getLocation()) && !opaqueTrait(a,d->getUnderlyingDecl())) entities.insert(Analysis::entityOf(d->getUnderlyingDecl()));
+    if (e->requiresADL() && e->getName().isIdentifier()) if (const auto* ns = standardNamespace())
+      if (!ns->lookup(e->getName()).empty()) entities.insert(e->getName().getAsString());
+    return entities;
+  }
+  // A dependent call: known arguments keep their roles, and a dependent
+  // argument in a range or iterator position could be a user class, so the
+  // hand-off fails closed (Codex review round 2).
+  void dependentCallRoot(const std::string& entity, const Decl* referenced, const std::vector<const Expr*>& args, clang::SourceLocation l) {
+    const auto* row = a.operationRow(entity);
+    Analysis::Walk w; w.dependent = true;
+    std::string failure;
+    if (row && row->kind == "algorithm") {
+      if (!row->role(args.size(),0) && !args.empty() && !row->roles.contains(args.size())) failure = entity + ": arity " + std::to_string(args.size());
+      for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto* r = row->role(args.size(),i);
+        const auto role = !r ? Analysis::Role::unknown : *r == OperationRole::element || *r == OperationRole::callable ? Analysis::Role::element :
+            *r == OperationRole::range ? Analysis::Role::range : Analysis::Role::iterator;
+        if (role != Analysis::Role::element && args[i]->isTypeDependent() && failure.empty())
+          failure = entity + ": dependent " + std::string(Analysis::roleName(role)) + " argument";
+        if (!args[i]->isTypeDependent()) a.walkType(args[i]->getType(),role,w);
+      }
+    } else {
+      if (row && failure.empty()) failure = entity + ": not callable";
+      for (const auto* arg : args) if (!arg->isTypeDependent()) a.walkType(arg->getType(),Analysis::Role::unknown,w);
+    }
+    root(w,row,referenced,entity,l,failure);
+  }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
-    if (rootSite(e->getExprLoc())) {
-      // A dependent name that can resolve to a non-user function, also by ADL.
-      std::set<std::string> entities;
-      for (const auto* d : e->decls()) if (!a.user(d->getLocation()) && !opaqueTrait(a,d->getUnderlyingDecl())) entities.insert(Analysis::entityOf(d->getUnderlyingDecl()));
-      if (e->requiresADL() && e->getName().isIdentifier()) if (const auto* ns = standardNamespace())
-        if (!ns->lookup(e->getName()).empty()) entities.insert(e->getName().getAsString());
-      for (const auto& entity : entities) {
+    if (rootSite(e->getExprLoc()) && !rootCallees.contains(e))
+      for (const auto& entity : lookupEntities(e)) {
         Analysis::Walk w; w.dependent = true;
         root(w,a.operationRow(entity),nullptr,entity,e->getExprLoc());
       }
-    }
     auto origin = trace("call",e->getExprLoc());
     if (!systemContext(e->getExprLoc())) {
       for (const auto* d : e->decls()) a.reference(d,contexts,false);
@@ -1623,12 +1658,19 @@ public:
             }
         }
         callRoot(f,callee,args,object,cpo,e->getExprLoc());
-      } else if (!f && e->isTypeDependent()) if (const auto* r = dyn_cast_or_null<DeclRefExpr>(callee); r && !a.user(r->getDecl()->getLocation()) && !opaqueTrait(a,r->getDecl())) {
-        // A dependent call through a non-user function object or function.
-        Analysis::Walk w; w.dependent = true;
-        const auto entity = Analysis::entityOf(r->getDecl());
-        root(w,a.operationRow(entity),r->getDecl(),entity,e->getExprLoc());
-        rootCallees.insert(r);
+      } else if (!f && e->isTypeDependent()) {
+        // A dependent call through a non-user function object or function,
+        // or a dependent name that can resolve to one (also by ADL).
+        std::vector<const Expr*> args(e->arg_begin(),e->arg_end());
+        if (const auto* r = dyn_cast_or_null<DeclRefExpr>(callee); r && !a.user(r->getDecl()->getLocation()) && !opaqueTrait(a,r->getDecl())) {
+          // A function object's call operator receives the object first.
+          if (isa<CXXOperatorCallExpr>(e) && !args.empty()) args.erase(args.begin());
+          dependentCallRoot(Analysis::entityOf(r->getDecl()),r->getDecl(),args,e->getExprLoc());
+          rootCallees.insert(r);
+        } else if (const auto* u = dyn_cast_or_null<UnresolvedLookupExpr>(callee)) {
+          for (const auto& entity : lookupEntities(u)) dependentCallRoot(entity,nullptr,args,e->getExprLoc());
+          rootCallees.insert(u);
+        }
       }
     }
     auto origin = trace(e->getDirectCallee() && e->getDirectCallee()->isImplicit() ? "implicit special member" : "call",e->getExprLoc());
@@ -3818,7 +3860,10 @@ void boundOperations(Analysis& a, const SystemEvaluations& e) {
       }
       auto result = [&](const FunctionDecl* f, const CXXRecordDecl* owner, const std::string& why) {
         const auto* r = userClass(f->getReturnType());
-        if (!r || r == owner) return;
+        // The library applies further operations (boolean-testable !, &&,
+        // conversions) to the results of comparisons and calls, even when
+        // they are the owner's own class (Codex review round 2).
+        if (!r || (r == owner && !comparison(f->getOverloadedOperator()) && f->getOverloadedOperator() != OO_Call)) return;
         if (auto found = ops.find(r); found != ops.end() && !found->second.full) { found->second.fail(why); more = true; }
       };
       for (const auto& x : a.deferred) if (allowed(x)) result(x.function,x.owner ? x.owner->getCanonicalDecl() : nullptr,"result of " + x.function->getQualifiedNameAsString());
