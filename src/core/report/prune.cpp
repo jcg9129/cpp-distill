@@ -19,6 +19,7 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
     out << "discarded-arms facts: " << (m.discardedArmsTargetEqual ? "target-equal" : "strict") << '\n';
     out << "discarded-arms gate: " << m.discardedArmsJudge << " CWG2518 " << m.discardedArmsGate
         << "; checking " << m.discardedArmsChecking << '\n';
+    out << "inherited-CTAD gate: " << m.inheritedCtadGate << '\n';
     std::size_t count = 0, bytes = 0, tripwireBytes = 0, kept = 0;
     auto replaced = [&](std::size_t i) { return std::find(r.replacedArms.begin(),r.replacedArms.end(),i) != r.replacedArms.end(); };
     for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {

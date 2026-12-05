@@ -2255,3 +2255,38 @@ Kept the original SDK tarball at
 `a18-part1/llvm-sdk-23.1.5-1-linux-arm64.tar.xz`, reports, build/run logs and
 measurement/verification records. No untracked repository files remain;
 `git diff --check` passes. No commit was made.
+
+### Implementation notes (CTAD Stage 1, 2026-12-04)
+
+User decision "All, staged" on
+[`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md)
+(Codex review [`-codex.md`](reviews/2026-12-05-ctad-provenance-codex.md);
+revision §7). Stage 1 = Part A (CTAD argument provenance with closure types
+and the inherited-guide gate) and the D3h arity rule replacing the blanket
+CTAD vetoes of conditions 4 and 5 (design §4.7). Stage 2 (D3j arity-dead
+guides) is separate and starts with the R-reachability quarantine and the
+range-for fixture.
+
+- The inherited-guide gate uses the profile's compiler major and dialect:
+  `cses`/`timus` (GCC 13) are `absent on judge`; GCC ≥ 14 C++23 judges are
+  `possible` unless the checking compiler is GCC ≥ 14 C++23. Protocol 20.
+- New kept reasons: `CTAD: <why>` under `argument provenance unavailable`
+  (alias template, aggregate deduction, range-for declaration, inherited-guide
+  gate, selected guide unknown, unaccounted placeholder, capture-default
+  lambda, …) and `class template argument deduction: arity N | unknown arity
+  | parameter pack or ellipsis`.
+- Local ARM64 runs (VM build tree, deleted afterwards): `unit`,
+  `discarded_arms` (361 cases), `discarded_arms_pipeline`, `constrained_out`
+  (190 cases), `constrained_out_pipeline`, `uninstantiated_bodies`(+`_pipeline`),
+  `member_pruning`, `prune_extract_models` pass.
+- Real program (indicative, ARM64, `short`, cses): atl `5f3ca87`
+  vertex-set-path-composite 84,503 → 79,319 B; 30 arms replaced and 6
+  `top_tree_impl` constructors removed (proposal §7.6). CI x86_64 sweep still
+  to run.
+- Codex review of `6a8d274`, one P1: a judge-only system header spelling
+  `X x(static_cast<int*>(nullptr), 0);` runs a CTAD the parse cannot see, so
+  the arity rule would remove the `X(T*, int)` it needs (silent change; the
+  old blanket veto kept it). User decision 2026-12-05: **widen A6** (system
+  headers never spell a user-declared name; design §1.3). A6 is now reported
+  with any arm replacement or constructor removal; fixture
+  `a6-judge-only-system-ctad`; proposal §7.7.

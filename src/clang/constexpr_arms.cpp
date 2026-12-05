@@ -78,6 +78,151 @@ struct Site {
   std::vector<const Decl*> contexts;
   bool deductionUnavailable = false, currentSpecialization = false;
 };
+// One syntactic class template argument deduction attempt (§4.7 D3g CTAD
+// rule, D3h conditions 4/5). Arguments are the written source arguments, never
+// a selected constructor's AST arguments after default insertion. A braced
+// initializer accepts its element count and 1 (initializer-list phase).
+// Anything not understood fails closed through `unsupported`: no provenance,
+// unknown arity.
+struct CtadAttempt {
+  DeducedTemplateSpecializationTypeLoc placeholder;
+  std::vector<const Expr*> args;
+  bool braced = false;
+  std::string unsupported;
+  const void* node = nullptr;
+  SourceRange range;
+  QualType deduced;
+  std::vector<const Decl*> contexts;
+  std::set<unsigned> arities() const {
+    std::set<unsigned> counts{static_cast<unsigned>(args.size())};
+    if (braced) counts.insert(1);
+    return counts;
+  }
+};
+// Accepted argument counts of a guide or constructor: required parameters
+// after defaults up to all parameters; a function parameter pack or C varargs
+// is unbounded. Defaults on any redeclaration count.
+struct Arity {
+  unsigned min = 0, max = 0;
+  bool unbounded = false;
+  bool accepts(unsigned n) const { return n >= min && (unbounded || n <= max); }
+};
+Arity arity(const FunctionDecl* f) {
+  Arity r;
+  r.min = ~0u;
+  for (const auto* redecl : f->redecls()) {
+    unsigned required = 0, all = 0;
+    for (const auto* p : redecl->parameters()) {
+      if (p->isParameterPack()) { r.unbounded = true; continue; }
+      ++all;
+      if (!p->hasDefaultArg() && !p->hasUninstantiatedDefaultArg() && !p->hasUnparsedDefaultArg() && !p->hasInheritedDefaultArg()) required = all;
+    }
+    r.min = std::min(r.min,required); r.max = std::max(r.max,all);
+    if (redecl->isVariadic()) r.unbounded = true;
+  }
+  if (r.min == ~0u) r.min = 0;
+  return r;
+}
+DeducedTemplateSpecializationTypeLoc placeholderLoc(const TypeSourceInfo* info) {
+  if (!info) return {};
+  TypeLoc l = info->getTypeLoc();
+  for (;;) {
+    l = l.getUnqualifiedLoc();
+    if (auto p = l.getAs<ParenTypeLoc>(); !p.isNull()) { l = p.getInnerLoc(); continue; }
+    break;
+  }
+  return l.getAs<DeducedTemplateSpecializationTypeLoc>();
+}
+const Expr* fullExpression(const Expr* e) {
+  while (e) {
+    if (const auto* f = dyn_cast<FullExpr>(e)) e = f->getSubExpr();
+    else if (const auto* b = dyn_cast<CXXBindTemporaryExpr>(e)) e = b->getSubExpr();
+    else break;
+  }
+  return e;
+}
+void listArguments(const InitListExpr* list, CtadAttempt& c) {
+  if (const auto* syntactic = list->getSyntacticForm()) list = syntactic;
+  c.braced = true;
+  for (const auto* item : list->inits()) {
+    if (isa<DesignatedInitExpr>(item)) c.unsupported = "designated initializer";
+    c.args.push_back(item);
+  }
+}
+void constructArguments(const CXXConstructExpr* e, CtadAttempt& c) {
+  c.braced = e->isListInitialization();
+  for (const auto* arg : e->arguments()) {
+    if (isa<CXXDefaultArgExpr>(arg)) break;
+    c.args.push_back(arg);
+  }
+  // A std::initializer_list constructor receives one synthesized list.
+  if (c.braced && c.args.size() == 1)
+    if (const auto* list = dyn_cast<CXXStdInitializerListExpr>(fullExpression(c.args[0])->IgnoreImplicit())) {
+      c.args.clear();
+      const auto* inner = list->getSubExpr()->IgnoreImplicit();
+      if (const auto* items = dyn_cast<InitListExpr>(inner)) listArguments(items,c);
+      else c.unsupported = "initializer-list arguments";
+    }
+}
+// Source arguments of a parenthesized, braced or copy initializer.
+void initializerArguments(const Expr* init, CtadAttempt& c) {
+  init = fullExpression(init);
+  if (!init) return;
+  if (const auto* p = dyn_cast<ParenListExpr>(init)) for (const auto* x : p->exprs()) c.args.push_back(x);
+  else if (const auto* p = dyn_cast<CXXParenListInitExpr>(init)) for (const auto* x : p->getUserSpecifiedInitExprs()) c.args.push_back(x);
+  else if (const auto* l = dyn_cast<InitListExpr>(init)) listArguments(l,c);
+  else if (const auto* inner = init->IgnoreImplicit(); inner->getStmtClass() == Stmt::CXXConstructExprClass)
+    constructArguments(cast<CXXConstructExpr>(inner),c);
+  else c.args.push_back(init);
+}
+void finishAttempt(CtadAttempt& c) {
+  for (const auto* arg : c.args) if (isa<PackExpansionExpr>(arg)) c.unsupported = "pack expansion";
+}
+// The attempt owned by a declaration or expression, if its written type is a
+// class template placeholder.
+std::optional<CtadAttempt> ctadAttempt(const Decl* d) {
+  const auto* v = dyn_cast<VarDecl>(d);
+  if (!v || isa<ParmVarDecl>(v)) return {};
+  CtadAttempt c; c.placeholder = placeholderLoc(v->getTypeSourceInfo());
+  if (c.placeholder.isNull()) return {};
+  c.node = v; c.range = v->getSourceRange(); c.deduced = v->getType();
+  // for (C c : r) deduces from *begin, which has no written argument.
+  if (v->isCXXForRangeDecl()) c.unsupported = "range-for declaration";
+  else initializerArguments(v->getInit(),c);
+  finishAttempt(c);
+  return c;
+}
+std::optional<CtadAttempt> ctadAttempt(const Expr* e) {
+  CtadAttempt c; c.node = e; c.range = e->getSourceRange(); c.deduced = e->getType();
+  if (const auto* functional = dyn_cast<CXXFunctionalCastExpr>(e)) {
+    c.placeholder = placeholderLoc(functional->getTypeInfoAsWritten());
+    if (c.placeholder.isNull()) return {};
+    const auto* sub = fullExpression(functional->getSubExpr());
+    if (const auto* l = dyn_cast<InitListExpr>(sub)) listArguments(l,c);
+    else if (sub->getStmtClass() == Stmt::CXXConstructExprClass) constructArguments(cast<CXXConstructExpr>(sub),c);
+    else c.args.push_back(sub);
+    if (functional->isListInitialization()) c.braced = true;
+  } else if (const auto* t = dyn_cast<CXXTemporaryObjectExpr>(e)) {
+    c.placeholder = placeholderLoc(t->getTypeSourceInfo());
+    if (c.placeholder.isNull()) return {};
+    constructArguments(t,c);
+  } else if (const auto* u = dyn_cast<CXXUnresolvedConstructExpr>(e)) {
+    c.placeholder = placeholderLoc(u->getTypeSourceInfo());
+    if (c.placeholder.isNull()) return {};
+    c.braced = u->isListInitialization();
+    if (c.braced && u->getNumArgs() == 1 && isa<InitListExpr>(u->getArg(0))) listArguments(cast<InitListExpr>(u->getArg(0)),c);
+    else for (const auto* arg : u->arguments()) c.args.push_back(arg);
+  } else if (const auto* n = dyn_cast<CXXNewExpr>(e)) {
+    c.placeholder = placeholderLoc(n->getAllocatedTypeSourceInfo());
+    if (c.placeholder.isNull()) return {};
+    c.deduced = n->getAllocatedType();
+    if (n->isArray()) c.unsupported = "array new";
+    else if (n->getInitializationStyle() != CXXNewInitializationStyle::None) initializerArguments(n->getInitializer(),c);
+    if (n->getInitializationStyle() == CXXNewInitializationStyle::Braces) c.braced = true;
+  } else return {};
+  finishAttempt(c);
+  return c;
+}
 // Function specifications are independent of the body: a later call can use
 // a previously unused default or exception/constraint specification.
 struct Node {
@@ -95,6 +240,20 @@ struct Analysis {
   std::map<std::size_t,std::vector<Instance>> groups;
   std::map<const Decl*,std::vector<Site>> sites;
   std::set<const Decl*> classDeductions;
+  // Part A (§4.7 D3g CTAD rule): every recognized attempt, by the deduced
+  // specialization and by its owning declaration or expression. Placeholders
+  // without a recognized attempt make their specialization (or, if none was
+  // deduced, their class template) unaccounted.
+  std::vector<CtadAttempt> ctad;
+  std::map<const Decl*,std::vector<std::size_t>> ctadSites;
+  std::map<const void*,std::size_t> ctadNodes;
+  std::set<const void*> ctadMatched;
+  std::map<const void*,std::pair<const TemplateDecl*,QualType>> ctadPlaceholders;
+  std::set<const Decl*> ctadUnaccounted;
+  std::map<const Decl*,std::vector<const CXXDeductionGuideDecl*>> usedGuides;
+  // Lambda-expressions written outside default arguments, default member
+  // initializers, template heads, alias templates and unevaluated operands.
+  std::set<const LambdaExpr*> admittedLambdas, excludedLambdas;
   std::set<const ClassTemplateDecl*> specializedClasses;
   std::map<Node,std::vector<Node>> edges;
   std::set<const FunctionDecl*> activeBodies;
@@ -850,6 +1009,11 @@ public:
     if (!d) return true;
     const bool savedOpaque = a.opaqueSystemUse;
     a.opaqueSystemUse = evaluations.onlyOpaque(d);
+    // Default arguments, default member initializers, template parameters and
+    // alias templates: no closure there is a stable deduction source.
+    std::optional<Excluded> lambdaContext;
+    if (isa<ParmVarDecl,FieldDecl,TemplateTypeParmDecl,NonTypeTemplateParmDecl,TemplateTemplateParmDecl,TypeAliasDecl,TypeAliasTemplateDecl,ConceptDecl>(d))
+      lambdaContext.emplace(excluded);
     contexts.push_back(d);
     auto source = a.traceOrigin;
     if (isa<NamedDecl>(d) && !cast<NamedDecl>(d)->getDeclName().isEmpty() && !isa<ParmVarDecl>(d) && d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) {
@@ -989,6 +1153,7 @@ public:
     dependent(e->getMember(),e->getExprLoc()); return true;
   }
   bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+    attempt(ctadAttempt(static_cast<const Expr*>(e)));
     auto origin = trace("construction or destruction",e->getExprLoc());
     if (const auto* t = e->getTypeAsWritten()->getAs<TemplateSpecializationType>())
       a.reference(t->getTemplateName().getAsTemplateDecl(),contexts,systemContext(e->getExprLoc()));
@@ -1012,9 +1177,85 @@ public:
     // After deduction Clang may replace the variable's placeholder TypeLoc.
     // The selected guide still identifies the deduced specialization. Record
     // it even if a separate explicit use names the very same specialization.
-    if (d->isUsed()) if (const auto* r = d->getReturnType()->getAsCXXRecordDecl())
+    if (d->isUsed()) if (const auto* r = d->getReturnType()->getAsCXXRecordDecl()) {
       a.classDeductions.insert(r->getCanonicalDecl());
+      auto& guides = a.usedGuides[r->getCanonicalDecl()];
+      if (std::find(guides.begin(),guides.end(),d) == guides.end()) guides.push_back(d);
+    }
     return true;
+  }
+  void attempt(std::optional<CtadAttempt> c) {
+    if (!c) return;
+    a.ctadMatched.insert(c->placeholder.getOpaqueData());
+    // The judge's system headers are not the parse's: no provenance there.
+    if (systemContext(c->range.getBegin())) c->unsupported = "system code";
+    // Patterns are certified through their instances, which are visited too.
+    if (c->deduced.isNull() || c->deduced->isDependentType()) return;
+    const auto* record = c->deduced->getAsCXXRecordDecl();
+    if (!record) return;
+    c->contexts = contexts;
+    const auto index = a.ctad.size();
+    a.ctadNodes.emplace(c->node,index);
+    a.ctadSites[record->getCanonicalDecl()].push_back(index);
+    a.ctad.push_back(std::move(*c));
+  }
+  bool VisitVarDecl(VarDecl* d) { attempt(ctadAttempt(static_cast<const Decl*>(d))); return true; }
+  bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitCXXTemporaryObjectExpr(CXXTemporaryObjectExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitCXXNewExpr(CXXNewExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitDeducedTemplateSpecializationTypeLoc(DeducedTemplateSpecializationTypeLoc l) {
+    a.ctadPlaceholders.emplace(l.getOpaqueData(),std::pair{l.getTypePtr()->getTemplateName().getAsTemplateDecl(),l.getTypePtr()->getDeducedType()});
+    return true;
+  }
+  // Closure identity is per LambdaExpr node: an instantiated lambda is a
+  // different node in each enclosing specialization.
+  unsigned excluded = 0;
+  bool templateHead(const LambdaExpr* e) const {
+    const auto within = [&](SourceRange r) { return r.isValid() && a.sm.isPointWithin(e->getBeginLoc(),r.getBegin(),r.getEnd()); };
+    const auto list = [&](const TemplateParameterList* params) {
+      return params && (within(params->getSourceRange()) || (params->getRequiresClause() && within(params->getRequiresClause()->getSourceRange())));
+    };
+    for (const auto* d : contexts) {
+      if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+        if (const auto c = f->getTrailingRequiresClause(); c && within(c.ConstraintExpr->getSourceRange())) return true;
+        if (const auto* t = f->getDescribedFunctionTemplate(); t && list(t->getTemplateParameters())) return true;
+        for (const auto* params : f->getTemplateParameterLists()) if (list(params)) return true;
+      }
+      if (const auto* t = dyn_cast<TemplateDecl>(d); t && list(t->getTemplateParameters())) return true;
+      if (const auto* r = dyn_cast<CXXRecordDecl>(d)) {
+        if (const auto* t = r->getDescribedClassTemplate(); t && list(t->getTemplateParameters())) return true;
+        if (const auto* p = dyn_cast<ClassTemplatePartialSpecializationDecl>(r); p && list(p->getTemplateParameters())) return true;
+      }
+    }
+    return false;
+  }
+  bool VisitLambdaExpr(LambdaExpr* e) {
+    if (excluded || templateHead(e)) a.excludedLambdas.insert(e); else a.admittedLambdas.insert(e);
+    return true;
+  }
+  struct Excluded {
+    unsigned& count;
+    explicit Excluded(unsigned& n) : count(n) { ++count; }
+    ~Excluded() { --count; }
+  };
+  bool TraverseDecltypeTypeLoc(DecltypeTypeLoc l, bool qualifier) { Excluded x(excluded); return RecursiveASTVisitor::TraverseDecltypeTypeLoc(l,qualifier); }
+  bool TraverseTypeOfExprTypeLoc(TypeOfExprTypeLoc l, bool qualifier) { Excluded x(excluded); return RecursiveASTVisitor::TraverseTypeOfExprTypeLoc(l,qualifier); }
+  bool TraverseDecltypeType(DecltypeType* t, bool qualifier) { Excluded x(excluded); return RecursiveASTVisitor::TraverseDecltypeType(t,qualifier); }
+  bool TraverseTypeOfExprType(TypeOfExprType* t, bool qualifier) { Excluded x(excluded); return RecursiveASTVisitor::TraverseTypeOfExprType(t,qualifier); }
+  // Children are traversed at once (no data-recursion queue) inside the scope.
+  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseUnaryExprOrTypeTraitExpr(e,nullptr); }
+  bool TraverseCXXNoexceptExpr(CXXNoexceptExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseCXXNoexceptExpr(e,nullptr); }
+  bool TraverseCXXTypeidExpr(CXXTypeidExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseCXXTypeidExpr(e,nullptr); }
+  bool TraverseRequiresExpr(RequiresExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseRequiresExpr(e,nullptr); }
+  bool TraverseConceptSpecializationExpr(ConceptSpecializationExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseConceptSpecializationExpr(e,nullptr); }
+  void finishCtad() {
+    for (const auto& [placeholder,named] : a.ctadPlaceholders) {
+      if (a.ctadMatched.contains(placeholder)) continue;
+      const auto& [td,deduced] = named;
+      if (!deduced.isNull() && !deduced->isDependentType()) {
+        if (const auto* r = deduced->getAsCXXRecordDecl()) a.ctadUnaccounted.insert(r->getCanonicalDecl());
+      } else if (td && !isa<TemplateTemplateParmDecl>(td)) a.ctadUnaccounted.insert(td->getCanonicalDecl());
+    }
   }
   bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) {
     const auto* t = l.getTypePtr();
@@ -1954,9 +2195,15 @@ struct Portable {
       return expr(b->getLHS()) && deduction(b->getRHS());
     if (const auto* r = dyn_cast<DeclRefExpr>(e)) {
       const auto* v = dyn_cast<VarDecl>(r->getDecl());
+      if (v && !placeholderLoc(v->getTypeSourceInfo()).isNull()) return sourceQualifier(r->getQualifierLoc()) && ctadNode(v);
       return v && sourceQualifier(r->getQualifierLoc()) &&
         ((v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()) ? sourceAuto(v) : sourceType(v->getTypeSourceInfo()));
     }
+    // A closure type is a unique class whose identity and category the
+    // language fixes ([expr.prim.lambda.closure]/1). Only the type is a
+    // source: captured values never gain provenance.
+    if (const auto* lambda = dyn_cast<LambdaExpr>(e)) return closure(lambda);
+    if (isa<CXXFunctionalCastExpr,CXXTemporaryObjectExpr>(e) && a.ctadNodes.contains(e)) return ctadNode(e);
     if (const auto* c = dyn_cast<CXXTemporaryObjectExpr>(e)) {
       if (!sourceType(c->getTypeSourceInfo())) return false;
       for (const auto* arg : c->arguments()) if (!deduction(arg)) return false;
@@ -1967,10 +2214,268 @@ struct Portable {
     if (const auto* c = dyn_cast<CXXFunctionalCastExpr>(e))
       return sourceType(c->getTypeInfoAsWritten()) && deduction(c->getSubExpr());
     if (const auto* list = dyn_cast<InitListExpr>(e)) {
+      // Written elements only: default member initializers and value
+      // initialization of omitted members are not deduction sources.
+      if (const auto* syntactic = list->getSyntacticForm()) list = syntactic;
       for (const auto* item : list->inits()) if (!deduction(item)) return false;
       return true;
     }
     return expr(e);
+  }
+  // Part A (§4.7 D3g CTAD rule). Soundness rests on the arm and class
+  // tripwires; provenance only keeps "the judge forms the same
+  // specializations" (A16/A18) likely.
+  bool ctadFail(const std::string& why) { return fail("argument provenance unavailable: CTAD: " + why); }
+  bool closure(const LambdaExpr* e) {
+    if (e->getCaptureDefault() != LCD_None) return ctadFail("capture-default lambda");
+    if (a.excludedLambdas.contains(e) || !a.admittedLambdas.contains(e))
+      return ctadFail("lambda in a default argument, member initializer, template head, alias template or unevaluated operand");
+    return true;
+  }
+  bool deducedClass(const ClassTemplateSpecializationDecl* s) {
+    const auto found = a.ctadSites.find(s->getCanonicalDecl());
+    if (found == a.ctadSites.end() || found->second.empty()) return ctadFail("attempt unknown");
+    for (const auto index : found->second) if (!ctadSite(a.ctad[index],s)) return false;
+    return true;
+  }
+  bool ctadNode(const void* node) {
+    const auto found = a.ctadNodes.find(node);
+    if (found == a.ctadNodes.end()) return ctadFail("attempt unknown");
+    const auto& site = a.ctad[found->second];
+    const auto* s = dyn_cast_or_null<ClassTemplateSpecializationDecl>(site.deduced->getAsCXXRecordDecl());
+    return s ? ctadSite(site,s) : ctadFail("deduced type");
+  }
+  std::set<std::tuple<const void*,bool,bool>> ctadActive, ctadCompleted;
+  bool ctadSite(const CtadAttempt& site, const ClassTemplateSpecializationDecl* s) {
+    Budget budget(*this); if (!budget) return false;
+    const std::tuple<const void*,bool,bool> key{site.node,category,a.model.discardedArmsTargetEqual};
+    if (ctadCompleted.contains(key)) return true;
+    if (!ctadActive.insert(key).second) return fail("certification cycle");
+    const bool savedOpaque = opaque; opaque = true;
+    const bool ok = ctadCheck(site,s);
+    opaque = savedOpaque; ctadActive.erase(key);
+    if (ok) ctadCompleted.insert(key);
+    return ok;
+  }
+  static Arity guideArity(const CXXDeductionGuideDecl* guide, const CXXDeductionGuideDecl* written) {
+    if (guide->getDeductionCandidateKind() == DeductionCandidate::Copy) return {1,1,false};
+    if (guide->getDeductionCandidateKind() == DeductionCandidate::Aggregate) return {0,0,true};
+    auto r = arity(written);
+    if (const auto* c = written->getCorrespondingConstructor()) {
+      const auto own = arity(c);
+      r.min = std::min(r.min,own.min); r.max = std::max(r.max,own.max); r.unbounded |= own.unbounded;
+    }
+    return r;
+  }
+  bool ctadCheck(const CtadAttempt& site, const ClassTemplateSpecializationDecl* s) {
+    if (!site.unsupported.empty()) return ctadFail(site.unsupported);
+    if (a.macro(site.range)) return fail("macro");
+    if (auto r = a.range(site.range); r && a.crosses(*r)) return fail("macro");
+    const auto* named = site.placeholder.getTypePtr()->getTemplateName().getAsTemplateDecl();
+    if (isa_and_nonnull<TypeAliasTemplateDecl>(named)) return ctadFail("alias template");
+    const auto* td = dyn_cast_or_null<ClassTemplateDecl>(named);
+    if (!td || td->getCanonicalDecl() != s->getSpecializedTemplate()->getCanonicalDecl()) return ctadFail("deduced template");
+    if (a.ctadUnaccounted.contains(s->getCanonicalDecl()) || a.ctadUnaccounted.contains(td->getCanonicalDecl()))
+      return ctadFail("unaccounted placeholder");
+    if (!inheritedGate(td,site)) return false;
+    // Clang does not record the selected guide. Certify every used guide
+    // specialization returning S that accepts this attempt's argument count.
+    unsigned candidates = 0;
+    if (const auto found = a.usedGuides.find(s->getCanonicalDecl()); found != a.usedGuides.end())
+      for (const auto* guide : found->second) {
+        const auto* written = guide->getPrimaryTemplate() ? cast<CXXDeductionGuideDecl>(guide->getPrimaryTemplate()->getTemplatedDecl()) : guide;
+        const auto range = guideArity(guide,written);
+        const auto counts = site.arities();
+        if (std::none_of(counts.begin(),counts.end(),[&](unsigned n) { return range.accepts(n); })) continue;
+        ++candidates;
+        if (!certifyGuide(guide,written,range,site,td,s)) return false;
+      }
+    if (!candidates) return ctadFail("selected guide unknown");
+    for (const auto* enclosing : site.contexts)
+      if (enclosing->getCanonicalDecl() != s->getCanonicalDecl() && !provenance(enclosing)) return false;
+    return true;
+  }
+  // P2582 (C++23) adds guides from inherited constructors and base guides.
+  // GCC >= 14 forms them in C++23, the parse's Clang does not, so a class that
+  // inherits constructors is admitted only if (a) the judge forms none, (b)
+  // the checking compiler forms them too, or (c) every inherited candidate is
+  // arity-dead at this attempt.
+  bool inheritedGate(const ClassTemplateDecl* td, const CtadAttempt& site) {
+    std::vector<const CXXRecordDecl*> definitions{td->getTemplatedDecl()};
+    SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
+    const_cast<ClassTemplateDecl*>(td)->getPartialSpecializations(partials);
+    definitions.insert(definitions.end(),partials.begin(),partials.end());
+    bool inherits = false, unresolved = false;
+    std::vector<const CXXRecordDecl*> bases;
+    for (const auto* definition : definitions) {
+      if (!(definition = definition->getDefinition())) continue;
+      for (const auto* member : definition->decls()) {
+        const auto* named = dyn_cast<NamedDecl>(member);
+        if (!named || !isa<UsingDecl,UnresolvedUsingValueDecl,UsingPackDecl>(member) ||
+            named->getDeclName().getNameKind() != DeclarationName::CXXConstructorName) continue;
+        inherits = true;
+        NestedNameSpecifier qualifier;
+        if (const auto* u = dyn_cast<UsingDecl>(member)) qualifier = u->getQualifier();
+        else if (const auto* u = dyn_cast<UnresolvedUsingValueDecl>(member)) qualifier = u->getQualifier();
+        const Type* type = qualifier ? qualifier.getAsType() : nullptr;
+        const CXXRecordDecl* base = nullptr;
+        if (const auto* spec = type ? type->getAs<TemplateSpecializationType>() : nullptr)
+          if (const auto* t = dyn_cast_or_null<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl())) base = t->getTemplatedDecl();
+        if (!base && type) base = type->getAsCXXRecordDecl();
+        if (base) bases.push_back(base); else unresolved = true;
+      }
+    }
+    if (!inherits || a.model.inheritedCtadGate == "absent on judge" || a.model.inheritedCtadGate == "formed by checking compiler") return true;
+    if (unresolved) return ctadFail("inherited-guide gate (unresolved base)");
+    for (const auto* base : bases) {
+      // Conservatively also the base's copy deduction candidate (1) and
+      // hypothetical default-constructor guide (0); no chains.
+      std::vector<Arity> candidates{{0,1,false}};
+      const auto* definition = base->getDefinition();
+      if (!definition || definition->isAggregate()) return ctadFail("inherited-guide gate (base definition)");
+      for (const auto* member : definition->decls()) {
+        if (isa<UsingDecl,UnresolvedUsingValueDecl,UsingPackDecl>(member) && cast<NamedDecl>(member)->getDeclName().getNameKind() == DeclarationName::CXXConstructorName)
+          return ctadFail("inherited-guide gate (constructor chain)");
+        const auto* ctor = dyn_cast<CXXConstructorDecl>(member);
+        if (const auto* t = dyn_cast<FunctionTemplateDecl>(member)) ctor = dyn_cast<CXXConstructorDecl>(t->getTemplatedDecl());
+        if (ctor) candidates.push_back(arity(ctor));
+      }
+      if (const auto* baseTemplate = base->getDescribedClassTemplate()) {
+        const auto name = a.ast.DeclarationNames.getCXXDeductionGuideName(const_cast<ClassTemplateDecl*>(baseTemplate));
+        for (const auto* found : baseTemplate->getDeclContext()->getRedeclContext()->lookup(name)) {
+          const auto* guide = dyn_cast<CXXDeductionGuideDecl>(found);
+          if (const auto* t = dyn_cast<FunctionTemplateDecl>(found)) guide = dyn_cast<CXXDeductionGuideDecl>(t->getTemplatedDecl());
+          if (guide) candidates.push_back(arity(guide));
+        }
+      }
+      for (const auto n : site.arities())
+        for (const auto& candidate : candidates)
+          if (candidate.accepts(n)) return ctadFail("inherited-guide gate (inherited candidate of arity " + std::to_string(n) + ")");
+    }
+    return true;
+  }
+  static bool initializerListParameter(const FunctionDecl* f) {
+    for (const auto* p : f->parameters()) {
+      const auto t = p->getType().getNonReferenceType();
+      if (const auto* spec = t->getAs<TemplateSpecializationType>())
+        if (const auto* td = spec->getTemplateName().getAsTemplateDecl(); td && td->getName() == "initializer_list") return true;
+      if (const auto* r = t->getAsCXXRecordDecl(); r && r->getName() == "initializer_list") return true;
+    }
+    return false;
+  }
+  // Deduced sources per template parameter. Qualified dependent names are
+  // non-deduced contexts and supply nothing; alias templates are looked
+  // through; any other dependent form fails closed.
+  // Keyed by (depth, index): an implicit guide of a member template may name
+  // the template parameters of the pattern its constructor came from.
+  using Sources = std::map<std::pair<unsigned,unsigned>,std::vector<const Expr*>>;
+  static std::optional<std::pair<unsigned,unsigned>> position(const NamedDecl* p) {
+    if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p)) return std::pair{t->getDepth(),t->getIndex()};
+    if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p)) return std::pair{n->getDepth(),n->getIndex()};
+    if (const auto* t = dyn_cast<TemplateTemplateParmDecl>(p)) return std::pair{t->getDepth(),t->getIndex()};
+    return {};
+  }
+  bool collectSources(QualType t, const Expr* arg, Sources& out, unsigned depth) {
+    if (t.isNull() || depth > 32) return ctadFail("deduction");
+    const Type* raw = t.getTypePtr();
+    if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
+      if (!p->getDecl()) return ctadFail("deduction");
+      out[{p->getDepth(),p->getIndex()}].push_back(arg); return true;
+    }
+    if (const auto* r = dyn_cast<ReferenceType>(raw)) return collectSources(r->getPointeeType(),arg,out,depth+1);
+    if (const auto* p = dyn_cast<PointerType>(raw)) return collectSources(p->getPointeeType(),arg,out,depth+1);
+    if (isa<DependentNameType>(raw)) return true;
+    if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
+      if (spec->isTypeAlias()) return collectSources(spec->getAliasedType(),arg,out,depth+1);
+      if (!isa_and_nonnull<ClassTemplateDecl>(spec->getTemplateName().getAsTemplateDecl()))
+        return !t->isDependentType() || ctadFail("deduction");
+      for (const auto& x : spec->template_arguments()) {
+        if (x.getKind() == TemplateArgument::Type) { if (!collectSources(x.getAsType(),arg,out,depth+1)) return false; }
+        else if (x.getKind() == TemplateArgument::Expression) {
+          const auto* ref = dyn_cast<DeclRefExpr>(x.getAsExpr()->IgnoreParenImpCasts());
+          if (const auto* n = ref ? dyn_cast<NonTypeTemplateParmDecl>(ref->getDecl()) : nullptr) out[{n->getDepth(),n->getIndex()}].push_back(arg);
+          else if (x.getAsExpr()->isValueDependent()) return ctadFail("deduction");
+        } else if (x.isDependent()) return ctadFail("deduction");
+      }
+      return true;
+    }
+    return !t->isDependentType() || ctadFail("deduction");
+  }
+  bool parameterSource(const NamedDecl* p, const Sources& sources, const TemplateArgument& value) {
+    const auto at = position(p);
+    if (!at) return ctadFail("template parameter");
+    if (const auto found = sources.find(*at); found != sources.end()) {
+      for (const auto* arg : found->second) if (!deduction(arg)) return false;
+      return true;
+    }
+    if (p->isTemplateParameterPack()) return (value.getKind() == TemplateArgument::Pack && !value.pack_size()) || ctadFail("parameter pack");
+    if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) return written(t->getDefaultArgument());
+    if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) return written(n->getDefaultArgument());
+    return ctadFail("undeduced parameter " + p->getNameAsString());
+  }
+  bool certifyGuide(const CXXDeductionGuideDecl* guide, const CXXDeductionGuideDecl* written, const Arity& range,
+                    const CtadAttempt& site, const ClassTemplateDecl* td, const ClassTemplateSpecializationDecl* s) {
+    switch (guide->getDeductionCandidateKind()) {
+    case DeductionCandidate::Aggregate: return ctadFail("aggregate deduction");
+    case DeductionCandidate::Copy:
+      // The class arguments are those of the argument's own type.
+      return (site.args.size() == 1 && !site.braced) ? deduction(site.args[0]) : ctadFail("copy deduction");
+    default: break;
+    }
+    if (written->getSourceDeductionGuideKind() != CXXDeductionGuideDecl::SourceDeductionGuideKind::None) return ctadFail("alias template");
+    // Braced initializers: certify only the element phase.
+    if (site.braced && (initializerListParameter(written) || !range.accepts(site.args.size()))) return ctadFail("initializer-list deduction");
+    Sources sources;
+    if (written->isImplicit()) {
+      // Implicit guide of the primary template's constructor C: the class
+      // arguments are the class parameters deduced from C's written
+      // parameters, or the class template's written defaults.
+      const auto* c = written->getCorrespondingConstructor();
+      if (c) {
+        if (!a.user(c->getLocation())) return ctadFail("library constructor");
+        // Positions must denote td's own parameters (no outer template level).
+        const auto* owner = c->getParent()->getDescribedClassTemplate();
+        if (!owner || owner->getTemplateParameters()->getDepth() != td->getTemplateParameters()->getDepth())
+          return ctadFail("constructor template level");
+        if (a.macro(c->getSourceRange())) return fail("macro");
+        if (auto r = a.range(c->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+        for (unsigned i = 0; i < std::min<std::size_t>(c->getNumParams(),site.args.size()); ++i) {
+          if (c->getParamDecl(i)->isParameterPack()) return ctadFail("parameter pack");
+          if (!collectSources(c->getParamDecl(i)->getType(),site.args[i],sources,0)) return false;
+        }
+      } else if (!site.args.empty()) return ctadFail("implicit guide");
+      const auto* params = td->getTemplateParameters();
+      const auto args = s->getTemplateArgs().asArray();
+      if (args.size() != params->size()) return ctadFail("class arguments");
+      for (unsigned i = 0; i < params->size(); ++i) if (!parameterSource(params->getParam(i),sources,args[i])) return false;
+      return true;
+    }
+    // User guide: its parameters are deduced like a function template's; the
+    // written return type is certified with the deduced values substituted.
+    if (!a.user(written->getLocation())) return ctadFail("library guide");
+    if (a.macro(written->getSourceRange())) return fail("macro");
+    if (auto r = a.range(written->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    const auto loc = written->getFunctionTypeLoc();
+    if (loc.isNull()) return ctadFail("guide spelling");
+    const auto* primary = guide->getPrimaryTemplate();
+    if (!primary) return sourceLoc(loc.getReturnLoc());
+    for (unsigned i = 0; i < std::min<std::size_t>(written->getNumParams(),site.args.size()); ++i) {
+      if (written->getParamDecl(i)->isParameterPack()) return ctadFail("parameter pack");
+      if (!collectSources(written->getParamDecl(i)->getType(),site.args[i],sources,0)) return false;
+    }
+    const auto* params = primary->getTemplateParameters();
+    const auto* values = guide->getTemplateSpecializationArgs();
+    if (!values || values->size() != params->size()) return ctadFail("guide arguments");
+    auto savedSubstitutions = substitutions;
+    bool ok = true;
+    for (unsigned i = 0; ok && i < params->size(); ++i) {
+      ok = parameterSource(params->getParam(i),sources,values->get(i));
+      if (const auto* t = dyn_cast<TemplateTypeParmDecl>(params->getParam(i)); ok && t && values->get(i).getKind() == TemplateArgument::Type)
+        substitutions[a.ast.getTemplateTypeParmType(t->getDepth(),t->getIndex(),t->isParameterPack(),const_cast<TemplateTypeParmDecl*>(t)).getTypePtr()] = values->get(i).getAsType();
+    }
+    ok = ok && sourceLoc(loc.getReturnLoc());
+    substitutions = std::move(savedSubstitutions);
+    return ok;
   }
   bool provenance(const Decl* d) {
     Budget budget(*this); if (!budget) return false;
@@ -1982,12 +2487,18 @@ struct Portable {
     if (!params) return true;
     d = d->getCanonicalDecl();
     return proof(d,6,[&] {
-      if (a.classDeductions.contains(d)) return fail("argument provenance unavailable: CTAD-deduced argument has no written provenance");
+      // A CTAD-formed specialization is certified through every attempt that
+      // deduced it (Part A); the return types of its guide specializations
+      // are not further written sites.
+      const bool deduced = a.classDeductions.contains(d);
+      if (deduced && !deducedClass(cast<ClassTemplateSpecializationDecl>(d))) return false;
       const auto found = a.sites.find(d);
-      if (found == a.sites.end() || found->second.empty()) return fail("argument provenance unavailable");
+      if (!deduced && (found == a.sites.end() || found->second.empty())) return fail("argument provenance unavailable");
+      if (found == a.sites.end()) return true;
       bool ok = true;
       for (const auto& site : found->second) {
         if (a.constrainedAnalysis && site.currentSpecialization) continue;
+        if (deduced && std::any_of(site.contexts.begin(),site.contexts.end(),[](const Decl* x) { return isa<CXXDeductionGuideDecl>(x); })) continue;
         const bool savedOpaque = opaque; opaque = true;
         for (const auto& arg : site.arguments) if (!written(arg)) { ok = false; break; }
         if (!ok) break;
@@ -2245,7 +2756,14 @@ class Constructors final : public RecursiveASTVisitor<Constructors> {
 public:
   std::vector<CXXConstructorDecl*> candidates;
   std::map<const CXXRecordDecl*,std::vector<CXXRecordDecl*>> instances;
-  std::set<const CXXRecordDecl*> usingConstructors, unresolvedConstructors, deduction, friendClasses;
+  std::set<const CXXRecordDecl*> usingConstructors, unresolvedConstructors, friendClasses;
+  // CTAD attempts per target class definition (aliases resolved): their
+  // accepted argument counts, or unknown (fail closed).
+  struct Attempts { std::set<unsigned> arities; bool unknown = false; };
+  std::map<const CXXRecordDecl*,Attempts> deduction;
+  std::map<const void*,const DeducedTemplateSpecializationType*> placeholders;
+  std::set<const void*> matched;
+  std::set<const TemplateDecl*> typeOnly, guideTargets;
   struct Inheriting {
     const CXXRecordDecl* derived;
     const CXXRecordDecl* base;
@@ -2325,11 +2843,17 @@ public:
   }
   bool VisitUsingDecl(UsingDecl* d) { return inheritingUsing(d); }
   bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { return inheritingUsing(d); }
-  void deductionTarget(const TemplateDecl* t) {
+  void add(const CXXRecordDecl* r, const CtadAttempt* attempt, bool ifAbsent) {
+    if (ifAbsent && deduction.contains(r)) return;
+    auto& x = deduction[r];
+    if (!attempt || !attempt->unsupported.empty()) x.unknown = true;
+    else for (const auto n : attempt->arities()) x.arities.insert(n);
+  }
+  void deductionTarget(const TemplateDecl* t, const CtadAttempt* attempt = nullptr, bool ifAbsent = false) {
     std::set<const TemplateDecl*> visited;
     while (t && visited.insert(t).second) {
       if (const auto* c = dyn_cast<ClassTemplateDecl>(t)) {
-        deduction.insert(constructorPattern(c->getTemplatedDecl()));
+        add(constructorPattern(c->getTemplatedDecl()),attempt,ifAbsent);
         return;
       }
       if (isa<TemplateTemplateParmDecl>(t)) { parameterDeduction = true; return; }
@@ -2341,7 +2865,7 @@ public:
         continue;
       }
       if (const auto* r = underlying->getAsCXXRecordDecl()) {
-        deduction.insert(constructorPattern(r));
+        add(constructorPattern(r),attempt,ifAbsent);
         return;
       }
       // Aliases such as typename T::value_type or decltype(expr) are passed
@@ -2401,26 +2925,68 @@ public:
   void finishDeductionTargets() {
     // Arguments can occur after a placeholder. Collect once over the whole TU,
     // including defaults and uninstantiated/system templates, before applying.
+    // Every placeholder must belong to a recognized attempt; otherwise its
+    // target's arity is unknown. So are placeholders only seen as types and
+    // guide specializations without any recognized attempt.
+    std::set<const TemplateDecl*> located;
+    for (const auto& [data,type] : placeholders) {
+      if (parameterRoot(type->getTemplateName())) { parameterDeduction = true; continue; }
+      const auto* t = type->getTemplateName().getAsTemplateDecl();
+      located.insert(t);
+      if (!matched.contains(data)) deductionTarget(t);
+    }
+    for (const auto* t : typeOnly) if (!located.contains(t)) deductionTarget(t);
     if (parameterDeduction) for (const auto* target : templateArguments) deductionTarget(target);
+    for (const auto* t : guideTargets) deductionTarget(t,nullptr,true);
   }
   bool VisitDeducedTemplateSpecializationType(DeducedTemplateSpecializationType* t) {
     // Traverse types/TypeLocs throughout the TU, including system code and
     // uninstantiated templates. The context's allocation inventory also holds
     // abandoned speculative parser types, which are not evidence of CTAD.
     if (parameterRoot(t->getTemplateName())) parameterDeduction = true;
-    else deductionTarget(t->getTemplateName().getAsTemplateDecl());
+    else typeOnly.insert(t->getTemplateName().getAsTemplateDecl());
     return true;
   }
-  bool hasDeduction(const CXXRecordDecl* r) const {
-    return unknownDeduction || deduction.contains(constructorPattern(r));
+  bool VisitDeducedTemplateSpecializationTypeLoc(DeducedTemplateSpecializationTypeLoc l) {
+    placeholders.emplace(l.getOpaqueData(),l.getTypePtr());
+    return true;
+  }
+  void attempt(std::optional<CtadAttempt> c) {
+    if (!c) return;
+    matched.insert(c->placeholder.getOpaqueData());
+    const auto name = c->placeholder.getTypePtr()->getTemplateName();
+    if (parameterRoot(name)) { parameterDeduction = true; return; }
+    // The judge's system headers are not the parse's: unknown arity there.
+    if (!a.user(c->range.getBegin()) || a.sm.isInSystemHeader(c->range.getBegin())) c->unsupported = "system code";
+    deductionTarget(name.getAsTemplateDecl(),&*c);
+  }
+  bool VisitVarDecl(VarDecl* d) { attempt(ctadAttempt(static_cast<const Decl*>(d))); return true; }
+  bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitCXXTemporaryObjectExpr(CXXTemporaryObjectExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  bool VisitCXXNewExpr(CXXNewExpr* e) { attempt(ctadAttempt(static_cast<const Expr*>(e))); return true; }
+  // D3h conditions 4/5 (amended 2026-12-04): a removed constructor's implicit
+  // or inherited guide has the constructor's parameters, so it is never
+  // viable at an attempt whose argument count it cannot accept, on any
+  // compiler, with or without P2582.
+  std::string deductionReason(const CXXRecordDecl* r, const CXXConstructorDecl* c) const {
+    if (unknownDeduction) return "unresolved target";
+    const auto found = deduction.find(constructorPattern(r));
+    if (found == deduction.end()) return {};
+    if (found->second.unknown) return "unknown arity";
+    const auto range = arity(c);
+    if (range.unbounded) return "parameter pack or ellipsis";
+    for (const auto n : found->second.arities) if (range.accepts(n)) return "arity " + std::to_string(n);
+    return {};
   }
   bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
     // Merely declaring implicit guides (also triggered by explicit guides or
     // alias declarations) does not mean any deduction took place. A guide
-    // specialization, even an unselected candidate, does establish deduction.
+    // specialization, even an unselected candidate, does establish deduction;
+    // a target without any recognized attempt then has unknown arity.
     if (d->isUsed() || d->isReferenced() ||
         (d->isImplicit() && d->getTemplateSpecializationInfo()))
-      deductionTarget(d->getDeducedTemplate());
+      guideTargets.insert(d->getDeducedTemplate());
     return true;
   }
   bool VisitFriendDecl(FriendDecl* d) {
@@ -2538,7 +3104,8 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     std::sort(result.declarations.begin(),result.declarations.end(),[](auto x,auto y) { return x.begin < y.begin; });
     if (result.declarations.empty() && declaration) result.declarations.push_back(*declaration);
     if (reason.empty() && found.unknownDeduction) reason = "class template argument deduction: unresolved target";
-    if (reason.empty() && found.hasDeduction(owner) && !isa<ClassTemplatePartialSpecializationDecl>(owner)) reason = "class template argument deduction";
+    if (reason.empty() && !isa<ClassTemplatePartialSpecializationDecl>(owner))
+      if (const auto why = found.deductionReason(owner,c); !why.empty()) reason = "class template argument deduction: " + why;
     if (reason.empty() && (found.specialized.contains(c) || found.friends.contains(c) || found.friendClasses.contains(key))) reason = "constructor specialization, instantiation or friend";
     if (reason.empty()) {
       const std::pair<std::size_t,std::string>* first = nullptr;
@@ -2662,9 +3229,9 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
       if (constructorPattern(edge.base) != key) continue;
       const auto* derivedKey = constructorPattern(edge.derived);
       const auto* derivedTemplate = dyn_cast<ClassTemplateSpecializationDecl>(edge.derived);
-      if (found.hasDeduction(edge.derived) ||
-          (derivedTemplate && found.hasDeduction(derivedTemplate->getSpecializedTemplate()->getTemplatedDecl())))
-        return "inheriting constructors: CTAD on " + name(edge.derived);
+      auto why = found.deductionReason(edge.derived,c);
+      if (why.empty() && derivedTemplate) why = found.deductionReason(derivedTemplate->getSpecializedTemplate()->getTemplatedDecl(),c);
+      if (!why.empty()) return "inheriting constructors: CTAD on " + name(edge.derived) + " (" + why + ")";
       if (!inheritingSurvivor) return "inheriting constructors: no inheritable survivor";
       if (found.unresolvedConstructors.contains(derivedKey) ||
           std::any_of(found.inheriting.begin(),found.inheriting.end(),[&](const auto& next) { return constructorPattern(next.base) == derivedKey; }))
@@ -2903,7 +3470,7 @@ void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& c
   evaluations.finish();
   ConstexprArms visitor(analysis,evaluations);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  visitor.resolveDependentReferences();
+  visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords(); closeSystem(analysis);
   decideBodies(analysis,bodies);
 }
@@ -2923,7 +3490,7 @@ void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance
   evaluations.finish();
   ConstexprArms visitor(analysis,evaluations);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  visitor.resolveDependentReferences();
+  visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords(); closeSystem(analysis);
   decideConstructors(analysis,sema,constructors);
   model.discardedArmsTargetEqual = targetEqual;
@@ -2945,7 +3512,7 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   evaluations.finish();
   ConstexprArms visitor(analysis,evaluations);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  visitor.resolveDependentReferences();
+  visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords();
   decide(analysis);
   // Reuse the closed D3g graph for D3i body decisions.
