@@ -2,6 +2,7 @@
 #include "clang/constexpr_arms.h"
 #include "core/prune/extract.h"
 #include "core/names/adl.h"
+#include "core/names/library_operations.h"
 #include "core/names/portable_traits.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
@@ -283,6 +284,81 @@ struct Analysis {
   const std::set<std::string,std::less<>> adlNames;
   std::set<std::string,std::less<>> opaqueTraitNames;
   mutable std::map<const Decl*,bool> opaqueTraits;
+  // A20 requirement-bounded operations (§1.3, §4.7 System use). Only D3g/D3i
+  // analyses set bounded; D3h and D3j keep every S1/S2 seed. Every R edge is
+  // logged per class (not only the first) so each one is attributed.
+  bool bounded = false;
+  struct Root {
+    const Decl* referenced = nullptr; // the non-user declaration user code named
+    const LibraryOperation* row = nullptr;
+    std::string entity, failure;
+  };
+  struct DependentRoot { Root root; std::vector<Node> contexts; bool constraint = false; };
+  enum class EdgeKind { root, system, closure, unattributed };
+  struct RecordEdge {
+    EdgeKind kind = EdgeKind::unattributed;
+    const Decl* owner = nullptr;          // innermost system declaration (system edges)
+    const CXXRecordDecl* from = nullptr;  // closure source
+    auto operator<=>(const RecordEdge&) const = default;
+  };
+  enum class SeedKind { member, friendFunction, namespaceTemplate };
+  struct Deferred {
+    const Decl* seed = nullptr;            // argument of seed()
+    const FunctionDecl* function = nullptr;
+    const CXXRecordDecl* owner = nullptr;  // concrete R class or ADL-associated class
+    const DeclContext* ns = nullptr;
+    SeedKind kind = SeedKind::member;
+  };
+  std::map<const CXXRecordDecl*,std::vector<Root>> roots;
+  std::vector<DependentRoot> dependentRoots;
+  std::string globalFull;
+  std::set<const CXXRecordDecl*> userSpecializations;
+  std::map<const CXXRecordDecl*,const FunctionDecl*> resultClasses;
+  // User functions the parse's library calls (the parse-side tripwire).
+  std::vector<const FunctionDecl*> observed;
+  std::map<const CXXRecordDecl*,std::set<RecordEdge>> recordEdges;
+  std::vector<std::vector<const CXXRecordDecl*>*> typeCollectors;
+  std::map<const Type*,std::vector<const CXXRecordDecl*>> typeClasses;
+  const CXXRecordDecl* closureFrom = nullptr;
+  const Decl* edgeOwner = nullptr;
+  bool rootEdge = false;
+  const CXXRecordDecl* assocSource = nullptr;
+  std::map<const CXXRecordDecl*,std::set<const CXXRecordDecl*>> recordAssociations;
+  std::map<const DeclContext*,std::set<const CXXRecordDecl*>> namespaceAssociations;
+  std::vector<Deferred> deferred;
+  std::set<Node> withheld, released;
+  bool logEdges() const { return bounded || tracing; }
+  void logEdge(const CXXRecordDecl* d) {
+    if (!logEdges()) return;
+    RecordEdge e;
+    if (closureFrom) { e.kind = EdgeKind::closure; e.from = closureFrom; }
+    else if (edgeOwner) { e.kind = EdgeKind::system; e.owner = edgeOwner->getCanonicalDecl(); }
+    else if (rootEdge) e.kind = EdgeKind::root;
+    for (auto* c : typeCollectors) c->push_back(d);
+    if (recordEdges[d].insert(e).second && tracing && recordEdges[d].size() > 1) {
+      std::ostringstream out;
+      out << "R-edge class=" << std::quoted(traceName(d)) << " kind=" <<
+        (e.kind == EdgeKind::closure ? "closure" : e.kind == EdgeKind::system ? "system" : e.kind == EdgeKind::root ? "root" : "unattributed");
+      if (e.from) out << " from=" << std::quoted(traceName(e.from));
+      if (e.owner) out << " system=" << std::quoted(traceName(e.owner)) << " at=" << std::quoted(traceLocation(e.owner->getLocation()));
+      model.discardedArmsTrace.push_back(out.str());
+    }
+  }
+  // Defer a body seed (S1/S2) until O(C) is known; the default path seeds now.
+  void bodySeed(const Decl* d, const FunctionDecl* f, const CXXRecordDecl* owner, const DeclContext* ns, SeedKind kind) {
+    if (!bounded) { seed(d); return; }
+    if (!d || !user(d->getLocation())) return;
+    deferred.push_back({d,f,owner,ns,kind});
+  }
+  // Under A20 a withheld member template keeps its specification seeds.
+  void specificationSeeds(const FunctionDecl* f) {
+    if (!bounded || !f || !user(f->getLocation())) return;
+    seed(f,true);
+    for (unsigned i = 0; i < f->getNumParams(); ++i) {
+      const auto* p = f->getParamDecl(i);
+      if (p->hasDefaultArg() || p->hasUninstantiatedDefaultArg()) seed(p);
+    }
+  }
   // Diagnostic state is deliberately separate from every discovery set/cache.
   struct TraceOrigin {
     const Decl* declaration = nullptr;
@@ -375,6 +451,7 @@ struct Analysis {
   void associate(const DeclContext* context) {
     if (const auto* ns = enclosingNamespace(context)) {
       associatedNamespaces.insert(ns);
+      if (bounded) namespaceAssociations[ns].insert(assocSource);
       if (tracing && traceOrigin.from) traceNamespaces.emplace(ns,traceOrigin.from);
     }
   }
@@ -402,6 +479,7 @@ struct Analysis {
       // exposed to the library. Its instantiated closure is visited separately.
       if (d->isLambda() && d->isDependentContext()) return;
       d = d->getCanonicalDecl();
+      logEdge(d);
       if (records.insert(d).second) {
         recordOrder.push_back(d);
         if (tracing) {
@@ -441,6 +519,11 @@ struct Analysis {
     for (auto* owner = d; owner; owner = dyn_cast_or_null<Decl>(owner->getDeclContext()))
       if (const auto* r = dyn_cast<CXXRecordDecl>(owner)) { record(r); break; }
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
+      // A20: the library uses what a user function returns to it (a proxy).
+      if (bounded && user(f->getLocation())) if (const auto* r = ast.getCanonicalType(f->getReturnType().getNonReferenceType())->getAsCXXRecordDecl(); r && user(r->getLocation()) &&
+          !(isa<CXXMethodDecl>(f) && cast<CXXMethodDecl>(f)->getParent()->getCanonicalDecl() == r->getCanonicalDecl()))
+        resultClasses.emplace(r->getCanonicalDecl(),f);
+      if (bounded && user(f->getLocation())) observed.push_back(f);
       seed(f,true);
       if (functionTemplate(f)) seed(f); // S1; an instantiated non-template is fixed.
     } else if (isa<ClassTemplateDecl,VarTemplateDecl,VarTemplateSpecializationDecl>(d)) seed(d); // S3
@@ -538,7 +621,25 @@ struct Analysis {
   }
   std::string systemReason(const Decl* d) const { return systemReason(Node{d}); }
   void typeRecords(QualType t) {
-    if (t.isNull() || !recordTypes.insert(t.getTypePtr()).second) return;
+    if (t.isNull()) return;
+    if (!recordTypes.insert(t.getTypePtr()).second) {
+      // Replay the classes of a memoized type as edges of this context.
+      if (logEdges()) if (const auto found = typeClasses.find(t.getTypePtr()); found != typeClasses.end())
+        for (const auto* r : std::vector(found->second)) logEdge(r);
+      return;
+    }
+    if (logEdges()) {
+      std::vector<const CXXRecordDecl*> collected;
+      typeCollectors.push_back(&collected);
+      typeRecordsOnce(t);
+      typeCollectors.pop_back();
+      auto& cached = typeClasses[t.getTypePtr()];
+      for (const auto* r : collected) if (std::find(cached.begin(),cached.end(),r) == cached.end()) cached.push_back(r);
+      return;
+    }
+    typeRecordsOnce(t);
+  }
+  void typeRecordsOnce(QualType t) {
     if (const auto* a = ast.getAsArrayType(t)) typeRecords(a->getElementType());
     if (t->isPointerType() || t->isReferenceType()) typeRecords(t->getPointeeType());
     if (const auto* m = t->getAs<MemberPointerType>()) {
@@ -581,10 +682,10 @@ struct Analysis {
     else if (arg.getKind() == TemplateArgument::Declaration) systemReference(arg.getAsDecl());
     else if (arg.getKind() == TemplateArgument::Pack) for (const auto& a : arg.pack_elements()) argumentSystem(a);
   }
-  void memberSeed(const FunctionDecl* f, bool unformed) {
+  void memberSeed(const FunctionDecl* f, bool unformed, const CXXRecordDecl* owner = nullptr, SeedKind kind = SeedKind::member) {
     if (!user(f->getLocation())) return;
     seed(f,true);
-    if (functionTemplate(f) || unformed || (!completedBody(f) && !f->isDeleted())) seed(f); // S1/S2
+    if (functionTemplate(f) || unformed || (!completedBody(f) && !f->isDeleted())) bodySeed(f,f,owner,nullptr,kind); // S1/S2
     // Clang does not retain a complete per-use certificate for defaults. Keep
     // their dormant edges even when this function's body has been instantiated.
     for (unsigned i = 0; i < f->getNumParams(); ++i) {
@@ -628,6 +729,7 @@ struct Analysis {
   }
   void associatedRecord(const CXXRecordDecl* r) {
     if (!r) return;
+    if (bounded) recordAssociations[r->getCanonicalDecl()].insert(assocSource);
     if (associatedRecords.insert(r->getCanonicalDecl()).second) associatedOrder.push_back(r->getCanonicalDecl());
     if (tracing && traceOrigin.from) traceAssociated.emplace(r->getCanonicalDecl(),traceOrigin.from);
   }
@@ -660,6 +762,7 @@ struct Analysis {
     for (std::size_t next = 0; next < recordOrder.size(); ++next) {
       const auto* concrete = recordOrder[next];
       TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",concrete});
+      closureFrom = concrete; assocSource = concrete;
       associate(concrete->getDeclContext());
       associatedRecord(concrete);
       const auto* r = concrete->getDefinition();
@@ -673,8 +776,12 @@ struct Analysis {
       }
       for (const auto* d : r->decls()) {
         TraceScope origin(*this,{d,d->getLocation(),"closure over a base, member or signature",concrete});
-        if (const auto* f = dyn_cast<FunctionDecl>(d)) { typeRecords(f->getType()); memberSeed(f,unformed); }
-        else if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) { seed(t); typeRecords(t->getTemplatedDecl()->getType()); }
+        if (const auto* f = dyn_cast<FunctionDecl>(d)) { typeRecords(f->getType()); memberSeed(f,unformed,concrete); }
+        else if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) {
+          specificationSeeds(t->getTemplatedDecl());
+          bodySeed(t,t->getTemplatedDecl(),concrete,nullptr,SeedKind::member);
+          typeRecords(t->getTemplatedDecl()->getType());
+        }
         else if (const auto* field = dyn_cast<FieldDecl>(d)) {
           typeRecords(field->getType()); if (field->hasInClassInitializer()) seed(field);
         } else if (const auto* v = dyn_cast<VarDecl>(d)) {
@@ -683,9 +790,11 @@ struct Analysis {
         else if (const auto* indirect = dyn_cast<IndirectFieldDecl>(d)) typeRecords(indirect->getType());
       }
     }
+    closureFrom = nullptr;
     // ADL-associated classes expose friends, never their other members to R.
     for (std::size_t next = 0; next < associatedOrder.size(); ++next) {
       const auto* concrete = associatedOrder[next];
+      assocSource = concrete;
       const auto found = traceAssociated.find(concrete);
       TraceScope origin(*this,{concrete,concrete->getLocation(),"closure over a base, member or signature",
         found == traceAssociated.end() ? nullptr : found->second});
@@ -702,10 +811,14 @@ struct Analysis {
       for (const auto* fr : r->friends()) if (auto* d = fr->getFriendDecl()) {
         auto friendOrigin = traceOrigin; friendOrigin.seedRelation = "ADL-associated friend";
         TraceScope origin(*this,std::move(friendOrigin));
-        if (const auto* f = dyn_cast<FunctionDecl>(d); f && adlSeed(f)) memberSeed(f,unformed);
-        if (const auto* t = dyn_cast<FunctionTemplateDecl>(d); t && adlSeed(t->getTemplatedDecl())) seed(t);
+        if (const auto* f = dyn_cast<FunctionDecl>(d); f && adlSeed(f)) memberSeed(f,unformed,concrete,SeedKind::friendFunction);
+        if (const auto* t = dyn_cast<FunctionTemplateDecl>(d); t && adlSeed(t->getTemplatedDecl())) {
+          specificationSeeds(t->getTemplatedDecl());
+          bodySeed(t,t->getTemplatedDecl(),concrete,nullptr,SeedKind::friendFunction);
+        }
       }
     }
+    assocSource = nullptr;
     // The ADL closure reads existing definitions and patterns only.
     // Do not call Sema::FindAssociatedClassesAndNamespaces: its completeness
     // checks can instantiate an unseen specialization while certifying it.
@@ -720,8 +833,129 @@ struct Analysis {
         const auto found = traceNamespaces.find(enclosingNamespace(f->getDeclContext()));
         TraceScope origin(*this,{f,f->getLocation(),"closure over a base, member or signature",
           found == traceNamespaces.end() ? nullptr : found->second,"ADL-associated namespace template"});
-        seed(f);
+        specificationSeeds(f);
+        bodySeed(f,f,nullptr,enclosingNamespace(f->getDeclContext()),SeedKind::namespaceTemplate);
       }
+    }
+  }
+  // ---- A20: roots (user code handing a class to a non-user entity) ----
+  // Name of the outermost entity, with inline namespaces dropped, the
+  // nested namespaces kept and a leading std:: removed: "vector",
+  // "ranges::__copy_fn", "__gnu_cxx::__normal_iterator", "operator==".
+  static std::string entityOf(const Decl* d) {
+    const NamedDecl* outer = dyn_cast_or_null<NamedDecl>(d);
+    if (const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(d)) outer = spec->getSpecializedTemplate();
+    std::vector<std::string> namespaces;
+    for (auto* c = d ? d->getDeclContext() : nullptr; c; c = c->getParent()) {
+      if (const auto* ns = dyn_cast<NamespaceDecl>(c)) {
+        if (ns->isAnonymousNamespace()) return {};
+        if (!ns->isInline()) namespaces.insert(namespaces.begin(),ns->getNameAsString());
+      } else if (isa<TranslationUnitDecl>(c)) break;
+      else if (isa<LinkageSpecDecl,ExportDecl>(c)) continue;
+      else if (const auto* named = dyn_cast<NamedDecl>(c)) outer = named;
+      else return {};
+    }
+    if (const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(outer)) outer = spec->getSpecializedTemplate();
+    if (!outer) return {};
+    std::string result;
+    for (std::size_t i = 0; i < namespaces.size(); ++i) {
+      if (i == 0 && namespaces[i] == "std") continue;
+      result += namespaces[i] + "::";
+    }
+    return result + outer->getNameAsString();
+  }
+  const LibraryOperation* operationRow(std::string_view entity) const {
+    const auto& registry = embeddedLibraryOperations();
+    if (const auto* row = registry.find(model.dialect,entity)) return row;
+    // Verified category/identity/base/transform/opaque traits (portable-traits)
+    // inspect only the type, never a member (§4.7 opaque traits).
+    static const LibraryOperation opaque{"","opaque trait","test","","verified",{},{},{}};
+    if (entity == "opaque trait" || opaqueTraitNames.contains(entity)) return &opaque;
+    // X_v<T> is X<T>::value and X_t<T> is X<T>::type ([meta.type.synop]).
+    if (entity.ends_with("_v") || entity.ends_with("_t"))
+      if (const auto* row = registry.find(model.dialect,entity.substr(0,entity.size()-2)); row && row->kind == "test") return row;
+    return nullptr;
+  }
+  enum class Role { element, range, iterator, unknown };
+  static std::string_view roleName(Role r) {
+    return r == Role::element ? "element" : r == Role::range ? "range" : r == Role::iterator ? "iterator" : "unregistered position";
+  }
+  struct Walk {
+    std::vector<std::pair<const CXXRecordDecl*,Role>> classes;
+    bool dependent = false, memberPointer = false, templateTemplate = false;
+    std::string unregistered; // first unregistered wrapper on a path to a class
+  };
+  // Every user class reachable from a type handed to a non-user entity, with
+  // its role: element types of registered containers and iterator wrappers,
+  // pointees and array elements are elements; anything else is unknown.
+  void walkType(QualType t, Role role, Walk& out, unsigned depth = 0) {
+    if (t.isNull() || depth > 64) { out.dependent |= depth > 64; return; }
+    t = ast.getCanonicalType(t.getNonReferenceType()).getUnqualifiedType();
+    if (t->isDependentType()) out.dependent = true;
+    if (const auto* p = t->getAs<PointerType>()) { walkType(p->getPointeeType(),role == Role::unknown ? role : Role::element,out,depth+1); return; }
+    if (const auto* array = ast.getAsArrayType(t)) { walkType(array->getElementType(),role == Role::unknown ? role : Role::element,out,depth+1); return; }
+    if (const auto* m = t->getAs<MemberPointerType>()) {
+      out.memberPointer = true;
+      if (const auto* r = m->getMostRecentCXXRecordDecl()) walkType(ast.getCanonicalTagType(r),Role::unknown,out,depth+1);
+      walkType(m->getPointeeType(),Role::unknown,out,depth+1);
+      return;
+    }
+    if (const auto* f = t->getAs<FunctionProtoType>()) {
+      walkType(f->getReturnType(),Role::unknown,out,depth+1);
+      for (auto p : f->param_types()) walkType(p,Role::unknown,out,depth+1);
+      return;
+    }
+    if (const auto* spec = t->getAs<TemplateSpecializationType>()) {
+      // Dependent specialization: the walk can only see written classes.
+      for (const auto& arg : spec->template_arguments()) walkArgument(arg,Role::unknown,out,depth+1);
+      return;
+    }
+    const auto* r = t->getAsCXXRecordDecl();
+    if (!r) return;
+    if (user(r->getLocation())) { out.classes.emplace_back(r->getCanonicalDecl(),role); return; }
+    // A non-user class: walk the arguments of every enclosing specialization.
+    for (const DeclContext* c = r; c; c = c->getParent()) {
+      const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(c);
+      if (!spec) continue;
+      const auto* row = operationRow(entityOf(spec));
+      // Test traits nest (disjunction<is_same<C,X>>): C is only tested.
+      // Nested classes of a registered entity belong to it (span::__iter_tag).
+      const bool wrapper = row && (row->kind == "container" || row->kind == "iterator" || row->kind == "test");
+      const auto before = out.classes.size();
+      for (const auto& arg : spec->getTemplateArgs().asArray()) walkArgument(arg,wrapper ? Role::element : Role::unknown,out,depth+1);
+      if (!wrapper && out.classes.size() > before && out.unregistered.empty()) out.unregistered = entityOf(spec) + (c == r ? "" : " member " + r->getQualifiedNameAsString());
+    }
+  }
+  void walkArgument(const TemplateArgument& arg, Role role, Walk& out, unsigned depth) {
+    switch (arg.getKind()) {
+    case TemplateArgument::Type: walkType(arg.getAsType(),role,out,depth); break;
+    case TemplateArgument::Pack: for (const auto& item : arg.pack_elements()) walkArgument(item,role,out,depth); break;
+    case TemplateArgument::Template: case TemplateArgument::TemplateExpansion: out.templateTemplate = true; break;
+    case TemplateArgument::Declaration:
+      if (const auto* d = arg.getAsDecl(); d && user(d->getLocation())) {
+        out.memberPointer |= isa<CXXMethodDecl,FieldDecl>(d);
+        if (const auto* owner = dyn_cast<CXXRecordDecl>(d->getDeclContext())) out.classes.emplace_back(owner->getCanonicalDecl(),Role::unknown);
+      }
+      break;
+    case TemplateArgument::Expression: out.dependent |= arg.getAsExpr()->isInstantiationDependent(); break;
+    default: break;
+    }
+  }
+  // One hand-off: dependent ones become global roots when their context is
+  // reachable from system code or is a constraint (§4.7 A20 global roots).
+  void addRoot(const Walk& w, const LibraryOperation* row, const Decl* referenced, const std::string& entity, std::string failure,
+               bool constraint, const std::vector<Node>& contexts) {
+    if (!bounded) return;
+    if (w.memberPointer && failure.empty()) failure = entity + ": member pointer";
+    if (w.templateTemplate && failure.empty()) failure = entity + ": template template argument";
+    if (!row && failure.empty()) failure = "unregistered " + (entity.empty() ? std::string("entity") : entity);
+    if (w.dependent && (constraint || !contexts.empty()))
+      dependentRoots.push_back({{referenced,row,entity,failure},contexts,constraint});
+    for (const auto& [r,role] : w.classes) {
+      Root root{referenced,row,entity,failure};
+      if (root.failure.empty() && role != Role::element)
+        root.failure = entity + ": " + std::string(roleName(role)) + (w.unregistered.empty() ? "" : " in " + w.unregistered);
+      roots[r].push_back(std::move(root));
     }
   }
 };
@@ -863,6 +1097,24 @@ public:
     }
     close(opaque); close(exposed,true);
   }
+  // A20 attribution: the system use graph from one owner (§4.7).
+  const Decl* ownerOf(const Decl* d) const { return d ? owner(d) : nullptr; }
+  const std::set<const Decl*>& reachable(const Decl* from) const {
+    auto [found,inserted] = reach.try_emplace(from);
+    if (!inserted || !from) return found->second;
+    std::set<Key> seen;
+    std::vector<Key> pending;
+    for (auto it = edges.lower_bound({from,nullptr}); it != edges.end() && it->first.first == from; ++it)
+      if (seen.insert(it->first).second) pending.push_back(it->first);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      found->second.insert(pending[i].first);
+      if (const auto next = edges.find(pending[i]); next != edges.end())
+        for (const auto& target : next->second) if (seen.insert(target).second) pending.push_back(target);
+    }
+    found->second.insert(from);
+    return found->second;
+  }
+  mutable std::map<const Decl*,std::set<const Decl*>> reach;
   bool onlyOpaque(const Decl* d) const {
     const Key key{owner(d),nullptr};
     return key.first && (opaqueTrait(a,key.first) || (opaque.contains(key) && !exposed.contains(key)));
@@ -935,6 +1187,100 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     if (l.isValid() && (!a.user(l) || a.sm.isInSystemHeader(l))) return true;
     for (auto* d : contexts) if (d->getLocation().isValid() && (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()))) return true;
     return false;
+  }
+  // ---- A20 roots (§4.7 System use): user code hands classes to a non-user
+  // entity. Concrete hand-offs are roots of the classes reached; dependent
+  // ones are kept with their context and become global roots when that
+  // context is a constraint or is reachable from system code.
+  std::set<const Expr*> rootCallees;
+  bool rootSite(clang::SourceLocation l) const { return a.bounded && !systemContext(l); }
+  bool constraintContext(clang::SourceLocation l) const {
+    if (requiresDepth) return true;
+    for (const auto* d : contexts) {
+      if (isa<ConceptDecl,TypeAliasTemplateDecl>(d)) return true;
+      if (const auto* alias = dyn_cast<TypeAliasDecl>(d); alias && alias->getDescribedAliasTemplate()) return true;
+    }
+    return templateHead(l);
+  }
+  std::vector<Node> rootContexts() const {
+    std::vector<Node> result;
+    for (const auto* source : contexts) if (a.user(source->getLocation()) && isa<NamedDecl>(source) && !isa<NamespaceDecl>(source)) {
+      const auto* f = dyn_cast<FunctionDecl>(source);
+      result.push_back({pattern(source),f && !a.activeBodies.contains(f)});
+    }
+    return result;
+  }
+  void root(const Analysis::Walk& w, const LibraryOperation* row, const Decl* referenced, const std::string& entity, clang::SourceLocation l, std::string failure = {}) {
+    if (w.classes.empty() && !w.dependent) return;
+    a.addRoot(w,row,referenced,entity,std::move(failure),constraintContext(l),w.dependent ? rootContexts() : std::vector<Node>{});
+  }
+  // A non-user template named with arguments (type, concept or variable).
+  void templateRoot(const TemplateDecl* td, const Decl* referenced, llvm::ArrayRef<TemplateArgument> args, clang::SourceLocation l) {
+    if (!td || a.user(td->getLocation())) return;
+    const auto entity = Analysis::entityOf(td);
+    const auto* row = opaqueTrait(a,td) ? a.operationRow("opaque trait") : a.operationRow(entity);
+    const bool typed = row && row->kind != "algorithm";
+    Analysis::Walk w;
+    for (const auto& arg : args) a.walkArgument(arg,typed ? Analysis::Role::element : Analysis::Role::unknown,w,0);
+    root(w,typed ? row : nullptr,referenced ? referenced : td,entity,l,row && !typed ? entity + ": not a type" : std::string{});
+  }
+  // The canonical form of a user alias that names a non-user specialization.
+  void aliasRoot(QualType t, clang::SourceLocation l) {
+    if (t.isNull() || t->isDependentType()) return;
+    const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(ast().getCanonicalType(t.getNonReferenceType())->getAsCXXRecordDecl());
+    if (spec && !a.user(spec->getLocation())) templateRoot(spec->getSpecializedTemplate(),spec,spec->getTemplateArgs().asArray(),l);
+  }
+  ASTContext& ast() const { return a.ast; }
+  // A call of a non-user function: the registry assigns each argument a role.
+  void callRoot(const FunctionDecl* f, const Expr* callee, llvm::ArrayRef<const Expr*> args, const Expr* object, const NamedDecl* cpo, clang::SourceLocation l) {
+    Analysis::Walk w;
+    const auto* method = dyn_cast<CXXMethodDecl>(f);
+    std::string entity, failure;
+    const LibraryOperation* row = nullptr;
+    if (cpo) entity = Analysis::entityOf(cpo);
+    else if (method && !method->isStatic()) entity = Analysis::entityOf(method->getParent());
+    else if (f->isOverloadedOperator()) {
+      // Operators of an iterator wrapper apply nothing to its value type.
+      for (const auto* p : f->parameters()) if (const auto* r = p->getType().getNonReferenceType()->getAsCXXRecordDecl()) {
+        if (const auto* x = a.operationRow(Analysis::entityOf(r)); x && x->kind == "iterator") { entity = x->entity; row = x; }
+        break;
+      }
+      if (!row) entity = Analysis::entityOf(f);
+    } else entity = Analysis::entityOf(f);
+    if (!row) row = a.operationRow(entity);
+    auto explicitArguments = [&](Analysis::Role role) {
+      if (const auto* r = dyn_cast_or_null<DeclRefExpr>(callee ? callee->IgnoreParenImpCasts() : nullptr); r && r->hasExplicitTemplateArgs())
+        for (const auto& arg : r->template_arguments()) a.walkArgument(arg.getArgument(),role,w,0);
+    };
+    if (row && (row->kind == "container" || row->kind == "iterator")) {
+      if (object) a.walkType(object->getType(),Analysis::Role::element,w);
+      else if (method) a.walkType(a.ast.getCanonicalTagType(method->getParent()),Analysis::Role::element,w);
+      // Member templates take iterators or ranges unless they forward
+      // constructor arguments; other parameters have the class's element types.
+      const auto role = !f->getPrimaryTemplate() || row->forwarding.contains(f->getNameAsString()) ||
+          (isa<CXXConstructorDecl>(f) && row->forwarding.contains(method->getParent()->getNameAsString())) ? Analysis::Role::element : Analysis::Role::iterator;
+      for (const auto* arg : args) a.walkType(arg->getType(),role,w);
+      explicitArguments(Analysis::Role::unknown);
+    } else if (row && row->kind == "algorithm" && !method == !cpo) {
+      if (!row->role(args.size(),0) && !args.empty()) failure = entity + ": arity " + std::to_string(args.size());
+      if (row->roles.find(args.size()) == row->roles.end() && !row->roles.contains(LibraryOperation::variadicArity))
+        failure = entity + ": arity " + std::to_string(args.size());
+      for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto* r = row->role(args.size(),i);
+        // A callable is invoked: () and conversion functions (K) apply.
+        const auto role = !r ? Analysis::Role::unknown : *r == OperationRole::element || *r == OperationRole::callable ? Analysis::Role::element :
+            *r == OperationRole::range ? Analysis::Role::range : Analysis::Role::iterator;
+        a.walkType(args[i]->getType(),role,w);
+      }
+      explicitArguments(Analysis::Role::element);
+    } else {
+      if (row && failure.empty()) failure = entity + ": not callable";
+      if (object) a.walkType(object->getType(),Analysis::Role::unknown,w);
+      if (method) a.walkType(a.ast.getCanonicalTagType(method->getParent()),Analysis::Role::unknown,w);
+      for (const auto* arg : args) a.walkType(arg->getType(),Analysis::Role::unknown,w);
+      if (const auto* targs = f->getTemplateSpecializationArgs()) for (const auto& arg : targs->asArray()) a.walkArgument(arg,Analysis::Role::unknown,w,0);
+    }
+    root(w,row,cpo ? static_cast<const Decl*>(cpo) : f,entity,l,failure);
   }
   Analysis::TraceScope trace(std::string kind, clang::SourceLocation location, const Decl* declaration = nullptr) {
     if (!a.tracing) return Analysis::TraceScope(a,{});
@@ -1029,6 +1375,12 @@ public:
       source.declaration = d; source.location = d->getLocation();
     }
     Analysis::TraceScope origin(a,std::move(source));
+    // The innermost system declaration owns the R edges recorded inside it.
+    const auto* savedOwner = a.edgeOwner;
+    if (isa<NamedDecl>(d) && d->getLocation().isValid()) {
+      if (!a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation())) { if (!cast<NamedDecl>(d)->getDeclName().isEmpty()) a.edgeOwner = d; }
+      else a.edgeOwner = nullptr;
+    }
     if (const auto* f = dyn_cast<FunctionDecl>(d)) {
       const auto* key = pattern(f);
       a.edge({key},{key,true});
@@ -1046,7 +1398,7 @@ public:
       }
     }
     const bool ok = RecursiveASTVisitor::TraverseDecl(d);
-    contexts.pop_back(); a.opaqueSystemUse = savedOpaque; return ok;
+    contexts.pop_back(); a.opaqueSystemUse = savedOpaque; a.edgeOwner = savedOwner; return ok;
   }
   const CXXRecordDecl* fixedQualifier(Stmt* s) const {
     const FunctionDecl* f = nullptr;
@@ -1077,9 +1429,18 @@ public:
     auto origin = trace("concept satisfaction check",reference->getBeginLoc(),reference->getNamedConcept());
     const bool savedOpaque = a.opaqueSystemUse;
     a.opaqueSystemUse |= opaqueTrait(a,reference->getNamedConcept());
+    const bool savedRoot = a.rootEdge;
+    a.rootEdge = !systemContext(reference->getBeginLoc());
     if (!a.user(reference->getNamedConcept()->getLocation()))
-      if (const auto* args = reference->getTemplateArgsAsWritten())
+      if (const auto* args = reference->getTemplateArgsAsWritten()) {
         for (const auto& arg : args->arguments()) a.argumentSystem(arg.getArgument());
+        if (rootSite(reference->getBeginLoc())) {
+          std::vector<TemplateArgument> written;
+          for (const auto& arg : args->arguments()) written.push_back(arg.getArgument());
+          templateRoot(reference->getNamedConcept(),nullptr,written,reference->getBeginLoc());
+        }
+      }
+    a.rootEdge = savedRoot;
     const bool ok = RecursiveASTVisitor::TraverseConceptReference(reference);
     a.opaqueSystemUse = savedOpaque;
     return ok;
@@ -1093,6 +1454,10 @@ public:
     const auto& arg = l.getArgument();
     if (arg.getKind() == TemplateArgument::Template || arg.getKind() == TemplateArgument::TemplateExpansion) {
       const auto* d = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl();
+      // A20: a non-user template passed as a template template argument can
+      // be applied to any class (Codex finding 2): no class is narrowed.
+      if (rootSite(l.getLocation()) && d && !a.user(d->getLocation()) && a.globalFull.empty())
+        a.globalFull = "template template argument " + Analysis::entityOf(d);
       a.reference(d,contexts,systemContext(l.getLocation()));
       if (a.constrainedAnalysis && isa_and_nonnull<ClassTemplateDecl>(d)) for (const auto* source : contexts) {
         const auto* f = dyn_cast<FunctionDecl>(source);
@@ -1106,6 +1471,16 @@ public:
   }
   bool VisitNamedDecl(NamedDecl* d) {
     if (a.user(d->getLocation()) && !d->getDeclName().isEmpty()) names[d->getDeclName()].push_back(d);
+    // A20: user code declaring in namespace std (other than the class and
+    // variable specializations handled per class) can reach any class.
+    if (a.bounded && a.globalFull.empty() && a.user(d->getLocation()) && !isa<ClassTemplateSpecializationDecl,VarTemplateSpecializationDecl>(d)) {
+      bool specialization = false;
+      for (const DeclContext* c = d->getDeclContext(); c; c = c->getParent()) {
+        if (isa<ClassTemplateSpecializationDecl>(c)) { specialization = true; continue; }
+        if (const auto* ns = dyn_cast<NamespaceDecl>(c); ns && !specialization && ns->getName() == "std" &&
+            ns->getParent()->getRedeclContext()->isTranslationUnit()) a.globalFull = "user declaration in namespace std";
+      }
+    }
     bool explicitMember = false;
     if (const auto* v = dyn_cast<VarDecl>(d)) explicitMember = v->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
     else if (const auto* f = dyn_cast<FunctionDecl>(d)) explicitMember = f->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
@@ -1138,6 +1513,25 @@ public:
     a.groups[a.offset(s->getIfLoc())].push_back({s,contexts,value}); return true;
   }
   bool VisitDeclRefExpr(DeclRefExpr* e) {
+    if (rootSite(e->getExprLoc()) && !rootCallees.contains(e) && !a.user(e->getDecl()->getLocation())) {
+      const auto* d = e->getDecl();
+      if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(d))
+        templateRoot(v->getSpecializedTemplate(),v,v->getTemplateArgs().asArray(),e->getExprLoc());
+      else if (e->isInstantiationDependent()) {
+        Analysis::Walk w; w.dependent = true;
+        for (const auto& arg : e->template_arguments()) a.walkArgument(arg.getArgument(),Analysis::Role::unknown,w,0);
+        const auto entity = Analysis::entityOf(d);
+        root(w,a.operationRow(entity),d,entity,e->getExprLoc());
+      } else if (isa<FunctionDecl,VarDecl>(d)) {
+        // A function named without a call (a callable or its address), or a
+        // variable: the classes of its type and arguments are not registered.
+        Analysis::Walk w;
+        a.walkType(cast<ValueDecl>(d)->getType(),Analysis::Role::unknown,w);
+        if (const auto* f = dyn_cast<FunctionDecl>(d)) if (const auto* args = f->getTemplateSpecializationArgs())
+          for (const auto& arg : args->asArray()) a.walkArgument(arg,Analysis::Role::unknown,w,0);
+        root(w,nullptr,d,Analysis::entityOf(d),e->getExprLoc(),Analysis::entityOf(d) + (isa<FunctionDecl>(d) ? ": function reference" : ": variable"));
+      }
+    }
     auto origin = trace("member access",e->getExprLoc());
     a.reference(e->getDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent());
     // Calls record their complete source in VisitCallExpr. An address use has
@@ -1147,10 +1541,33 @@ public:
     return true;
   }
   bool VisitMemberExpr(MemberExpr* e) {
+    if (rootSite(e->getExprLoc()) && !rootCallees.contains(e) && !a.user(e->getMemberDecl()->getLocation())) {
+      // Naming a data member (pair::first) of a registered container applies
+      // nothing to its elements; other member references are unregistered.
+      const auto* owner = dyn_cast<CXXRecordDecl>(e->getMemberDecl()->getDeclContext());
+      const auto entity = owner ? Analysis::entityOf(owner) : Analysis::entityOf(e->getMemberDecl());
+      const auto* row = a.operationRow(entity);
+      const bool wrapper = row && (row->kind == "container" || row->kind == "iterator") && !isa<FunctionDecl>(e->getMemberDecl());
+      Analysis::Walk w;
+      a.walkType(e->getBase()->getType()->isPointerType() ? e->getBase()->getType()->getPointeeType() : e->getBase()->getType(),
+                 wrapper ? Analysis::Role::element : Analysis::Role::unknown,w);
+      root(w,row,e->getMemberDecl(),entity,e->getExprLoc(),wrapper ? std::string{} : entity + ": member reference");
+    }
     auto origin = trace("member access",e->getExprLoc());
     a.reference(e->getMemberDecl(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
   bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
+    if (rootSite(e->getExprLoc())) {
+      // A dependent name that can resolve to a non-user function, also by ADL.
+      std::set<std::string> entities;
+      for (const auto* d : e->decls()) if (!a.user(d->getLocation()) && !opaqueTrait(a,d->getUnderlyingDecl())) entities.insert(Analysis::entityOf(d->getUnderlyingDecl()));
+      if (e->requiresADL() && e->getName().isIdentifier()) if (const auto* ns = standardNamespace())
+        if (!ns->lookup(e->getName()).empty()) entities.insert(e->getName().getAsString());
+      for (const auto& entity : entities) {
+        Analysis::Walk w; w.dependent = true;
+        root(w,a.operationRow(entity),nullptr,entity,e->getExprLoc());
+      }
+    }
     auto origin = trace("call",e->getExprLoc());
     if (!systemContext(e->getExprLoc())) {
       for (const auto* d : e->decls()) a.reference(d,contexts,false);
@@ -1182,12 +1599,41 @@ public:
     return true;
   }
   bool VisitCallExpr(CallExpr* e) {
+    if (rootSite(e->getExprLoc())) {
+      const auto* callee = e->getCallee() ? e->getCallee()->IgnoreParenImpCasts() : nullptr;
+      if (const auto* f = e->getDirectCallee(); f && !a.user(f->getLocation())) {
+        rootCallees.insert(callee);
+        std::vector<const Expr*> args(e->arg_begin(),e->arg_end());
+        const Expr* object = nullptr;
+        const NamedDecl* cpo = nullptr;
+        if (const auto* member = dyn_cast<CXXMemberCallExpr>(e)) object = member->getImplicitObjectArgument();
+        else if (const auto* op = dyn_cast<CXXOperatorCallExpr>(e); op && isa<CXXMethodDecl>(f) && !args.empty()) {
+          object = args.front(); args.erase(args.begin());
+          // A customization point object is named by its variable.
+          if (op->getOperator() == OO_Call)
+            if (const auto* r = dyn_cast<DeclRefExpr>(object->IgnoreParenImpCasts()); r && isa<VarDecl>(r->getDecl()) && !a.user(r->getDecl()->getLocation())) {
+              cpo = r->getDecl(); object = nullptr;
+            }
+        }
+        callRoot(f,callee,args,object,cpo,e->getExprLoc());
+      } else if (!f && e->isTypeDependent()) if (const auto* r = dyn_cast_or_null<DeclRefExpr>(callee); r && !a.user(r->getDecl()->getLocation()) && !opaqueTrait(a,r->getDecl())) {
+        // A dependent call through a non-user function object or function.
+        Analysis::Walk w; w.dependent = true;
+        const auto entity = Analysis::entityOf(r->getDecl());
+        root(w,a.operationRow(entity),r->getDecl(),entity,e->getExprLoc());
+        rootCallees.insert(r);
+      }
+    }
     auto origin = trace(e->getDirectCallee() && e->getDirectCallee()->isImplicit() ? "implicit special member" : "call",e->getExprLoc());
     callCallees.insert(e->getCallee()->IgnoreParenImpCasts());
     auto* f = e->getDirectCallee();
     a.reference(f,contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); site(f,e->getCallee(),e); return true;
   }
   bool VisitCXXConstructExpr(CXXConstructExpr* e) {
+    if (rootSite(e->getExprLoc()) && !a.user(e->getConstructor()->getParent()->getLocation())) {
+      std::vector<const Expr*> args(e->arg_begin(),e->arg_end());
+      callRoot(e->getConstructor(),nullptr,args,nullptr,nullptr,e->getExprLoc());
+    }
     auto origin = trace(e->getConstructor()->isImplicit() ? "implicit special member" : "construction or destruction",e->getExprLoc());
     a.reference(e->getConstructor(),contexts,systemContext(e->getExprLoc()),false,!e->isInstantiationDependent()); return true;
   }
@@ -1231,9 +1677,11 @@ public:
   }
   // Closure identity is per LambdaExpr node: an instantiated lambda is a
   // different node in each enclosing specialization.
-  unsigned excluded = 0;
-  bool templateHead(const LambdaExpr* e) const {
-    const auto within = [&](SourceRange r) { return r.isValid() && a.sm.isPointWithin(e->getBeginLoc(),r.getBegin(),r.getEnd()); };
+  unsigned excluded = 0, requiresDepth = 0;
+  bool templateHead(const LambdaExpr* e) const { return templateHead(e->getBeginLoc()); }
+  bool templateHead(clang::SourceLocation at) const {
+    if (at.isInvalid()) return false;
+    const auto within = [&](SourceRange r) { return r.isValid() && a.sm.isPointWithin(at,r.getBegin(),r.getEnd()); };
     const auto list = [&](const TemplateParameterList* params) {
       return params && (within(params->getSourceRange()) || (params->getRequiresClause() && within(params->getRequiresClause()->getSourceRange())));
     };
@@ -1268,7 +1716,7 @@ public:
   bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseUnaryExprOrTypeTraitExpr(e,nullptr); }
   bool TraverseCXXNoexceptExpr(CXXNoexceptExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseCXXNoexceptExpr(e,nullptr); }
   bool TraverseCXXTypeidExpr(CXXTypeidExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseCXXTypeidExpr(e,nullptr); }
-  bool TraverseRequiresExpr(RequiresExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseRequiresExpr(e,nullptr); }
+  bool TraverseRequiresExpr(RequiresExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded), r(requiresDepth); return RecursiveASTVisitor::TraverseRequiresExpr(e,nullptr); }
   bool TraverseConceptSpecializationExpr(ConceptSpecializationExpr* e, DataRecursionQueue* = nullptr) { Excluded x(excluded); return RecursiveASTVisitor::TraverseConceptSpecializationExpr(e,nullptr); }
   void finishCtad() {
     for (const auto& [placeholder,named] : a.ctadPlaceholders) {
@@ -1291,7 +1739,16 @@ public:
       if (const auto* identifier = dependentName->getName().getIdentifier())
         dependent(const_cast<IdentifierInfo*>(identifier),l.getBeginLoc());
     if (!td) return true;
-    if (!a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    {
+      const bool savedRoot = a.rootEdge;
+      a.rootEdge = !systemContext(l.getBeginLoc());
+      if (!a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+      a.rootEdge = savedRoot;
+    }
+    if (rootSite(l.getBeginLoc())) {
+      if (!a.user(td->getLocation())) templateRoot(td,t->getAsCXXRecordDecl(),t->template_arguments(),l.getBeginLoc());
+      else if (isa<TypeAliasTemplateDecl>(td)) aliasRoot(l.getType(),l.getBeginLoc());
+    }
     if (const auto* r = t->getAsCXXRecordDecl()) {
       a.reference(r,contexts,systemContext(l.getBeginLoc()),true);
       // Clang synthesizes source-less current-class types in instantiated
@@ -1323,7 +1780,11 @@ public:
     // a named template, as recorded by its TypeLoc or dependent-name edge.
     a.reference(t->getAsCXXRecordDecl() ? static_cast<const Decl*>(t->getAsCXXRecordDecl()) : td,contexts,false,true);
     if (systemContext(location)) a.record(t->getAsCXXRecordDecl());
+    const bool savedRoot = a.rootEdge;
+    a.rootEdge = !systemContext(location);
     if (td && !a.user(td->getLocation()) && !opaqueTrait(a,td)) for (const auto& arg : t->template_arguments()) a.argumentSystem(arg);
+    a.rootEdge = savedRoot;
+    if (td && !a.user(td->getLocation()) && rootSite(location)) templateRoot(td,t->getAsCXXRecordDecl(),t->template_arguments(),location);
     if (const auto* dependentName = t->getTemplateName().getAsDependentTemplateName())
       if (const auto* identifier = dependentName->getName().getIdentifier())
         dependent(const_cast<IdentifierInfo*>(identifier),location);
@@ -1360,13 +1821,27 @@ public:
     auto origin = trace("template argument of a system template",d->getLocation(),d->getSpecializedTemplate());
     if (!a.user(d->getSpecializedTemplate()->getLocation())) {
       if (!opaqueTrait(a,d)) for (const auto& arg : d->getTemplateArgs().asArray()) a.argumentSystem(arg);
-      if (a.user(d->getLocation())) { a.record(d); a.seed(d); } // S4, including unused specializations.
+      if (a.user(d->getLocation())) { a.record(d); a.seed(d); userSpecialization(d->getTemplateArgs().asArray()); } // S4, including unused specializations.
     }
     return true;
   }
+  // A20: a user specialization of a non-user template (std::hash<C>,
+  // tuple_size<C>, ...) lets library code apply anything to C.
+  void userSpecialization(llvm::ArrayRef<TemplateArgument> args) {
+    if (!a.bounded) return;
+    Analysis::Walk w;
+    for (const auto& arg : args) a.walkArgument(arg,Analysis::Role::unknown,w,0);
+    for (const auto& [r,role] : w.classes) a.userSpecializations.insert(r);
+    if ((w.dependent || w.templateTemplate) && a.globalFull.empty()) a.globalFull = "user partial specialization of a standard template";
+  }
   bool VisitVarTemplateSpecializationDecl(VarTemplateSpecializationDecl* d) {
-    if (a.user(d->getLocation()) && !a.user(d->getSpecializedTemplate()->getLocation())) a.seed(d); // S4
+    if (a.user(d->getLocation()) && !a.user(d->getSpecializedTemplate()->getLocation())) { a.seed(d); userSpecialization(d->getTemplateArgs().asArray()); } // S4
     return true;
+  }
+  const NamespaceDecl* standardNamespace() const {
+    for (const auto* d : a.ast.getTranslationUnitDecl()->lookup(&a.ast.Idents.get("std")))
+      if (const auto* ns = dyn_cast<NamespaceDecl>(d)) return ns;
+    return nullptr;
   }
 };
 struct Portable {
@@ -3125,6 +3600,297 @@ void closeSystem(Analysis& a) {
   }
 }
 
+// ---- A20 requirement-bounded operations (design §1.3, §4.7 System use) ----
+// R and the specification seeds are unchanged. The deferred S1/S2 body seeds
+// of a class C in R are issued only for O(C) = K plus the registry operations
+// of every root that hands C to the library; anything unattributed fails
+// closed (C keeps every body seed, exactly as without A20).
+OverloadedOperatorKind operatorKind(std::string_view spelling) {
+  for (int k = OO_None+1; k < NUM_OVERLOADED_OPERATORS; ++k)
+    if (std::string_view(getOperatorSpelling(static_cast<OverloadedOperatorKind>(k))) == spelling) return static_cast<OverloadedOperatorKind>(k);
+  return OO_None;
+}
+bool comparison(OverloadedOperatorKind k) {
+  return k == OO_EqualEqual || k == OO_ExclaimEqual || k == OO_Less || k == OO_Greater ||
+      k == OO_LessEqual || k == OO_GreaterEqual || k == OO_Spaceship;
+}
+// K: constructors, destructor, assignment, conversion functions, unary &,
+// comma, class allocation functions, ADL-list names (A6) and deduced
+// return types (a probe of such a function instantiates its body).
+bool coreOperation(const Analysis& a, const FunctionDecl* f) {
+  if (!f) return false;
+  if (isa<CXXConstructorDecl,CXXDestructorDecl,CXXConversionDecl>(f)) return true;
+  switch (f->getOverloadedOperator()) {
+  case OO_Equal: case OO_Comma: case OO_New: case OO_Delete: case OO_Array_New: case OO_Array_Delete: return true;
+  case OO_Amp:
+    if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && !m->isStatic()) return f->getNumNonObjectParams() == 0;
+    return f->getNumParams() == 1;
+  default: break;
+  }
+  if (f->getDeclName().isIdentifier() && a.adlNames.contains(f->getName())) return true;
+  for (const auto* g : {f,dyn_cast_or_null<FunctionDecl>(pattern(f))})
+    if (g && g->getReturnType()->getContainedDeducedType()) return true;
+  return false;
+}
+struct Operations {
+  bool full = false;
+  std::string reason;
+  std::set<OverloadedOperatorKind> kinds;
+  std::set<std::string> entities;
+  void fail(std::string why) { if (!full) { full = true; reason = std::move(why); } }
+  void join(const Operations& o) {
+    if (o.full) fail(o.reason);
+    kinds.insert(o.kinds.begin(),o.kinds.end());
+  }
+};
+void boundOperations(Analysis& a, const SystemEvaluations& e) {
+  std::map<const CXXRecordDecl*,Operations> ops;
+  Operations global;
+  if (!a.globalFull.empty()) global.fail(a.globalFull);
+  std::vector<const Analysis::Root*> globalRoots;
+  std::set<std::size_t> usedDependent;
+  std::set<Node> issued;
+  std::vector<std::string> globalWhere;
+  auto addKinds = [](const LibraryOperation* row, std::set<OverloadedOperatorKind>& out) {
+    if (row) for (const auto& op : row->operations) if (const auto k = operatorKind(op); k != OO_None) out.insert(k);
+  };
+  auto userClass = [&](QualType t) -> const CXXRecordDecl* {
+    if (t.isNull()) return nullptr;
+    t = a.ast.getCanonicalType(t.getNonReferenceType());
+    // A conversion to a function pointer returns what the function returns.
+    if (const auto* p = t->getAs<PointerType>()) if (const auto* f = p->getPointeeType()->getAs<FunctionProtoType>()) t = f->getReturnType().getNonReferenceType();
+    const auto* r = t->getAsCXXRecordDecl();
+    return r && a.user(r->getLocation()) ? r->getCanonicalDecl() : nullptr;
+  };
+  // Closure parents and root owners, once.
+  std::map<const CXXRecordDecl*,std::set<const CXXRecordDecl*>> parents;
+  for (const auto& [c,edges] : a.recordEdges) for (const auto& edge : edges)
+    if (edge.kind == Analysis::EdgeKind::closure && edge.from && edge.from != c) parents[c].insert(edge.from);
+  std::map<const CXXRecordDecl*,std::set<const Decl*>> owners;
+  for (const auto& [c,list] : a.roots) for (const auto& r : list) if (const auto* o = e.ownerOf(r.referenced)) owners[c].insert(o);
+  std::set<const Decl*> globalOwners;
+  // A system edge is attributed when a root of the class, of a class whose
+  // closure reaches it, or a global root reaches its owner in the system
+  // use graph (Stage 0: every edge is checked, not only the first).
+  // Attribution of a system edge (Stage 0 records every edge): to a
+  // registered root of C or of a class whose closure reaches C (the library
+  // instantiates what it is handed, A6/A20), else to a global root that
+  // reaches the edge's owner in the system use graph. Per-edge graph
+  // attribution through concept satisfaction and SFINAE is incomplete, so
+  // the graph is used for diagnostics only when a class-level root exists.
+  enum class Attribution { none, graph, root };
+  auto explained = [&](const CXXRecordDecl* c, const Decl* system) {
+    const auto* target = e.ownerOf(system);
+    std::set<const CXXRecordDecl*> seen{c};
+    std::vector<const CXXRecordDecl*> pending{c};
+    bool rooted = false;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if (const auto found = owners.find(pending[i]); found != owners.end() && !found->second.empty()) rooted = true;
+      if (const auto found = parents.find(pending[i]); found != parents.end())
+        for (const auto* p : found->second) if (seen.insert(p).second) pending.push_back(p);
+    }
+    if (!target) return rooted ? Attribution::root : Attribution::none;
+    if (!rooted || a.tracing) {
+      for (const auto* x : seen) if (const auto found = owners.find(x); found != owners.end())
+        for (const auto* o : found->second) if (e.reachable(o).contains(target)) return Attribution::graph;
+      for (const auto* o : globalOwners) if (e.reachable(o).contains(target)) return Attribution::graph;
+    }
+    return rooted ? Attribution::root : Attribution::none;
+  };
+  auto associationState = [&](const CXXRecordDecl* start) {
+    Operations state;
+    std::set<const CXXRecordDecl*> seen{start};
+    std::vector<const CXXRecordDecl*> pending{start};
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto* x = pending[i];
+      if (const auto found = ops.find(x); found != ops.end()) {
+        if (found->second.full && x != start) state.fail("ADL association with " + a.traceName(x));
+        state.join(found->second);
+      }
+      const auto found = a.recordAssociations.find(x);
+      if (found == a.recordAssociations.end()) { state.fail("unassociated " + a.traceName(x)); continue; }
+      for (const auto* p : found->second) {
+        // An association made inside library code (an internal enum or
+        // helper specialization naming the class) is bounded by A20 for a
+        // class in R: its friends are its operations, already in O(start).
+        if (!p) { if (!ops.contains(start)) state.fail("association outside the closure of " + a.traceName(x)); }
+        else if (seen.insert(p).second) pending.push_back(p);
+      }
+    }
+    return state;
+  };
+  auto namespaceState = [&](const DeclContext* ns) {
+    Operations state;
+    const auto found = a.namespaceAssociations.find(ns);
+    if (found == a.namespaceAssociations.end()) state.fail("unknown association");
+    else for (const auto* source : found->second) {
+      if (!source) state.fail("unknown association");
+      else state.join(associationState(source));
+    }
+    return state;
+  };
+  auto allowed = [&](const Analysis::Deferred& x) {
+    if (coreOperation(a,x.function)) return true;
+    const auto op = x.function->getOverloadedOperator();
+    Operations unknown; unknown.fail("unknown class");
+    const auto found = ops.find(x.owner);
+    const auto state = x.kind == Analysis::SeedKind::member ? (found == ops.end() ? unknown : found->second) :
+        x.kind == Analysis::SeedKind::friendFunction ? associationState(x.owner) : namespaceState(x.ns);
+    return state.full || (op != OO_None && state.kinds.contains(op));
+  };
+  for (unsigned round = 0;; ++round) {
+    // Dependent hand-offs in constraints, or in code reachable from system
+    // code (which the judge may instantiate anew), apply to every class.
+    bool changed = round == 0;
+    for (std::size_t i = 0; i < a.dependentRoots.size(); ++i) {
+      if (usedDependent.contains(i)) continue;
+      const auto& d = a.dependentRoots[i];
+      bool reached = d.constraint;
+      for (const auto& n : d.contexts) reached |= a.system.contains(Node{n.decl,false}) || a.system.contains(Node{n.decl,true});
+      if (!reached) continue;
+      usedDependent.insert(i); changed = true;
+      std::string where = d.constraint ? "constraint" : "";
+      for (const auto& n : d.contexts) if (a.system.contains(Node{n.decl,false}) || a.system.contains(Node{n.decl,true})) { where = a.traceNode(n); break; }
+      globalWhere.push_back("requirement-bounded global root " + d.root.entity + (d.root.failure.empty() ? "" : " (" + d.root.failure + ")") + " in " + where);
+      if (!d.root.failure.empty()) global.fail("global " + d.root.failure + " in " + where);
+      else { addKinds(d.root.row,global.kinds); global.entities.insert(d.root.entity); }
+      globalRoots.push_back(&d.root);
+      if (const auto* o = e.ownerOf(d.root.referenced)) globalOwners.insert(o);
+    }
+    if (!changed) break;
+    ops.clear();
+    for (const auto* c : a.recordOrder) {
+      auto& o = ops[c];
+      o.join(global);
+      if (c->isLambda()) o.fail("closure type");
+      const auto* definition = c->getDefinition();
+      if (!definition || definition->isDependentContext()) o.fail("incomplete in the parse");
+      else if (definition->isPolymorphic()) o.fail("polymorphic");
+      if (a.userSpecializations.contains(c)) o.fail("user specialization of a standard template");
+      if (const auto found = a.resultClasses.find(c); found != a.resultClasses.end())
+        o.fail("returned to system code by " + a.traceName(found->second) + " " + a.traceLocation(found->second->getLocation()));
+      if (const auto found = a.roots.find(c); found != a.roots.end()) for (const auto& r : found->second) {
+        if (!r.failure.empty()) o.fail(r.failure);
+        else { addKinds(r.row,o.kinds); o.entities.insert(r.entity); }
+      }
+      if (o.full && !a.tracing) continue;
+      if (const auto found = a.recordEdges.find(c); found != a.recordEdges.end()) for (const auto& edge : found->second) {
+        if (edge.kind == Analysis::EdgeKind::unattributed) o.fail("unattributed use");
+        else if (edge.kind == Analysis::EdgeKind::system) {
+          const auto attribution = explained(c,edge.owner);
+          if (attribution == Attribution::none) o.fail("unattributed system use in " + Analysis::entityOf(edge.owner));
+          if (a.tracing && round == 0)
+            a.model.discardedArmsTrace.push_back("A20 edge class=\"" + a.traceName(c) + "\" system=\"" + a.traceName(edge.owner) + "\" attribution=" +
+              (attribution == Attribution::graph ? "graph" : attribution == Attribution::root ? "class-root" : "none"));
+        }
+        if (o.full && !a.tracing) break;
+      }
+    }
+    // Closure classes take the operator kinds of their sources (defaulted
+    // members call theirs), all comparisons once one is used, and full
+    // seeding from a full source. A user class returned by an operation in
+    // O(C) other than C itself (a proxy) is full (Codex finding 1).
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto* c : a.recordOrder) {
+        auto& o = ops[c];
+        const auto before = std::pair{o.full,o.kinds.size()};
+        if (const auto found = parents.find(c); found != parents.end())
+          for (const auto* p : found->second) if (const auto source = ops.find(p); source != ops.end()) {
+            // A closure type's captures are unnamed members that only its own
+            // (seeded) call operator and implicit copy/move/destruction (K)
+            // touch; it has no comparisons. Its call results stay covered by
+            // the result rule below.
+            if (p->isLambda()) continue;
+            if (source->second.full) o.fail("closure of " + a.traceName(p));
+            o.kinds.insert(source->second.kinds.begin(),source->second.kinds.end());
+          }
+        if (std::any_of(o.kinds.begin(),o.kinds.end(),comparison))
+          for (auto k : {OO_EqualEqual,OO_ExclaimEqual,OO_Less,OO_Greater,OO_LessEqual,OO_GreaterEqual,OO_Spaceship}) o.kinds.insert(k);
+        more |= before != std::pair{o.full,o.kinds.size()};
+      }
+      auto result = [&](const FunctionDecl* f, const CXXRecordDecl* owner, const std::string& why) {
+        const auto* r = userClass(f->getReturnType());
+        if (!r || r == owner) return;
+        if (auto found = ops.find(r); found != ops.end() && !found->second.full) { found->second.fail(why); more = true; }
+      };
+      for (const auto& x : a.deferred) if (allowed(x)) result(x.function,x.owner ? x.owner->getCanonicalDecl() : nullptr,"result of " + x.function->getQualifiedNameAsString());
+      // Parse-side tripwire (proposal §3.5): an operation the parse's library
+      // applies must be in O(C); a miss shows the registry or the roots are
+      // wrong for this class, which then keeps every body seed.
+      for (const auto* f : a.observed) {
+        if (coreOperation(a,f)) continue;
+        std::vector<const CXXRecordDecl*> classes;
+        if (const auto* m = dyn_cast<CXXMethodDecl>(f); m && !m->isStatic()) classes.push_back(m->getParent()->getCanonicalDecl());
+        else if (const auto* m = dyn_cast<CXXMethodDecl>(f)) classes.push_back(m->getParent()->getCanonicalDecl());
+        else for (const auto* p : f->parameters()) if (const auto* r = userClass(p->getType())) classes.push_back(r);
+        for (const auto* c : classes) if (auto found = ops.find(c); found != ops.end() && !found->second.full &&
+            (f->getOverloadedOperator() == OO_None || !found->second.kinds.contains(f->getOverloadedOperator()))) {
+          found->second.fail("registry miss: system code calls " + f->getQualifiedNameAsString());
+          more = true;
+        }
+      }
+      // Non-template ADL hooks (begin, swap, ...) in associated namespaces.
+      for (const auto* f : a.functions)
+        if (!isa<CXXMethodDecl>(f) && !a.functionTemplate(f) && a.adlSeed(f) && !f->isOverloadedOperator() &&
+            a.associatedNamespaces.contains(Analysis::enclosingNamespace(f->getDeclContext())))
+          result(f,nullptr,"result of " + f->getQualifiedNameAsString());
+      for (const auto* c : a.recordOrder) if (const auto* definition = c->getDefinition(); definition && !ops[c].full)
+        for (const auto* d : definition->decls()) {
+          const auto* f = dyn_cast<FunctionDecl>(d);
+          if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) f = t->getTemplatedDecl();
+          if (f && (coreOperation(a,f) || ops[c].kinds.contains(f->getOverloadedOperator())))
+            result(f,c,"result of " + f->getQualifiedNameAsString());
+        }
+    }
+    // Issue the body seeds now allowed, in deferral order.
+    for (const auto& x : a.deferred) {
+      const Node node{pattern(x.seed)};
+      if (!issued.contains(node) && allowed(x)) { issued.insert(node); a.seed(x.seed); }
+    }
+    closeSystem(a);
+  }
+  for (const auto& x : a.deferred) if (const Node node{pattern(x.seed)}; !a.system.contains(node)) a.withheld.insert(node);
+  // What the withheld seeds alone would have kept: decisions in it rely on A20.
+  std::vector<Node> pending(a.withheld.begin(),a.withheld.end());
+  a.released.insert(pending.begin(),pending.end());
+  for (std::size_t i = 0; i < pending.size(); ++i)
+    if (const auto found = a.edges.find(pending[i]); found != a.edges.end())
+      for (const auto& target : found->second)
+        if (!a.system.contains(target) && a.released.insert(target).second) pending.push_back(target);
+  // Report (design §4.9): narrowed classes with their operations, full ones
+  // with the reason; closure types only counted.
+  std::size_t narrowed = 0, closures = 0;
+  for (const auto* c : a.recordOrder) { narrowed += !ops[c].full; closures += c->isLambda(); }
+  std::ostringstream summary;
+  summary << "requirement-bounded: classes=" << a.recordOrder.size() << " narrowed=" << narrowed << " full=" << a.recordOrder.size()-narrowed
+          << " (closure types " << closures << ") withheld-seeds=" << a.withheld.size();
+  if (global.full) summary << " global=full (" << global.reason << ")";
+  a.model.requirementBoundedClasses.push_back(summary.str());
+  {
+    std::set<std::string> seen;
+    for (const auto& line : globalWhere) if (seen.insert(line).second) a.model.requirementBoundedClasses.push_back(line);
+  }
+  for (const auto* c : a.recordOrder) {
+    if (c->isLambda()) continue;
+    const auto& o = ops[c];
+    std::ostringstream line;
+    line << "requirement-bounded class " << a.traceName(c) << ' ' << a.traceLocation(c->getLocation()) << ": ";
+    if (o.full) line << "full (" << o.reason << ")";
+    else {
+      line << "narrowed (K";
+      for (auto k : o.kinds) line << ' ' << getOperatorSpelling(k);
+      line << "; roots";
+      for (const auto& entity : o.entities) line << ' ' << entity;
+      if (o.entities.empty()) line << " none";
+      line << ")";
+      if (const auto friends = associationState(c); friends.full) line << "; friends full (" << friends.reason << ")";
+    }
+    a.model.requirementBoundedClasses.push_back(line.str());
+  }
+  if (a.tracing) for (const auto& node : a.withheld) a.model.discardedArmsTrace.push_back("A20 withheld " + a.traceNode(node));
+}
+
 void decide(Analysis& a) {
   closeSystem(a);
   for (const auto& [at,instances] : a.groups) {
@@ -3231,6 +3997,8 @@ void decide(Analysis& a) {
       }
       if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
       result.wouldRemove = reason.empty();
+      if (result.wouldRemove && !a.released.empty())
+        for (const auto& i : instances) for (const auto* d : i.contexts) result.requirementBounded |= a.released.contains(Node{pattern(d)});
       result.reason = reason.empty() ? "discarded in " + std::to_string(result.instanceCount) + " instances" : reason;
       a.model.constexprArms.push_back(std::move(result));
     }
@@ -3963,6 +4731,11 @@ void decideBodies(Analysis& a, const Bodies& found) {
     }
     if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
     result.wouldStub = reason.empty();
+    if (result.wouldStub && !a.released.empty()) {
+      result.requirementBounded = a.released.contains(Node{pattern(f)});
+      for (auto* d = f->getDeclContext(); d; d = d->getParent())
+        if (const auto* declaration = dyn_cast<Decl>(d)) result.requirementBounded |= a.released.contains(Node{pattern(declaration)});
+    }
     result.reason = reason.empty() ? "never instantiated" : reason;
     a.model.uninstantiatedBodies.push_back(std::move(result));
   }
@@ -4563,12 +5336,17 @@ void decideGuides(Analysis& a, const Constructors& found, const GuideReach& reac
   });
 }
 
+// A20 needs a registry for the dialect; without one every seed stays.
+bool requirementBounded(const PruningModel& model) {
+  return model.assumeRequirementBoundedOperations && embeddedLibraryOperations().supports(model.dialect);
+}
 } // namespace
 void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
   model.uninstantiatedBodies.clear();
   if (!model.assumeUninstantiatedBodies) return;
   Analysis analysis(model,compiler,macros);
   analysis.tracing = false;
+  analysis.bounded = requirementBounded(model);
   Bodies bodies(analysis);
   bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   if (bodies.candidates.empty()) return;
@@ -4578,7 +5356,9 @@ void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& c
   ConstexprArms visitor(analysis,evaluations);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences(); visitor.finishCtad();
-  analysis.closeRecords(); closeSystem(analysis);
+  analysis.closeRecords();
+  if (analysis.bounded) boundOperations(analysis,evaluations);
+  closeSystem(analysis);
   decideBodies(analysis,bodies);
 }
 void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance& compiler, clang::Sema& sema, const std::vector<EditRange>& macros) {
@@ -4653,10 +5433,12 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   model.constexprArms.clear();
   model.discardedArmsTrace.clear();
   model.uninstantiatedBodies.clear();
+  model.requirementBoundedClasses.clear();
   if (!model.assumeDiscardedArms) {
     analyzeUninstantiatedBodies(model,compiler,macros); return;
   }
   Analysis analysis{model,compiler,macros};
+  analysis.bounded = requirementBounded(model);
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
   SystemEvaluations evaluations(analysis);
   evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
@@ -4665,6 +5447,7 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords();
+  if (analysis.bounded) boundOperations(analysis,evaluations);
   decide(analysis);
   // Reuse the closed D3g graph for D3i body decisions.
   if (model.assumeUninstantiatedBodies) {

@@ -148,6 +148,7 @@ int run(const std::vector<std::string>& args) {
   options.assumeLibraryMacroValues = parsed.assumeLibraryMacroValues;
   options.assumeUninstantiatedBodies = parsed.assumeUninstantiatedBodies;
   options.assumeArityDeadGuides = parsed.assumeArityDeadGuides;
+  options.assumeRequirementBoundedOperations = parsed.assumeRequirementBoundedOperations;
   options.assumeConstrainedOutMembers = parsed.assumeConstrainedOutMembers;
   options.assumeDiscardedArms = parsed.assumeDiscardedArms;
   options.assumeUnspelledFunctions = parsed.assumeUnspelledFunctions;

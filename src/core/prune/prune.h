@@ -18,6 +18,7 @@ inline std::string_view assumptionLabel(std::string_view id) {
   if (id == "A14") return "A14 unobserved-guard-macros";
   if (id == "D3f") return "D3f unspelled-functions";
   if (id == "D3j") return "D3j arity-dead-guides";
+  if (id == "A20") return "A20 requirement-bounded-operations";
   return id;
 }
 struct EditRange {
@@ -97,6 +98,8 @@ struct ConstexprArm {
   std::size_t instanceCount = 0;
   std::optional<SourceLocation> original;
   std::string reason;
+  // Replaced only because A20 narrowed the system-use seeds (report A20).
+  bool requirementBounded = false;
   bool operator==(const ConstexprArm&) const = default;
 };
 // D3i decisions in immutable flat coordinates.
@@ -106,6 +109,8 @@ struct UninstantiatedBody {
   std::vector<EditRange> bodies;
   std::size_t byteCount = 0;
   bool wouldStub = false;
+  // Stubbed only because A20 narrowed the system-use seeds (report A20).
+  bool requirementBounded = false;
   std::optional<SourceLocation> original;
   bool operator==(const UninstantiatedBody&) const = default;
 };
@@ -158,6 +163,11 @@ struct PruningModel {
   // Policy D3j (no new assumption; relies on widened A6).
   bool assumeArityDeadGuides = true;
   std::vector<ArityDeadGuide> arityDeadGuides;
+  // A20 requirement-bounded operations: D3g/D3i body seeds of a class that
+  // system code is handed are narrowed to K plus the registry's operations.
+  bool assumeRequirementBoundedOperations = true;
+  // Report lines (classes narrowed or kept whole, with the reason).
+  std::vector<std::string> requirementBoundedClasses;
   std::optional<ArmRestoration> armRestoration;
   // Optional D3g diagnostics only; never read by retention or rendering.
   std::vector<std::string> discardedArmsTrace;

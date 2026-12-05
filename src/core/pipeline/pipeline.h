@@ -10,6 +10,7 @@ struct DistillOptions {
   bool noPrune = false, mergeOnly = false, stripComments = false;
   bool assumeUninstantiatedBodies = true;
   bool assumeArityDeadGuides = true;
+  bool assumeRequirementBoundedOperations = true;
   bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/report/prune.h"
 #include "core/names/adl.h"
+#include "core/names/library_operations.h"
 #include "core/library/library.h"
 #include <algorithm>
 #include <iomanip>
@@ -34,7 +35,8 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
           << (a.thenArm ? " then: " : " else: ") << (replaced(i) ? "replaced" : "kept")
           << " (" << (a.wouldRemove && !replaced(i) ?
               (!r.disabledReasons.empty() ? "pruning disabled" :
-               r.restoredArms && armTripwire(m,a).size() >= a.arm.end-a.arm.begin ? "restored (no gain)" : "enclosing declaration removed") : a.reason) << ")\n";
+               r.restoredArms && armTripwire(m,a).size() >= a.arm.end-a.arm.begin ? "restored (no gain)" : "enclosing declaration removed") : a.reason)
+          << (replaced(i) && a.requirementBounded ? "; A20" : "") << ")\n";
     }
     if (!m.discardedArmsTrace.empty()) {
       out << "D3g system-use trace (first discovery; R ids are local to this report):\n";
@@ -89,9 +91,19 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
       if (!stubbed && b.wouldStub) out << (!r.disabledReasons.empty() ? "pruning disabled" :
           std::find(r.restoredBodies.begin(),r.restoredBodies.end(),i) != r.restoredBodies.end() ?
           "restored (no gain)" : "enclosing declaration removed") << "; ";
-      out << b.reason << ")\n";
+      out << b.reason << (stubbed && b.requirementBounded ? "; A20" : "") << ")\n";
     }
   } else out << "pruning assumption disabled: A19 uninstantiated-bodies (--no-assume=uninstantiated-bodies)\n";
+  if (m.assumeRequirementBoundedOperations) {
+    // A20 narrows the D3g/D3i system-use body seeds (design §4.7); "; A20"
+    // marks a decision that exists only because of that narrowing.
+    std::size_t arms = 0, bodies = 0;
+    for (auto i : r.replacedArms) arms += m.constexprArms[i].requirementBounded;
+    for (auto i : r.stubbedBodies) bodies += m.uninstantiatedBodies[i].requirementBounded;
+    out << "pruning assumption: A20 requirement-bounded-operations (registry " << embeddedLibraryOperations().version << ")\n";
+    out << "requirement-bounded: arms=" << arms << " bodies=" << bodies << '\n';
+    for (const auto& line : m.requirementBoundedClasses) out << line << '\n';
+  } else out << "pruning assumption disabled: A20 requirement-bounded-operations (--no-assume=requirement-bounded-operations)\n";
   if (m.assumeArityDeadGuides) {
     // Policy D3j: no new assumption; removals rely on widened A6 (§1.3).
     std::size_t bytes = 0;

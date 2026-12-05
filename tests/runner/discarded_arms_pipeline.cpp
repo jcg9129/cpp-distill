@@ -129,8 +129,8 @@ int main(int argc, char** argv) {
         check(forced && failedAssertion && extractions == 2,"tripwire did not force exactly one retry\n"+fallback.report);
         check(fallback.artifact == "pruned" && fallback.exitCode == 0,"fallback was not pruned\n"+fallback.report);
         check(!fallback.assumptions.contains("A16") && fallback.retention->replacedArms.empty(),"fallback retained A16");
-        check(fallback.report.find("discarded-arms: candidate failed (build), retried without A16, A18, A19 and D3j") != fallback.report.npos &&
-              fallback.report.find("), retried without A16, A18, A19 and D3j") != fallback.report.npos,"retry report missing");
+        check(fallback.report.find("discarded-arms: candidate failed (build), retried without A16, A18, A19, A20 and D3j") != fallback.report.npos &&
+              fallback.report.find("), retried without A16, A18, A19, A20 and D3j") != fallback.report.npos,"retry report missing");
         check(std::count_if(fallback.checks.begin(),fallback.checks.end(),[](const auto& c) {return c.artifact == "pruned";}) == 2,
               "each candidate must get its own checks");
         auto disabledOptions = options; disabledOptions.assumeDiscardedArms = false;

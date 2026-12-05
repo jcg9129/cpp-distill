@@ -51,6 +51,7 @@ add_library(distill_core STATIC
   src/core/lex/scan.cpp
   src/core/names/portable_traits.cpp
   src/core/names/adl.cpp
+  src/core/names/library_operations.cpp
   src/core/prune/prune.cpp
   src/core/prune/protocol.cpp
   src/core/prune/extract.cpp

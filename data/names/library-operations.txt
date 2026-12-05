@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# version: A20-1-n4861-n4950
+# A20 requirement-bounded operations (design §1.3, §4.7 System use).
+# Fixed draft editions N4861 (C++20) and N4950 (C++23); append the stable
+# clause (without brackets) to https://timsong-cpp.github.io/cppwp/n4861/
+# or /n4950/. Only verified rows certify; any standard entity, role or
+# dialect without a row fails closed (the class keeps every body seed).
+# Columns: dialect entity kind roles operations clause verification
+#   entity: name below std (inline namespaces dropped, nested namespaces kept)
+#     or the parse library's spelling of an unnamed implementation type
+#     (__gnu_cxx::__normal_iterator is libstdc++'s vector/span iterator).
+#   kind container: the class's type arguments are element types; members
+#     apply only core operations (K) to them. roles = members (or the class
+#     name for its constructors) whose own template parameters forward
+#     constructor arguments; other member templates take iterators/ranges.
+#   kind iterator: an iterator wrapper; member and non-member operators of
+#     the wrapper apply no operation to its value type.
+#   kind algorithm: function or customization point object; roles per call
+#     arity, one per argument: element (passed/assigned values), range or
+#     iterator (a standard wrapper or pointer; a user class there fails).
+#   kind test: concept or trait; arguments are tested types.
+#   operations: operators beyond K that the entity's specification applies
+#     to its element/tested types; a comparison implies all comparisons.
+#     INVOKE ([func.require]) applies () to the callable and, for a member
+#     pointer, unary * to the receiver: invocable rows list both.
+# Range and iterator tests reach a class's begin/end/size/data/empty (ADL
+# names, in K) and the iterator types they return; a user class returned by
+# an operation in K or O(C) is never narrowed (proxy rule, design §4.7).
+# First version: the mod_int shape (§9 of reviews/2026-12-05-trait-only-r.md).
+c++20 vector container emplace,emplace_back - [vector.overview] verified
+c++20 array container - - [array.overview] verified
+c++20 span container - - [span.overview] verified
+c++20 initializer_list container - - [support.initlist] verified
+c++20 optional container emplace,value_or,optional - [optional.optional] verified
+c++20 allocator container - - [default.allocator] verified
+c++20 __gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
+c++20 reverse_iterator iterator - - [reverse.iterator] verified
+c++20 ranges::copy algorithm 2=range,iterator;3=iterator,iterator,iterator - [alg.copy] verified
+c++20 ranges::fill algorithm 2=range,element;3=iterator,iterator,element - [alg.fill] verified
+c++20 ranges::reverse algorithm 1=range;2=iterator,iterator - [alg.reverse] verified
+c++20 ranges::swap algorithm 2=element,element - [concept.swappable] verified
+c++20 swap algorithm 2=element,element - [utility.swap] verified
+c++20 move algorithm 1=element - [forward] verified
+c++20 forward algorithm 1=element - [forward] verified
+c++20 regular test - ==,!= [concepts.object] verified
+c++20 equality_comparable test - ==,!= [concept.equalitycomparable] verified
+c++20 constructible_from test - - [concept.constructible] verified
+c++20 default_initializable test - - [concept.default.init] verified
+c++20 move_constructible test - - [concept.moveconstructible] verified
+c++20 copy_constructible test - - [concept.copyconstructible] verified
+c++20 destructible test - - [concept.destructible] verified
+c++20 assignable_from test - - [concept.assignable] verified
+c++20 movable test - - [concepts.object] verified
+c++20 copyable test - - [concepts.object] verified
+c++20 semiregular test - - [concepts.object] verified
+c++20 convertible_to test - - [concept.convertible] verified
+c++20 same_as test - - [concept.same] verified
+c++20 integral_constant test - - [meta.help] verified
+c++20 is_constructible test - - [meta.unary.prop] verified
+c++20 is_default_constructible test - - [meta.unary.prop] verified
+c++20 is_copy_constructible test - - [meta.unary.prop] verified
+c++20 is_move_constructible test - - [meta.unary.prop] verified
+c++20 is_assignable test - - [meta.unary.prop] verified
+c++20 is_copy_assignable test - - [meta.unary.prop] verified
+c++20 is_move_assignable test - - [meta.unary.prop] verified
+c++20 is_destructible test - - [meta.unary.prop] verified
+c++20 is_trivially_copyable test - - [meta.unary.prop] verified
+c++20 is_nothrow_constructible test - - [meta.unary.prop] verified
+c++20 is_nothrow_move_constructible test - - [meta.unary.prop] verified
+c++20 is_nothrow_move_assignable test - - [meta.unary.prop] verified
+c++20 is_convertible test - - [meta.rel] verified
+c++20 numeric_limits test - - [numeric.limits.general] verified
+c++20 invocable test - (),* [concept.invocable] verified
+c++20 regular_invocable test - (),* [concept.regularinvocable] verified
+c++20 invoke_result test - (),* [meta.trans.other] verified
+c++20 is_invocable test - (),* [meta.rel] verified
+c++20 is_nothrow_invocable test - (),* [meta.rel] verified
+c++20 ranges::range test - - [range.range] verified
+c++20 ranges::input_range test - - [range.refinements] verified
+c++20 ranges::forward_range test - - [range.refinements] verified
+c++20 ranges::bidirectional_range test - - [range.refinements] verified
+c++20 ranges::random_access_range test - - [range.refinements] verified
+c++20 ranges::contiguous_range test - - [range.refinements] verified
+c++20 ranges::output_range test - - [range.refinements] verified
+c++20 ranges::sized_range test - - [range.sized] verified
+c++20 ranges::iterator_t test - - [ranges.syn] verified
+c++20 ranges::sentinel_t test - - [ranges.syn] verified
+c++20 ranges::range_value_t test - - [ranges.syn] verified
+c++20 ranges::range_reference_t test - - [ranges.syn] verified
+c++20 ranges::range_difference_t test - - [ranges.syn] verified
+c++20 ranges::range_size_t test - - [ranges.syn] verified
+c++20 to_chars algorithm 3=iterator,iterator,element;4=iterator,iterator,element,element - [charconv.to.chars] verified
+c++20 from_chars algorithm 3=iterator,iterator,element;4=iterator,iterator,element,element - [charconv.from.chars] verified
+c++20 countr_zero algorithm 1=element - [bit.count] verified
+c++20 countl_zero algorithm 1=element - [bit.count] verified
+c++20 popcount algorithm 1=element - [bit.count] verified
+c++20 bit_width algorithm 1=element - [bit.pow.two] verified
+c++20 has_single_bit algorithm 1=element - [bit.pow.two] verified
+c++20 bit_ceil algorithm 1=element - [bit.pow.two] verified
+c++20 bit_floor algorithm 1=element - [bit.pow.two] verified
+c++20 min algorithm 1=range;2=element,element < [alg.min.max] verified
+c++20 max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++20 conjunction test - - [meta.logical] verified
+c++20 disjunction test - - [meta.logical] verified
+c++20 negation test - - [meta.logical] verified
+c++20 ranges::size algorithm 1=range - [range.prim.size] verified
+c++20 ranges::ssize algorithm 1=range - [range.prim.ssize] verified
+c++20 ranges::begin algorithm 1=range - [range.access.begin] verified
+c++20 ranges::end algorithm 1=range - [range.access.end] verified
+c++20 ranges::data algorithm 1=range - [range.prim.data] verified
+c++20 ranges::empty algorithm 1=range - [range.prim.empty] verified
+c++20 size algorithm 1=range - [iterator.range] verified
+c++20 ssize algorithm 1=range - [iterator.range] verified
+c++20 begin algorithm 1=range - [iterator.range] verified
+c++20 end algorithm 1=range - [iterator.range] verified
+c++20 data algorithm 1=range - [iterator.range] verified
+c++20 empty algorithm 1=range - [iterator.range] verified
+c++20 remove_reference test - - [meta.trans.ref] verified
+c++20 add_lvalue_reference test - - [meta.trans.ref] verified
+c++20 add_rvalue_reference test - - [meta.trans.ref] verified
+c++20 remove_cv test - - [meta.trans.cv] verified
+c++20 remove_const test - - [meta.trans.cv] verified
+c++20 remove_volatile test - - [meta.trans.cv] verified
+c++20 add_const test - - [meta.trans.cv] verified
+c++20 add_cv test - - [meta.trans.cv] verified
+c++20 remove_cvref test - - [meta.trans.other] verified
+c++20 decay test - - [meta.trans.other] verified
+c++20 type_identity test - - [meta.trans.other] verified
+c++20 add_pointer test - - [meta.trans.ptr] verified
+c++20 remove_pointer test - - [meta.trans.ptr] verified
+c++20 remove_extent test - - [meta.trans.arr] verified
+c++20 remove_all_extents test - - [meta.trans.arr] verified
+c++20 invoke algorithm n=callable,element (),* [func.invoke] verified
+c++20 invoke_r algorithm n=callable,element (),* [func.invoke] verified
+c++20 addressof algorithm 1=element - [specialized.addressof] verified
+c++20 as_const algorithm 1=element - [utility.as.const] verified
+c++20 exchange algorithm 2=element,element - [utility.exchange] verified
+c++20 declval algorithm 0= - [declval] verified
+c++20 ranges::min algorithm 1=range;2=element,element < [alg.min.max] verified
+c++20 ranges::max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 vector container emplace,emplace_back - [vector.overview] verified
+c++23 array container - - [array.overview] verified
+c++23 span container - - [span.overview] verified
+c++23 initializer_list container - - [support.initlist] verified
+c++23 optional container emplace,value_or,optional - [optional.optional] verified
+c++23 allocator container - - [default.allocator] verified
+c++23 __gnu_cxx::__normal_iterator iterator - - [container.reqmts] verified
+c++23 reverse_iterator iterator - - [reverse.iterator] verified
+c++23 ranges::copy algorithm 2=range,iterator;3=iterator,iterator,iterator - [alg.copy] verified
+c++23 ranges::fill algorithm 2=range,element;3=iterator,iterator,element - [alg.fill] verified
+c++23 ranges::reverse algorithm 1=range;2=iterator,iterator - [alg.reverse] verified
+c++23 ranges::swap algorithm 2=element,element - [concept.swappable] verified
+c++23 swap algorithm 2=element,element - [utility.swap] verified
+c++23 move algorithm 1=element - [forward] verified
+c++23 forward algorithm 1=element - [forward] verified
+c++23 regular test - ==,!= [concepts.object] verified
+c++23 equality_comparable test - ==,!= [concept.equalitycomparable] verified
+c++23 constructible_from test - - [concept.constructible] verified
+c++23 default_initializable test - - [concept.default.init] verified
+c++23 move_constructible test - - [concept.moveconstructible] verified
+c++23 copy_constructible test - - [concept.copyconstructible] verified
+c++23 destructible test - - [concept.destructible] verified
+c++23 assignable_from test - - [concept.assignable] verified
+c++23 movable test - - [concepts.object] verified
+c++23 copyable test - - [concepts.object] verified
+c++23 semiregular test - - [concepts.object] verified
+c++23 convertible_to test - - [concept.convertible] verified
+c++23 same_as test - - [concept.same] verified
+c++23 integral_constant test - - [meta.help] verified
+c++23 is_constructible test - - [meta.unary.prop] verified
+c++23 is_default_constructible test - - [meta.unary.prop] verified
+c++23 is_copy_constructible test - - [meta.unary.prop] verified
+c++23 is_move_constructible test - - [meta.unary.prop] verified
+c++23 is_assignable test - - [meta.unary.prop] verified
+c++23 is_copy_assignable test - - [meta.unary.prop] verified
+c++23 is_move_assignable test - - [meta.unary.prop] verified
+c++23 is_destructible test - - [meta.unary.prop] verified
+c++23 is_trivially_copyable test - - [meta.unary.prop] verified
+c++23 is_nothrow_constructible test - - [meta.unary.prop] verified
+c++23 is_nothrow_move_constructible test - - [meta.unary.prop] verified
+c++23 is_nothrow_move_assignable test - - [meta.unary.prop] verified
+c++23 is_convertible test - - [meta.rel] verified
+c++23 numeric_limits test - - [numeric.limits.general] verified
+c++23 invocable test - (),* [concept.invocable] verified
+c++23 regular_invocable test - (),* [concept.regularinvocable] verified
+c++23 invoke_result test - (),* [meta.trans.other] verified
+c++23 is_invocable test - (),* [meta.rel] verified
+c++23 is_nothrow_invocable test - (),* [meta.rel] verified
+c++23 ranges::range test - - [range.range] verified
+c++23 ranges::input_range test - - [range.refinements] verified
+c++23 ranges::forward_range test - - [range.refinements] verified
+c++23 ranges::bidirectional_range test - - [range.refinements] verified
+c++23 ranges::random_access_range test - - [range.refinements] verified
+c++23 ranges::contiguous_range test - - [range.refinements] verified
+c++23 ranges::output_range test - - [range.refinements] verified
+c++23 ranges::sized_range test - - [range.sized] verified
+c++23 ranges::iterator_t test - - [ranges.syn] verified
+c++23 ranges::sentinel_t test - - [ranges.syn] verified
+c++23 ranges::range_value_t test - - [ranges.syn] verified
+c++23 ranges::range_reference_t test - - [ranges.syn] verified
+c++23 ranges::range_difference_t test - - [ranges.syn] verified
+c++23 ranges::range_size_t test - - [ranges.syn] verified
+c++23 to_chars algorithm 3=iterator,iterator,element;4=iterator,iterator,element,element - [charconv.to.chars] verified
+c++23 from_chars algorithm 3=iterator,iterator,element;4=iterator,iterator,element,element - [charconv.from.chars] verified
+c++23 countr_zero algorithm 1=element - [bit.count] verified
+c++23 countl_zero algorithm 1=element - [bit.count] verified
+c++23 popcount algorithm 1=element - [bit.count] verified
+c++23 bit_width algorithm 1=element - [bit.pow.two] verified
+c++23 has_single_bit algorithm 1=element - [bit.pow.two] verified
+c++23 bit_ceil algorithm 1=element - [bit.pow.two] verified
+c++23 bit_floor algorithm 1=element - [bit.pow.two] verified
+c++23 min algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 max algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 conjunction test - - [meta.logical] verified
+c++23 disjunction test - - [meta.logical] verified
+c++23 negation test - - [meta.logical] verified
+c++23 ranges::size algorithm 1=range - [range.prim.size] verified
+c++23 ranges::ssize algorithm 1=range - [range.prim.ssize] verified
+c++23 ranges::begin algorithm 1=range - [range.access.begin] verified
+c++23 ranges::end algorithm 1=range - [range.access.end] verified
+c++23 ranges::data algorithm 1=range - [range.prim.data] verified
+c++23 ranges::empty algorithm 1=range - [range.prim.empty] verified
+c++23 size algorithm 1=range - [iterator.range] verified
+c++23 ssize algorithm 1=range - [iterator.range] verified
+c++23 begin algorithm 1=range - [iterator.range] verified
+c++23 end algorithm 1=range - [iterator.range] verified
+c++23 data algorithm 1=range - [iterator.range] verified
+c++23 empty algorithm 1=range - [iterator.range] verified
+c++23 remove_reference test - - [meta.trans.ref] verified
+c++23 add_lvalue_reference test - - [meta.trans.ref] verified
+c++23 add_rvalue_reference test - - [meta.trans.ref] verified
+c++23 remove_cv test - - [meta.trans.cv] verified
+c++23 remove_const test - - [meta.trans.cv] verified
+c++23 remove_volatile test - - [meta.trans.cv] verified
+c++23 add_const test - - [meta.trans.cv] verified
+c++23 add_cv test - - [meta.trans.cv] verified
+c++23 remove_cvref test - - [meta.trans.other] verified
+c++23 decay test - - [meta.trans.other] verified
+c++23 type_identity test - - [meta.trans.other] verified
+c++23 add_pointer test - - [meta.trans.ptr] verified
+c++23 remove_pointer test - - [meta.trans.ptr] verified
+c++23 remove_extent test - - [meta.trans.arr] verified
+c++23 remove_all_extents test - - [meta.trans.arr] verified
+c++23 invoke algorithm n=callable,element (),* [func.invoke] verified
+c++23 invoke_r algorithm n=callable,element (),* [func.invoke] verified
+c++23 addressof algorithm 1=element - [specialized.addressof] verified
+c++23 as_const algorithm 1=element - [utility.as.const] verified
+c++23 exchange algorithm 2=element,element - [utility.exchange] verified
+c++23 declval algorithm 0= - [declval] verified
+c++23 ranges::min algorithm 1=range;2=element,element < [alg.min.max] verified
+c++23 ranges::max algorithm 1=range;2=element,element < [alg.min.max] verified

@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
       check(extractions == 2,"forged guide removal did not force exactly one retry\n"+fallback.report);
       check(fallback.artifact == "pruned" && fallback.exitCode == 0 && fallback.runtime == "compared 1 samples","second rung failed\n"+fallback.report);
       check(!fallback.assumptions.contains("D3j"),"fallback still reports D3j");
-      check(fallback.report.find("arity-dead-guides: candidate failed (build), retried without A16, A18, A19 and D3j") != fallback.report.npos,"missing failed check\n"+fallback.report);
+      check(fallback.report.find("arity-dead-guides: candidate failed (build), retried without A16, A18, A19, A20 and D3j") != fallback.report.npos,"missing failed check\n"+fallback.report);
       ++passed;
     }
     std::cout << passed << " arity-dead-guides pipeline fixtures passed (GCC and Clang)\n";

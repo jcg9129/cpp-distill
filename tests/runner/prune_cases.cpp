@@ -80,6 +80,7 @@ int main(int argc, char** argv) {
         model.assumeLibrarySpelledMembers = cli.assumeLibrarySpelledMembers;
         model.assumeDiscardedArms = cli.assumeDiscardedArms;
         model.assumeUninstantiatedBodies = cli.assumeUninstantiatedBodies;
+        model.assumeRequirementBoundedOperations = cli.assumeRequirementBoundedOperations;
         model.assumeUnspelledFunctions = cli.assumeUnspelledFunctions;
         model.assumeIdempotentStandardHeaders = cli.assumeIdempotentStandardHeaders;
         model.assumeUnobservedGuardMacros = cli.assumeUnobservedGuardMacros;

@@ -184,6 +184,11 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
     return invalid("constrained-out opt-out has decisions","model.constrainedConstructors");
   if (!m.assumeUninstantiatedBodies && !m.uninstantiatedBodies.empty())
     return invalid("uninstantiated-body opt-out has decisions","model.uninstantiatedBodies");
+  // A20 narrows only D3g/D3i seeds: its decisions need the assumption.
+  if (!m.assumeRequirementBoundedOperations && (!m.requirementBoundedClasses.empty() ||
+      std::any_of(m.constexprArms.begin(),m.constexprArms.end(),[](const auto& a) { return a.requirementBounded; }) ||
+      std::any_of(m.uninstantiatedBodies.begin(),m.uninstantiatedBodies.end(),[](const auto& b) { return b.requirementBounded; })))
+    return invalid("requirement-bounded opt-out has decisions","model.requirementBoundedClasses");
   std::set<std::size_t> bodyLocations;
   for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i) {
     const auto& b = m.uninstantiatedBodies[i];
@@ -752,6 +757,12 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     if (!result.value().replacedArms.empty() || !result.value().removedConstructors.empty() ||
         !result.value().removedGuides.empty())
       result.value().assumptions.insert("A6");
+    // A20 is relied on when an emitted arm replacement or body stub exists
+    // only because the class's system-use body seeds were narrowed.
+    if (m.assumeRequirementBoundedOperations &&
+        (std::any_of(result.value().replacedArms.begin(),result.value().replacedArms.end(),[&](auto i) { return m.constexprArms[i].requirementBounded; }) ||
+         std::any_of(result.value().stubbedBodies.begin(),result.value().stubbedBodies.end(),[&](auto i) { return m.uninstantiatedBodies[i].requirementBounded; })))
+      result.value().assumptions.insert("A20");
     return result;
   };
   auto result = retentionPass(m);

@@ -270,6 +270,8 @@ struct Pipeline {
         m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16A18A19;
         // The second rung also disables D3j, which has no tripwire.
         m.assumeArityDeadGuides = options.assumeArityDeadGuides && !withoutA16A18A19;
+        // A20 narrows only A16/A19 seeds; the second rung keeps every seed.
+        m.assumeRequirementBoundedOperations = options.assumeRequirementBoundedOperations && !withoutA16A18A19;
         m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16A18A19;
         m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16A18A19;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
@@ -327,7 +329,7 @@ struct Pipeline {
           const auto& r = *result.retention;
           result.diagnostic += std::string(!r.stubbedBodies.empty() ? "stubbed-bodies" : !r.removedConstructors.empty() ? "constrained-out" :
                                            !r.replacedArms.empty() ? "discarded-arms" : "arity-dead-guides") +
-              ": candidate failed (" + check + "), retried without A16, A18, A19 and D3j\n";
+              ": candidate failed (" + check + "), retried without A16, A18, A19, A20 and D3j\n";
           withoutA16A18A19 = true;
           continue;
         }
@@ -444,6 +446,7 @@ struct Pipeline {
       input.assumeInstantiationEffects = options.assumeInstantiationEffects;
       input.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies;
       input.assumeArityDeadGuides = options.assumeArityDeadGuides;
+      input.assumeRequirementBoundedOperations = options.assumeRequirementBoundedOperations;
       input.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
       input.assumeDiscardedArms = options.assumeDiscardedArms;
       input.assumeUnspelledFunctions = options.assumeUnspelledFunctions;

@@ -274,6 +274,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().uninstantiatedBodiesJudgeCplusplus != in.uninstantiatedBodiesJudgeCplusplus ||
         model.value().assumeConstrainedOutMembers != in.assumeConstrainedOutMembers ||
         model.value().assumeArityDeadGuides != in.assumeArityDeadGuides ||
+        model.value().assumeRequirementBoundedOperations != in.assumeRequirementBoundedOperations ||
         model.value().assumeDiscardedArms != in.assumeDiscardedArms ||
         model.value().discardedArmsGate != in.discardedArmsGate ||
         model.value().discardedArmsJudge != in.discardedArmsJudge ||

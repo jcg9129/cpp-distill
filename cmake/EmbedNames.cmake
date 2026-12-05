@@ -96,3 +96,12 @@ endforeach()
 
 file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/embedded_names.cpp"
   "namespace distill::embedded { extern const std::string_view portableTraitsDigest = \"sha256:${digest}\"; }\n")
+
+# A20 library-operation registry (requirement-bounded operations).
+set(input "${CMAKE_CURRENT_SOURCE_DIR}/data/names/library-operations.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+file(READ "${input}" content)
+file(SHA256 "${input}" digest)
+file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/embedded_names.cpp"
+  "namespace distill::embedded { extern const std::string_view libraryOperations = R\"DISTILL(${content})DISTILL\"; }\n"
+  "namespace distill::embedded { extern const std::string_view libraryOperationsDigest = \"sha256:${digest}\"; }\n")
