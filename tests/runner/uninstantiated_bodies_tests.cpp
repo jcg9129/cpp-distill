@@ -37,7 +37,16 @@ int main(int argc, char** argv) {
         input.discardedArmsGate = gate; input.uninstantiatedBodiesJudgeCplusplus = judgeCplusplus;
         input.assumeDiscardedArms = a16; input.assumeInstantiationEffects = a11;
         input.parseArgv.insert(input.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
+        // Expectations describe the policy without A20 (every S1/S2 seed);
+        // the A20 run may only add flagged stubs.
+        const auto bounded = take(extractPruning(input,options));
+        input.assumeRequirementBoundedOperations = false;
         auto enabled = take(extractPruning(input,options));
+        for (const auto& b : bounded.uninstantiatedBodies) {
+          const auto same = std::find_if(enabled.uninstantiatedBodies.begin(),enabled.uninstantiatedBodies.end(),[&](const auto& x) { return x.bodies == b.bodies && x.entityName == b.entityName; });
+          if (same == enabled.uninstantiatedBodies.end() || (same->wouldStub ? !b.wouldStub : b.wouldStub != b.requirementBounded))
+            throw Error{"A20 changed a body decision without its flag: " + b.entityName + ": " + b.reason};
+        }
         if (!enabled.disabledReasons.empty() && name != "uninstantiated coroutine") throw Error{enabled.disabledReasons.front()};
         if (enabled.uninstantiatedBodies.size() != expected.size()) {
           std::string found;

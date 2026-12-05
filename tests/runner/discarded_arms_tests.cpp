@@ -62,8 +62,24 @@ int main(int argc, char** argv) {
     auto test = [&](const std::string& name, const std::string& text, const std::string& expected, bool targetEqual = false, bool cpp23 = false, bool a11 = true, std::string_view marker = {}) {
       try {
         auto m = input(text,targetEqual,cpp23); m.assumeInstantiationEffects = a11;
+        // Expectations describe the policy without A20 (every S1/S2 seed);
+        // the A20 run below may only add flagged removals.
+        auto bounded = m;
+        m.assumeRequirementBoundedOperations = false;
         auto disabled = m; disabled.assumeDiscardedArms = false;
         m = take(extractPruning(m,options));
+        bounded = take(extractPruning(bounded,options));
+        for (const auto& b : bounded.constexprArms) {
+          const auto same = std::find_if(m.constexprArms.begin(),m.constexprArms.end(),[&](const auto& a) { return a.ifOffset == b.ifOffset && a.thenArm == b.thenArm; });
+          if (same == m.constexprArms.end() ? b.wouldRemove && !b.requirementBounded :
+              (same->wouldRemove ? !b.wouldRemove : b.wouldRemove != b.requirementBounded))
+            throw Error{"A20 changed an arm decision without its flag: " + b.reason};
+        }
+        if (const auto r = take(computeRetention(bounded)); r.disabledReasons.empty()) {
+          const auto rendered = take(renderSource(bounded,&r)).provenance.text;
+          take(renderingInvariant(bounded,&r,rendered));
+          take(staticNameInvariant(bounded,r,rendered));
+        }
         bool ok = false;
         for (const auto& a : m.constexprArms) {
           if (!marker.empty() && a.ifOffset != text.find("if constexpr",text.find(marker))) continue;

@@ -2,6 +2,7 @@
 #include "support.h"
 #include "evaluate.h"
 #include "core/names/portable_traits.h"
+#include "core/names/library_operations.h"
 #include "core/prune/extract.h"
 #include "core/report/prune.h"
 #include "core/command/options.h"
@@ -40,7 +41,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-21 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-22 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -273,4 +274,72 @@ TEST(uninstantiated_bodies_protocol_options_and_validation) {
   const auto prepared = preparePruning(c,{},ResolveResult{},&profile.value()); CHECK(prepared.ok());
   CHECK_EQ(prepared.value().uninstantiatedBodiesJudgeCplusplus,202302L);
   CHECK_EQ(preparePruning(c,{},ResolveResult{}).value().uninstantiatedBodiesJudgeCplusplus,0L);
+}
+TEST(requirement_bounded_registry_options_protocol_and_report) {
+  // A20 registry: verified rows only, per dialect, roles by arity.
+  const auto& r = embeddedLibraryOperations();
+  CHECK(r.version.starts_with("A20-")); CHECK(r.digest.starts_with("sha256:"));
+  for (const auto* d : {"c++20","gnu++20","c++23","gnu++23"}) {
+    CHECK(r.supports(d));
+    CHECK_EQ(r.find(d,"vector")->kind,"container"); CHECK(r.find(d,"vector")->forwarding.contains("emplace_back"));
+    CHECK(r.find(d,"regular")->operations.contains("==")); CHECK(r.find(d,"regular")->operations.contains("!="));
+    CHECK(r.find(d,"constructible_from")->operations.empty());
+    const auto* copy = r.find(d,"ranges::copy"); CHECK(copy); CHECK_EQ(copy->kind,"algorithm");
+    CHECK(*copy->role(2,0) == OperationRole::range); CHECK(*copy->role(2,1) == OperationRole::iterator); CHECK(!copy->role(4,0));
+    const auto* invoke = r.find(d,"invoke"); CHECK(invoke);
+    CHECK(*invoke->role(3,0) == OperationRole::callable); CHECK(*invoke->role(3,2) == OperationRole::element);
+    CHECK(invoke->operations.contains("()")); CHECK(invoke->operations.contains("*"));
+    CHECK(!r.find(d,"sort")); CHECK(!r.find(d,"accumulate")); CHECK(!r.find(d,"deque")); CHECK(!r.find(d,"hash"));
+  }
+  for (const auto* d : {"c++11","c++14","c++17","gnu++17"}) { CHECK(!r.supports(d)); CHECK(!r.find(d,"vector")); }
+  std::string data = "# version: fixture\nc++20 vector container - - [vector.overview] verified\nc++23 vector container - - [vector.overview] UNVERIFIED\n";
+  auto parsed = parseLibraryOperations(data); CHECK(parsed.ok());
+  CHECK(parsed.value().find("c++20","vector")); CHECK(!parsed.value().find("c++23","vector"));
+  CHECK(!parseLibraryOperations(data+"c++20 vector container - - [vector.overview] verified\n").ok()); // duplicate
+  CHECK(!parseLibraryOperations(data+"c++20 f algorithm 2=element - [x] verified\n").ok());            // arity mismatch
+  CHECK(!parseLibraryOperations(data+"c++20 f algorithm 1=value - [x] verified\n").ok());              // unknown role
+  CHECK(!parseLibraryOperations(data+"c++20 f test - ==,?? [x] verified\n").ok());                   // unknown operator
+  CHECK(!parseLibraryOperations(data+"c++20 f widget - - [x] verified\n").ok());                     // unknown kind
+  CHECK(!parseLibraryOperations(data+"c++17 f test - - [x] verified\n").ok());                       // dialect
+  CHECK(!parseLibraryOperations(data+"c++20 f test - - x verified\n").ok());                         // clause
+  CHECK(parseLibraryOperations(data+"c++20 f algorithm 0=;n=callable,element - [x] verified\n").ok());
+  CHECK(!parseLibraryOperations("# version: fixture\nc++20 vector container - - [vector.overview] verified\n").ok()); // c++23 missing
+  // Switch, labels, protocol, validation and report lines.
+  const auto options = parseDistillOptions({"--no-assume=requirement-bounded-operations","a.cpp"});
+  CHECK(options.ok()); CHECK(!options.value().assumeRequirementBoundedOperations);
+  CHECK(options.value().assumeUninstantiatedBodies); CHECK(options.value().assumeDiscardedArms);
+  CHECK(parseDistillOptions({"a.cpp"}).value().assumeRequirementBoundedOperations);
+  CHECK(!parseDistillOptions({"--merge-only","--no-assume=requirement-bounded-operations","a.cpp"}).ok());
+  CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=requirement-bounded-operations"}).ok());
+  CHECK(distillHelp().find("requirement-bounded-operations (A20)") != std::string::npos);
+  CHECK_EQ(assumptionLabel("A20"),"A20 requirement-bounded-operations");
+  PruningModel m; m.text = "template<class T>int body(){int value=123;value+=456;return value;}";
+  m.dialect = "c++23"; m.discardedArmsGate = "applied";
+  UninstantiatedBody b; b.entityName = "body"; b.reason = "never instantiated";
+  b.bodies = {{27,m.text.size()}}; b.byteCount = m.text.size()-27; b.wouldStub = true; b.requirementBounded = true;
+  m.uninstantiatedBodies = {b};
+  m.requirementBoundedClasses = {"requirement-bounded: classes=1 narrowed=1 full=0 (closure types 0) withheld-seeds=1",
+                                 "requirement-bounded class C bounded.hpp:1: narrowed (K ==; roots vector)"};
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-22 "));
+  const auto decoded = parsePruningModel(encoded.value()).value();
+  CHECK(decoded.uninstantiatedBodies == m.uninstantiatedBodies); CHECK(decoded.requirementBoundedClasses == m.requirementBoundedClasses);
+  auto bad = m; bad.assumeRequirementBoundedOperations = false; CHECK(!serializePruningModel(bad).ok());
+  bad.requirementBoundedClasses.clear(); CHECK(!serializePruningModel(bad).ok()); // a flagged decision
+  bad.uninstantiatedBodies[0].requirementBounded = false; CHECK(serializePruningModel(bad).ok());
+  PruningResult stubbed; stubbed.stubbedBodies = {0};
+  const auto report = renderPruningReport(m,stubbed).value();
+  CHECK(report.find("pruning assumption: A20 requirement-bounded-operations (registry A20-") != report.npos);
+  CHECK(report.find("requirement-bounded: arms=0 bodies=1") != report.npos);
+  CHECK(report.find("body flat.cpp:0 body: stubbed (never instantiated; A20)") != report.npos);
+  CHECK(report.find("requirement-bounded class C bounded.hpp:1: narrowed (K ==; roots vector)") != report.npos);
+  CHECK(renderPruningReport(bad,PruningResult{}).value().find(
+    "pruning assumption disabled: A20 requirement-bounded-operations (--no-assume=requirement-bounded-operations)") != std::string::npos);
+  // The worker identity covers the switch.
+  test::TempDirectory temp;
+  PruneWorkerOptions worker; worker.executable = test::helper; worker.temporaryRoot = temp.path;
+  auto changed = bad; changed.assumeRequirementBoundedOperations = true;
+  worker.runner = [&](const ProcessSpec&) -> Result<ProcessResult> {
+    ProcessResult process; process.exitCode = 0; process.stdoutText = serializePruningModel(changed).value(); return process;
+  };
+  CHECK(extractPruning(bad,worker).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
 }

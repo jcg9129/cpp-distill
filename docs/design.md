@@ -255,6 +255,35 @@ these, and only these; the report lists each one an output depended on, and
   are unchanged. Proposal and review:
   [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
 
+- **A20 (`requirement-bounded-operations`)** (user, 2026-12-05, "Proceed
+  with A20"; wording of the proposal's §3.1 as narrowed by its §9) When a
+  program passes a user type T to a standard library entity E (as a template
+  argument, a deduced argument type, an element, value or key type of a type
+  passed, or an argument), the judge's standard library headers evaluate or
+  test on T, and on the types reached from T, only: T's constructors,
+  destructor, assignment operators, conversion functions, unary `operator&`
+  and `operator,`, class-specific allocation functions, members with deduced
+  return types, the functions A6 lets library code find by ADL under ADL-list
+  names, and the operations that the C++ standard's specification of E (its
+  Constraints, Mandates, Preconditions, Effects and "equivalent to" clauses,
+  and the named requirements they reference) applies to T. The judge's
+  headers name members of T only as those specifications name them. This is
+  a restriction on the supported library implementations, not a consequence
+  of conformance (a library may probe an optional operation), and it is
+  versioned with the fail-closed registry
+  [`data/names/library-operations.txt`](../data/names/library-operations.txt)
+  that lists, per dialect, the operations each supported entity applies.
+  A20 narrows only the system-use *body* seeds of D3g and D3i (§4.7
+  *Requirement-bounded seeds*); D3h's condition 1 and D3j's quarantine keep
+  every seed. A violation instantiates a replaced arm or a stubbed body, a
+  compile error on the judge, never a behaviour change. Enabled pruned
+  artifacts report `A20 requirement-bounded-operations` whenever an emitted
+  arm replacement or body stub exists only because of the narrowing;
+  `--no-assume=requirement-bounded-operations` gives output byte-identical to
+  the policy without A20. Proposal, Codex review and addendum:
+  [`reviews/2026-12-05-trait-only-r.md`](reviews/2026-12-05-trait-only-r.md),
+  [`-codex.md`](reviews/2026-12-05-trait-only-r-codex.md).
+
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
 
@@ -285,7 +314,7 @@ Distill options (before the compiler name):
 | `--report <file>` | the report (§4.9) |
 | `--no-prune` | keep every declaration, but still resolve preprocessor conditionals for the judge and remove inactive `#if` branches (result `flat`); use `--merge-only` to keep everything |
 | `--merge-only` | inline local headers only (result `raw`), keeping every conditional and line of code; keep baseline and raw checks, skip resolution, pruning and later renderings |
-| `--no-assume=<name>` | disable a switchable assumption or policy while keeping pruning; repeatable, comma lists accepted; `instantiation-effects` (A11), `library-spelled-members` (A12), `library-macro-values` (A9 standard macros), `library-spelled-names` (A15), `unspelled-functions` (D3f), `arity-dead-guides` (D3j), `idempotent-standard-headers` (policy), and `unobserved-guard-macros` (A14) are switchable; any other name is a usage error (exit 1) listing switchable names |
+| `--no-assume=<name>` | disable a switchable assumption or policy while keeping pruning; repeatable, comma lists accepted; `instantiation-effects` (A11), `library-spelled-members` (A12), `library-macro-values` (A9 standard macros), `library-spelled-names` (A15), `unspelled-functions` (D3f), `arity-dead-guides` (D3j), `requirement-bounded-operations` (A20), `idempotent-standard-headers` (policy), and `unobserved-guard-macros` (A14) are switchable; any other name is a usage error (exit 1) listing switchable names |
 | `--strip-comments` | remove all comments |
 | `--no-line-markers` | omit generated `#line` markers from a `pruned` result when no observation of source positions is possible (§4.4); otherwise keep them and report why |
 | `--shorten-names` | opt-in readable identifier shortening after preprocessor trimming and checked compaction; implies `--strip-comments --no-line-markers --compact-whitespace`; A15 controls renaming independently (§4.8) |
@@ -1438,11 +1467,11 @@ One bounded exception (D3g/D3h/D3i/D3j): if a pruned candidate with
 discarded-arm replacements, constructor removals, body stubs or guide removals
 (§4.7) fails its build, a pruned check or a sample, the same pipeline renders
 and fully checks the pruned candidate of a second retention computed without
-A16, A18, A19 and D3j (all arms, constructors, bodies and guides kept,
+A16, A18, A19, A20 and D3j (all arms, constructors, bodies, guides and seeds kept,
 otherwise the same policies) before falling back to `flat`. The ladder is
-pruned → pruned without A16, A18, A19 and D3j → `flat`; the second candidate
+pruned → pruned without A16, A18, A19, A20 and D3j → `flat`; the second candidate
 gets every pruned check of its own and is reported as
-`discarded-arms: candidate failed (<check>), retried without A16, A18, A19 and D3j`
+`discarded-arms: candidate failed (<check>), retried without A16, A18, A19, A20 and D3j`
 (or `constrained-out: …` when constructor removals were present,
 `stubbed-bodies: …` when body stubs were present, or `arity-dead-guides: …`
 when only guide removals were present).
@@ -1809,6 +1838,59 @@ Eligibility is decided from the AST before retention and does not depend on it:
     variable initializers are seeds.
   - *Not seeds*: non-template members of classes in R that the parse already
     instantiated, even when system code calls them.
+  - *Requirement-bounded seeds (A20, D3g and D3i only).* R, its closure,
+    S3, S4 and every specification seed (declarations, default arguments,
+    default member initializers, static data member initializers) are
+    unchanged. The S1/S2 *body* seeds of members and ADL hooks of a class C
+    in R are issued only for the operations O(C) = K ∪ the registry
+    operations of C's roots; the others are withheld (and their spec seeds
+    kept). K: constructors (also templates), destructor, every `operator=`,
+    conversion functions, unary `&`, comma, class `operator new`/`delete`
+    (array forms too), members and friends with deduced return types and
+    A6 ADL-list names. A *root* is a user-context reference that hands C to
+    a non-user entity E: a written or substituted specialization of a
+    non-user template, a concept-id, a variable-template specialization, a
+    call (function, member, operator, constructor, customization point
+    object named by its variable), a member access, and their dependent
+    forms. The registry row of E (kinds `container`, `iterator`,
+    `algorithm` with per-arity argument roles, `test`) gives C's role:
+    element (a container's or iterator wrapper's type argument, a pointee,
+    an `element` argument), tested type, callable (`()` plus K), range or
+    iterator. A user class in a range, iterator, member-pointer or
+    unregistered position, or handed to an entity without a verified row
+    (`sort`, `accumulate`, `deque`, `hash`, …), keeps every seed. The
+    verified opaque traits count as `test` rows without operations; nested
+    test traits (`disjunction<is_same<C,X>>`) and nested classes of a
+    registered container belong to that row. A comparison in O(C) adds all
+    comparisons (rewritten candidates). C also keeps every seed when it is a
+    closure type, incomplete or dependent in the parse, polymorphic, named
+    by a user specialization of a standard template (S4), returned by a
+    user function that system code calls or by an operation in K or O of
+    another class (a proxy result: `Flag<T>` from `operator==`, an iterator
+    from `begin`), when a system edge of C (every R edge is recorded, not
+    only the first) cannot be attributed to a registered root of C or of a
+    class whose closure reaches C (or to a global root reaching the edge's
+    owner in the system use graph), when an R edge in user context has no
+    root, or when the parse's library calls a member or operator of C
+    outside O(C) (parse-side tripwire). Closure classes take the operator
+    kinds of their sources, and full seeding from a full source, except
+    from closure types (captures are unnamed and closures have no
+    comparisons; their results stay covered by the proxy rule). Friends of
+    an ADL-associated class are gated by the operations of the R classes the
+    association comes from (an association made inside library code is
+    bounded by the class's own O); namespace operator templates by those of
+    the classes associating their namespace, full when the namespace is
+    associated otherwise. *Global roots*: a dependent hand-off in a
+    constraint (concept definition, requires-clause or -expression, template
+    head, alias template) or in code reachable from the narrowed system seeds
+    (which the judge may instantiate with new arguments) adds its registry
+    operations to every class; an unregistered one, a non-user template used
+    as a template template argument, a user partial specialization of a
+    standard template, or a user declaration in namespace `std` keeps every
+    seed of every class. The narrowed seeds and global roots are iterated to
+    a fixpoint. A replaced arm or stubbed body that only the withheld seeds
+    would keep is flagged and reported with `A20`. The fallback ladder's
+    second rung also disables A20.
 
   From every seed, reference edges are followed at template (pattern) level
   to a fixpoint. *Completed-body cutoff*: an edge stops at the body of an
@@ -2901,7 +2983,7 @@ Clarifications from D3b (implementation, reviewed):
 
 Header: result (artifact, verification level, runtime status), the
 configuration used per artifact and the facts it satisfied, profile and its
-date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, A18 for constrained-out constructors, A19 for stubbed bodies, and A9 for L1c) the output relied on. Then one
+date, option classes, the assumptions (A1–A7, A11, A12 for member pruning, A14 for guard trimming, A15 for identifier shortening, A16 for discarded arms, A18 for constrained-out constructors, A19 for stubbed bodies, A20 for requirement-bounded seeds, and A9 for L1c) the output relied on. Then one
 line per conditional directive (`#if`/`#elif`/`#else`/`#endif`:
 `resolved false (ONLINE_JUDGE: profile)`, `kept (unknown: __has_include)`,
 `dead region` for directives inside removed text; `#else` reports
@@ -2930,7 +3012,7 @@ such as `both values`, `never instantiated`, `system instantiation`,
 `not portable: sizeof`, `not portable: library trait sized_range`,
 `capture-default lambda`, `implicit constexpr before C++23`, `consteval
 reference`, `macro`, `restored (no gain)`, `gate`. A fallback adds
-`discarded-arms: candidate failed (<check>), retried without A16, A18, A19 and D3j` (§4.6).
+`discarded-arms: candidate failed (<check>), retried without A16, A18, A19, A20 and D3j` (§4.6).
 With D3h enabled the header lists `A18 constrained-out-members` and
 `constrained-out: removed=N bytes=B tripwires=T tripwire-bytes=TB restored=R kept=K`.
 B counts removed declaration bytes, T distinct class/conjunct tripwires, TB
@@ -2938,7 +3020,7 @@ inserted bytes, and R restored constructors. Per-constructor lines read
 `ctor <file>:<line> <class>: removed (dead C in K specializations; <reasons>)`
 or `kept (<reason>)`, retaining conjunct reasons and `restored (no gain)`.
 A fallback involving constructor removals adds
-`constrained-out: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
+`constrained-out: candidate failed (<check>), retried without A16, A18, A19, A20 and D3j`.
 
 With D3i enabled the header lists `A19 uninstantiated-bodies` and
 `stubbed-bodies: stubbed=N bytes=B stub-bytes=S restored=R kept=K`.
@@ -2946,7 +3028,25 @@ B counts the stubbed bodies' disjoint flat ranges, S inserted stub bytes, and
 R bodies restored for no gain. Per-body lines read
 `body <file>:<line> <entity>: stubbed (<reason>)` or `kept (<reason>)`.
 A fallback involving stubs adds
-`stubbed-bodies: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
+`stubbed-bodies: candidate failed (<check>), retried without A16, A18, A19, A20 and D3j`.
+
+With A20 enabled the report lists `pruning assumption: A20
+requirement-bounded-operations (registry <version>)`,
+`requirement-bounded: arms=N bodies=M` (emitted decisions that exist only
+because of A20; they read `replaced (…; A20)` and `stubbed (…; A20)`),
+`requirement-bounded: classes=N narrowed=M full=F (closure types C)
+withheld-seeds=W [global=full (<reason>)]`, one `requirement-bounded global
+root <entity> [(<failure>)] in <context>` per global root, and per class in
+R (closure types only counted) `requirement-bounded class <class>
+<file>:<line>: narrowed (K <operators>; roots <entities>)[; friends full
+(<reason>)]` or `full (<reason>)`. The assumption list includes `A20
+requirement-bounded-operations` only when a flagged decision is emitted.
+`--no-assume=requirement-bounded-operations` prints `pruning assumption
+disabled: A20 requirement-bounded-operations
+(--no-assume=requirement-bounded-operations)`. With `DISTILL_D3G_TRACE=1`
+the trace adds every further R edge (`R-edge class=… kind=system|closure|root
+system=…`), the attribution of each system edge (`A20 edge … attribution=
+graph|class-root|none`) and the withheld seeds (`A20 withheld …`).
 
 With D3j enabled the report lists `arity-dead-guides: removed=N bytes=B kept=K`
 (B counts the removed guide declarations' flat bytes) and one line per written
@@ -2961,7 +3061,7 @@ possible`, `macro or source directive`, `lambda-expression` and
 `D3j arity-dead-guides` (a policy, listed like D3f); a removal adds `A6`. `--no-assume=arity-dead-guides`
 prints `pruning policy disabled: D3j arity-dead-guides`. A fallback with only
 guide removals adds
-`arity-dead-guides: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
+`arity-dead-guides: candidate failed (<check>), retried without A16, A18, A19, A20 and D3j`.
 
 D2e: the report keeps the resolution's own provenance separate from the
 facts each configuration's rerun observed (matching decisions need not use
