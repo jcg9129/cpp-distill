@@ -92,6 +92,22 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
       out << b.reason << ")\n";
     }
   } else out << "pruning assumption disabled: A19 uninstantiated-bodies (--no-assume=uninstantiated-bodies)\n";
+  if (m.assumeArityDeadGuides) {
+    // Policy D3j: no new assumption; removals rely on widened A6 (§1.3).
+    std::size_t bytes = 0;
+    for (auto i : r.removedGuides) for (auto range : m.arityDeadGuides[i].declarations) bytes += range.end-range.begin;
+    out << "arity-dead-guides: removed=" << r.removedGuides.size() << " bytes=" << bytes
+        << " kept=" << m.arityDeadGuides.size()-r.removedGuides.size() << '\n';
+    for (std::size_t i = 0; i < m.arityDeadGuides.size(); ++i) {
+      const auto& g = m.arityDeadGuides[i];
+      const bool removed = std::find(r.removedGuides.begin(),r.removedGuides.end(),i) != r.removedGuides.end();
+      out << "guide " << (g.original ? g.original->file : "flat.cpp") << ':' << (g.original ? g.original->line : 0)
+          << ' ' << g.className << ": ";
+      if (removed) out << "removed (" << g.reason << ")\n";
+      else if (g.wouldRemove) out << (!r.disabledReasons.empty() ? "kept (pruning disabled)\n" : "removed with its family\n");
+      else out << "kept (" << g.reason << ")\n";
+    }
+  } else out << "pruning policy disabled: D3j arity-dead-guides (--no-assume=arity-dead-guides)\n";
   out << "member pruning: " << (r.memberDisabledReasons.empty() && r.disabledReasons.empty() ? "enabled" : "disabled") << '\n';
   out << "library-spelled identifier names: " << m.libraryMemberNames.size() << '\n';
   out << "library member inventory: " << embeddedLibraryData().memberInventoryProvenance << '\n';

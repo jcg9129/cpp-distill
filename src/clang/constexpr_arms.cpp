@@ -3456,6 +3456,285 @@ void decideBodies(Analysis& a, const Bodies& found) {
   });
 }
 
+// Policy D3j (§4.7 "Arity-dead deduction guides"): written user deduction
+// guides, patterns only (instantiated member guides share their identity).
+class Guides final : public RecursiveASTVisitor<Guides> {
+  Analysis& a;
+public:
+  std::vector<const CXXDeductionGuideDecl*> written;
+  explicit Guides(Analysis& analysis) : a(analysis) {}
+  bool VisitCXXDeductionGuideDecl(CXXDeductionGuideDecl* d) {
+    if (d->isImplicit() || !a.user(d->getLocation()) || a.sm.isInSystemHeader(d->getLocation()) ||
+        d->getTemplateInstantiationPattern() || d->getPrimaryTemplate()) return true;
+    if (const auto* t = d->getDescribedFunctionTemplate(); t && t->getInstantiatedFromMemberTemplate()) return true;
+    if (std::find(written.begin(),written.end(),d) == written.end()) written.push_back(d);
+    return true;
+  }
+};
+class GuideLambdas final : public RecursiveASTVisitor<GuideLambdas> {
+public:
+  bool found = false;
+  bool VisitLambdaExpr(LambdaExpr*) { found = true; return true; }
+};
+// What system code can name under widened A6 (§1.3): the classes and
+// templates passed to it, and everything reached from those through
+// template arguments, bases, members, member types and aliases, member
+// templates and signatures. Deliberately broader than R: R is the set of
+// concrete classes for D3g, while D3j asks which class templates a judge
+// header could perform CTAD on without spelling a user name (Codex finding 1:
+// `A::template Item` reached from a type A passed to the library).
+struct GuideReach {
+  Analysis& a;
+  std::set<const CXXRecordDecl*> templates, classes;
+  std::set<const CXXRecordDecl*> seen;
+  std::vector<const CXXRecordDecl*> work;
+  std::set<const Type*> types;
+  std::set<const FunctionDecl*> functionsSeen;
+  explicit GuideReach(Analysis& analysis) : a(analysis) {}
+  void record(const CXXRecordDecl* r) {
+    if (!r || r->isInjectedClassName()) return;
+    r = r->getCanonicalDecl();
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+      for (const auto& arg : spec->getTemplateArgs().asArray()) argument(arg);
+    if (!a.user(r->getLocation())) return;
+    if (seen.insert(r).second) work.push_back(r);
+  }
+  void templateDecl(const TemplateDecl* t) {
+    if (!t || !a.user(t->getLocation())) return;
+    if (const auto* c = dyn_cast<ClassTemplateDecl>(t)) {
+      const auto* key = constructorPattern(c->getTemplatedDecl());
+      templates.insert(key); record(key);
+    } else if (const auto* underlying = dyn_cast<TypeAliasTemplateDecl>(t)) type(underlying->getTemplatedDecl()->getUnderlyingType());
+  }
+  void argument(const TemplateArgument& arg) {
+    switch (arg.getKind()) {
+    case TemplateArgument::Type: type(arg.getAsType()); break;
+    case TemplateArgument::Template: case TemplateArgument::TemplateExpansion:
+      templateDecl(arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl()); break;
+    case TemplateArgument::Pack: for (const auto& x : arg.pack_elements()) argument(x); break;
+    case TemplateArgument::Declaration: type(arg.getAsDecl()->getType()); break;
+    case TemplateArgument::StructuralValue: case TemplateArgument::NullPtr: type(arg.getNonTypeTemplateArgumentType()); break;
+    default: break;
+    }
+  }
+  void type(QualType t) {
+    if (t.isNull() || !types.insert(t.getTypePtr()).second) return;
+    if (t->isPointerType() || t->isReferenceType()) type(t->getPointeeType());
+    if (const auto* array = a.ast.getAsArrayType(t)) type(array->getElementType());
+    if (const auto* m = t->getAs<MemberPointerType>()) { record(m->getMostRecentCXXRecordDecl()); type(m->getPointeeType()); }
+    if (const auto* f = t->getAs<FunctionProtoType>()) { type(f->getReturnType()); for (auto p : f->param_types()) type(p); }
+    if (const auto* spec = t->getAs<TemplateSpecializationType>()) {
+      templateDecl(spec->getTemplateName().getAsTemplateDecl());
+      for (const auto& arg : spec->template_arguments()) argument(arg);
+    }
+    if (const auto* deduced = t->getAs<DeducedTemplateSpecializationType>()) templateDecl(deduced->getTemplateName().getAsTemplateDecl());
+    if (const auto* r = t->getAsCXXRecordDecl()) record(r);
+    if (const auto* typedefType = t->getAs<TypedefType>()) type(typedefType->getDecl()->getUnderlyingType());
+    const auto canonical = a.ast.getCanonicalType(t);
+    if (canonical != t) type(canonical);
+  }
+  void member(const Decl* d) {
+    if (const auto* shadow = dyn_cast<UsingShadowDecl>(d)) d = shadow->getTargetDecl();
+    if (const auto* r = dyn_cast<CXXRecordDecl>(d)) record(r);
+    else if (const auto* t = dyn_cast<TemplateDecl>(d)) {
+      templateDecl(t);
+      if (const auto* f = dyn_cast<FunctionTemplateDecl>(t)) function(f->getTemplatedDecl());
+      else if (const auto* v = dyn_cast<VarTemplateDecl>(t)) type(v->getTemplatedDecl()->getType());
+    } else if (const auto* named = dyn_cast<TypedefNameDecl>(d)) type(named->getUnderlyingType());
+    else if (const auto* f = dyn_cast<FunctionDecl>(d)) function(f);
+    else if (const auto* value = dyn_cast<ValueDecl>(d)) type(value->getType());
+  }
+  // A signature names its types; a placeholder return type is only known
+  // from the body (also when the parse never deduced it).
+  void function(const FunctionDecl* f);
+  void run() {
+    for (std::size_t next = 0; next < work.size(); ++next) {
+      const auto* concrete = work[next];
+      classes.insert(constructorPattern(concrete));
+      if (concrete->getDescribedClassTemplate()) templates.insert(constructorPattern(concrete));
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(concrete)) templateDecl(spec->getSpecializedTemplate());
+      const CXXRecordDecl* definition = concrete->getDefinition();
+      if (!definition) definition = cast<CXXRecordDecl>(pattern(concrete))->getDefinition();
+      if (!definition) continue;
+      for (const auto& base : definition->bases()) type(base.getType());
+      for (const auto* d : definition->decls()) member(d);
+    }
+  }
+  std::string quarantine(const CXXRecordDecl* key) const {
+    if (templates.contains(key) || classes.contains(key)) return "system-reachable class template";
+    for (const auto* d = key->getDeclContext(); d; d = d->getParent())
+      if (const auto* r = dyn_cast<CXXRecordDecl>(d)) {
+        const auto* k = constructorPattern(r);
+        if (templates.contains(k) || classes.contains(k)) return "member of a system-reachable class";
+      }
+    return {};
+  }
+};
+class ReturnTypes final : public RecursiveASTVisitor<ReturnTypes> {
+  GuideReach& reach;
+public:
+  explicit ReturnTypes(GuideReach& r) : reach(r) {}
+  bool VisitTypeLoc(TypeLoc l) { reach.type(l.getType()); return true; }
+  bool VisitReturnStmt(ReturnStmt* s) { if (const auto* v = s->getRetValue()) reach.type(v->getType()); return true; }
+  bool VisitLambdaExpr(LambdaExpr* e) { reach.record(e->getLambdaClass()); return true; }
+};
+void GuideReach::function(const FunctionDecl* f) {
+  if (!f || !functionsSeen.insert(f).second) return;
+  type(f->getType());
+  if (f->getReturnType()->getContainedAutoType())
+    if (const auto* body = f->getBody()) { ReturnTypes r(*this); r.TraverseStmt(const_cast<Stmt*>(body)); }
+}
+// Widened A6: every argument of a system template specialization or
+// concept-id (class, function, variable, alias; deduced or written) is
+// passed to system code, whether or not the parse's library uses it. Opaque
+// standard traits are exempt, as for R (§4.7 D3g system use).
+class SystemArguments final : public RecursiveASTVisitor<SystemArguments> {
+  Analysis& a;
+  GuideReach& reach;
+  bool system(const Decl* t) const { return t && !a.user(t->getLocation()) && !opaqueTrait(a,t); }
+  void arguments(llvm::ArrayRef<TemplateArgument> args) { for (const auto& arg : args) reach.argument(arg); }
+public:
+  SystemArguments(Analysis& analysis, GuideReach& r) : a(analysis), reach(r) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitFunctionDecl(FunctionDecl* f) {
+    if (const auto* args = f->getTemplateSpecializationArgs(); args && system(f->getPrimaryTemplate())) arguments(args->asArray());
+    return true;
+  }
+  bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl* d) {
+    if (system(d->getSpecializedTemplate()) && !opaqueTrait(a,d)) arguments(d->getTemplateArgs().asArray());
+    return true;
+  }
+  bool VisitVarTemplateSpecializationDecl(VarTemplateSpecializationDecl* d) {
+    if (system(d->getSpecializedTemplate()) && !opaqueTrait(a,d)) arguments(d->getTemplateArgs().asArray());
+    return true;
+  }
+  bool VisitTemplateSpecializationType(TemplateSpecializationType* t) {
+    if (system(t->getTemplateName().getAsTemplateDecl())) arguments(t->template_arguments());
+    return true;
+  }
+  bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc l) { return VisitTemplateSpecializationType(const_cast<TemplateSpecializationType*>(l.getTypePtr())); }
+  bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) {
+    if (system(e->getNamedConcept())) arguments(e->getTemplateArguments());
+    return true;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr* e) {
+    // Explicit arguments of a system function template reference, also in
+    // dependent code where no specialization exists yet.
+    if (e->hasExplicitTemplateArgs() && system(e->getDecl()))
+      for (const auto& arg : e->template_arguments()) reach.argument(arg.getArgument());
+    return true;
+  }
+  bool VisitCallExpr(CallExpr* e) {
+    // A dependent call whose candidates include system functions passes its
+    // argument types (deduced on instantiation) to system code.
+    const auto* callee = e->getCallee() ? dyn_cast<UnresolvedLookupExpr>(e->getCallee()->IgnoreParenImpCasts()) : nullptr;
+    if (!callee) return true;
+    bool systemCandidate = false;
+    for (const auto* d : callee->decls()) systemCandidate |= !a.user(d->getLocation());
+    if (systemCandidate) for (const auto* arg : e->arguments()) reach.type(arg->getType());
+    return true;
+  }
+  bool VisitUnresolvedLookupExpr(UnresolvedLookupExpr* e) {
+    if (!e->hasExplicitTemplateArgs()) return true;
+    bool systemCandidate = false;
+    for (const auto* d : e->decls()) systemCandidate |= !a.user(d->getLocation());
+    if (systemCandidate) for (const auto& arg : e->template_arguments()) reach.argument(arg.getArgument());
+    return true;
+  }
+};
+// [over.match.class.deduct]: the aggregate deduction candidate exists only
+// while the class has no user deduction guide. A user-declared or inherited
+// constructor in the primary definition excludes aggregates (C++20), and
+// constructors are never removed below the D3h survivor rule.
+bool possiblyAggregate(const ClassTemplateDecl* c) {
+  const auto* definition = c->getTemplatedDecl()->getDefinition();
+  if (!definition) return true;
+  for (const auto* d : definition->decls()) {
+    if (const auto* ctor = dyn_cast<CXXConstructorDecl>(d); ctor && !ctor->isImplicit()) return false;
+    if (const auto* t = dyn_cast<FunctionTemplateDecl>(d); t && isa<CXXConstructorDecl>(t->getTemplatedDecl())) return false;
+    if (const auto* u = dyn_cast<UsingDecl>(d); u && u->getDeclName().getNameKind() == DeclarationName::CXXConstructorName) return false;
+    if (const auto* u = dyn_cast<UnresolvedUsingValueDecl>(d); u && u->getDeclName().getNameKind() == DeclarationName::CXXConstructorName) return false;
+  }
+  return true;
+}
+void decideGuides(Analysis& a, const Constructors& found, const GuideReach& reach, const std::vector<const CXXDeductionGuideDecl*>& guides) {
+  const auto name = [&](const NamedDecl* d) {
+    std::string text;
+    llvm::raw_string_ostream out(text);
+    d->getNameForDiagnostic(out,a.ast.getPrintingPolicy(),true);
+    return text;
+  };
+  for (const auto* g : guides) {
+    ArityDeadGuide result;
+    const auto* target = dyn_cast_or_null<ClassTemplateDecl>(g->getDeducedTemplate());
+    result.className = target ? name(target) : g->getDeclName().getAsString();
+    const Decl* declaration = g->getDescribedFunctionTemplate() ? static_cast<const Decl*>(g->getDescribedFunctionTemplate()) : g;
+    std::string reason;
+    if (a.macro(declaration->getSourceRange())) reason = "macro or source directive";
+    auto range = a.range(declaration->getSourceRange());
+    if (!reason.empty()) {
+      if (range) result.declarations.push_back(*range);
+    } else if (range) {
+      const auto next = Lexer::findNextToken(declaration->getEndLoc(),a.sm,a.ast.getLangOpts());
+      if (next && next->is(tok::semi) && a.user(next->getLocation()) && !next->getLocation().isMacroID())
+        range->end = a.offset(next->getLocation())+1;
+      else reason = "guide range unavailable";
+      result.declarations.push_back(*range);
+    } else reason = "guide range unavailable";
+    const auto line = a.sm.getSpellingLineNumber(a.sm.getExpansionLoc(declaration->getBeginLoc()));
+    if (line && line <= a.model.lineMap.size()) result.original = a.model.lineMap[line-1];
+    if (reason.empty() && a.crosses(*range)) reason = "macro or source directive";
+    if (reason.empty()) {
+      GuideLambdas lambdas; lambdas.TraverseDecl(const_cast<Decl*>(declaration));
+      if (lambdas.found) reason = "lambda-expression";
+    }
+    if (reason.empty() && !a.model.assumeInstantiationEffects) {
+      BodyEffects effects; effects.TraverseDecl(const_cast<Decl*>(declaration));
+      if (effects.blocked || !g->getDescribedFunctionTemplate()) reason = "instantiation-effects disabled";
+    }
+    if (reason.empty() && !target) reason = "deduced template unknown";
+    if (reason.empty() && found.unknownDeduction) reason = "class template argument deduction: unresolved target";
+    if (reason.empty() && found.unknownInheritingConstructors) reason = "inheriting constructors: unresolved";
+    if (reason.empty() && possiblyAggregate(target)) reason = "aggregate deduction possible";
+    // Classes whose CTAD can draw on these guides: the template itself (and
+    // its alias templates, which the attempt accounting resolves) and every
+    // class inheriting its constructors, transitively (P2582 forms the
+    // derived class's guides from the base's guides, same parameters).
+    const auto* key = target ? constructorPattern(target->getTemplatedDecl()) : nullptr;
+    std::vector<const CXXRecordDecl*> targets;
+    if (reason.empty()) targets.push_back(key);
+    for (std::size_t i = 0; i < targets.size(); ++i)
+      for (const auto& edge : found.inheriting) if (constructorPattern(edge.base) == targets[i]) {
+        const auto* derived = constructorPattern(edge.derived);
+        if (std::find(targets.begin(),targets.end(),derived) == targets.end()) targets.push_back(derived);
+      }
+    const auto on = [&](const CXXRecordDecl* t) { return t == key ? std::string() : " (CTAD on " + name(t) + ")"; };
+    for (const auto* t : targets) {
+      if (!reason.empty()) break;
+      if (const auto why = reach.quarantine(t); !why.empty()) reason = why + on(t);
+      else if (found.unresolvedConstructors.contains(t)) reason = "inheriting constructors: unresolved" + on(t);
+    }
+    const auto accepted = arity(g);
+    bool attempted = false;
+    for (const auto* t : targets) {
+      if (!reason.empty()) break;
+      const auto it = found.deduction.find(t);
+      if (it == found.deduction.end()) continue;
+      attempted = true;
+      if (it->second.unknown) { reason = "class template argument deduction: unknown arity" + on(t); break; }
+      for (const auto n : it->second.arities)
+        if (accepted.accepts(n)) { reason = "class template argument deduction: arity " + std::to_string(n) + on(t); break; }
+    }
+    result.wouldRemove = reason.empty();
+    result.reason = reason.empty() ? (attempted ? "arity-dead" : "arity-dead: no CTAD attempt") : reason;
+    a.model.arityDeadGuides.push_back(std::move(result));
+  }
+  std::stable_sort(a.model.arityDeadGuides.begin(),a.model.arityDeadGuides.end(),[](const auto& x,const auto& y) {
+    return (x.declarations.empty() ? 0 : x.declarations.front().begin) < (y.declarations.empty() ? 0 : y.declarations.front().begin);
+  });
+}
+
 } // namespace
 void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
   model.uninstantiatedBodies.clear();
@@ -3494,6 +3773,45 @@ void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance
   analysis.closeRecords(); closeSystem(analysis);
   decideConstructors(analysis,sema,constructors);
   model.discardedArmsTargetEqual = targetEqual;
+}
+void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+  model.arityDeadGuides.clear();
+  if (!model.assumeArityDeadGuides) return;
+  Analysis analysis(model,compiler,macros);
+  analysis.tracing = false;
+  auto* tu = compiler.getASTContext().getTranslationUnitDecl();
+  Guides guides(analysis);
+  guides.TraverseDecl(tu);
+  if (guides.written.empty()) return;
+  // Every CTAD attempt and placeholder in the TU, shared with D3h (§4.7
+  // conditions 4/5): uninstantiated, discarded and unevaluated code included.
+  Constructors found(analysis);
+  found.TraverseDecl(tu);
+  found.finishDeductionTargets();
+  // R, its ADL-associated classes and the direct system seeds (S3), before
+  // closeSystem extends the seeds along user reference edges.
+  SystemEvaluations evaluations(analysis);
+  evaluations.TraverseDecl(tu);
+  evaluations.finish();
+  ConstexprArms visitor(analysis,evaluations);
+  visitor.TraverseDecl(tu);
+  visitor.resolveDependentReferences(); visitor.finishCtad();
+  analysis.closeRecords();
+  GuideReach reach(analysis);
+  for (const auto* r : analysis.recordOrder) reach.record(r);
+  for (const auto* r : analysis.associatedOrder) reach.record(r);
+  for (const auto& node : analysis.systemOrder) {
+    if (const auto* r = dyn_cast<CXXRecordDecl>(node.decl)) {
+      if (r->getDescribedClassTemplate() || isa<ClassTemplatePartialSpecializationDecl>(r)) reach.templates.insert(constructorPattern(r));
+      reach.record(r);
+    } else if (const auto* named = dyn_cast<TypeAliasDecl>(node.decl)) {
+      if (const auto* t = named->getDescribedAliasTemplate()) reach.templateDecl(t);
+    } else if (const auto* f = dyn_cast<FunctionDecl>(node.decl)) reach.function(f); // S1/S2 and ADL hooks
+  }
+  SystemArguments arguments(analysis,reach);
+  arguments.TraverseDecl(tu);
+  reach.run();
+  decideGuides(analysis,found,reach,guides.written);
 }
 void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
   // HandleTranslationUnit runs after Sema::ActOnEndOfTranslationUnit has

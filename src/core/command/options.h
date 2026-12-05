@@ -13,6 +13,7 @@ struct CliOptions {
   std::vector<std::string> judgeOutputs;
   bool noPrune = false, mergeOnly = false, stripComments = false, noLineMarkers = false, compactWhitespace = false;
   bool assumeUninstantiatedBodies = true;
+  bool assumeArityDeadGuides = true;
   bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;

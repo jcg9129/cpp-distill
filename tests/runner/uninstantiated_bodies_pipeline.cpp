@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
         check(extractions == 2 && failedAssertion,"stub did not force exactly one retry\n"+fallback.report);
         check(fallback.artifact == "pruned" && fallback.exitCode == 0 && fallback.runtime == "compared 1 samples","second rung failed\n"+fallback.report);
         for (const char* a : {"A16","A18","A19"}) check(!fallback.assumptions.contains(a),"fallback assumptions");
-        check(fallback.report.find("stubbed-bodies: candidate failed (build), retried without A16, A18 and A19") != fallback.report.npos,"missing failed check");
+        check(fallback.report.find("stubbed-bodies: candidate failed (build), retried without A16, A18, A19 and D3j") != fallback.report.npos,"missing failed check");
         check(std::count_if(fallback.checks.begin(),fallback.checks.end(),[](const auto& c) { return c.artifact == "pruned"; }) == 2,"candidate check records");
         auto disabledOptions = options; disabledOptions.assumeUninstantiatedBodies = false;
         disabledOptions.assumeConstrainedOutMembers = false; disabledOptions.assumeDiscardedArms = false;

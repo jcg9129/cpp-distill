@@ -57,6 +57,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A16 discarded-arms (D3g) | done (#139–#142, #146): dead `if constexpr` arms replaced by tripwires; portable-condition classifier, argument provenance, target-equal facts, CWG2518 gate |
 | A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
+| CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | in review: Stage 1 PR #158; Stage 2 branch `ctad-stage2` (D3j arity-dead deduction guides) |
 
 ## Current state (2026-12-04)
 
@@ -79,7 +80,13 @@ policies, each with its own assumption and `--no-assume` opt-out:
   [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
   Short bodies are restore candidates, as for D3g arms.
 
-The fallback ladder is: pruned → pruned without A16, A18 and A19 → flat.
+In review (branches `ctad-stage1`, PR #158, and `ctad-stage2`): CTAD Stage 1
+(CTAD argument provenance, D3h arity rule, widened A6) and Stage 2, policy D3j
+`arity-dead-guides` (user deduction guides that no CTAD attempt can consider,
+removed without a tripwire; no new assumption, relies on widened A6;
+`--no-assume=arity-dead-guides`). See the CTAD implementation notes at the end.
+
+The fallback ladder is: pruned → pruned without A16, A18, A19 and D3j → flat.
 
 Measured on atl `d1c53c3` (CSES, x86_64, `short`, all runs ok), top-tree
 examples, bytes before A18 / with A18 / with A18 and A19: basic 74,292 /
@@ -2290,3 +2297,58 @@ range-for fixture.
   headers never spell a user-declared name; design §1.3). A6 is now reported
   with any arm replacement or constructor removal; fixture
   `a6-judge-only-system-ctad`; proposal §7.7.
+
+### Implementation notes (CTAD Stage 2, 2026-12-05)
+
+Policy D3j `arity-dead-guides` (user decision "All, staged", 2026-12-04;
+proposal [`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md)
+Part B and §8; design §4.7 *Arity-dead deduction guides*). A written user
+deduction guide is removed, as text, when no CTAD attempt in the TU has an
+argument count it accepts. No tripwire, no new assumption: the
+R-reachability quarantine (Codex finding 1) relies on widened A6.
+
+- Worker (`src/clang/constexpr_arms.cpp`): `analyzeArityDeadGuides` reuses the
+  D3h attempt accounting (`Constructors`), adds `GuideReach` (what system
+  code is passed: R, ADL-associated classes, `SystemArguments` for every
+  argument of a system template specialization, concept-id or dependent
+  system call, S3 template-template arguments, S1/S2 signatures; closed over
+  template arguments, bases, members, member aliases and templates,
+  signatures and placeholder-return bodies), the aggregate rule, and spelling
+  vetoes. Runs before dependency extraction; removed guide text is skipped
+  like removed constructors, and the guide stays united with its class.
+- Core: `ArityDeadGuide` model rows, `removedGuides` in the result, protocol
+  21, validation (disjoint from other edits), rendering deletions, report
+  `arity-dead-guides: removed=N bytes=B kept=K` and per-guide lines,
+  `D3j arity-dead-guides` policy label, A6 on any removal, option
+  `--no-assume=arity-dead-guides`, and the ladder's second rung now also
+  disables D3j (`… retried without A16, A18, A19 and D3j`).
+- Kept reasons seen: `class template argument deduction: arity N [(CTAD on D)]`,
+  `… unknown arity` (range-for, class-type NTTP, template-template
+  placeholder, pack expansion, alias CTAD), `system-reachable class template`,
+  `member of a system-reachable class`, `aggregate deduction possible`,
+  `macro or source directive`, `lambda-expression`,
+  `instantiation-effects disabled`.
+- Tests: new `arity_dead_guides` (46 worker cases) and
+  `arity_dead_guides_pipeline` (12 GCC 15.2/Clang 22.1.8 `-std=c++23`
+  runtime fixtures, including P2582 inherited guides, shortening, opt-out
+  byte identity and a forged removal taking the second rung); unit tests for
+  the option, model, protocol and report. Existing pipeline tests now expect
+  the new ladder wording and the `D3j` policy label.
+- Local ARM64 runs (VM build tree under `~/.cache/distill-build/ctad-stage2`,
+  deleted afterwards): `unit`, `unit_jobs`, `unit_verify_final`,
+  `discarded_arms`, `discarded_arms_pipeline`, `constrained_out`,
+  `constrained_out_pipeline`, `uninstantiated_bodies`(+`_pipeline`),
+  `member_pruning`, `prune_extract_models`, `arity_dead_guides`(+`_pipeline`)
+  pass.
+- Real programs (indicative: ARM64 VM, not target-equal with the x86_64 CI
+  judge facts; atl `5f3ca87`, `--shorten-names --judge cses`, `short` bytes,
+  before = `--no-assume=arity-dead-guides`, i.e. Stage 1):
+
+  | Example | Before | After | Guides removed |
+  |---|---:|---:|---|
+  | `problems/dynamic-tree-vertex-set-path-composite` | 79,319 | 72,575 (−6,744, −8.5%) | 17 of 18 (`top_tree`; 2054 kept, arity 7) |
+  | `problems/dynamic-tree-diameter` (ready-made alias, no CTAD) | 68,514 | 61,494 (−7,020, −10.2%) | 18 of 18 |
+  | `problems/dynamic-tree-vertex-add-path-sum` (`link_cut_tree`) | 51,191 | 49,047 (−2,144, −4.2%) | 11 of 14 (3 kept, arity 4) |
+
+  All six outputs build with GCC 15.2 and Clang 22.1.8 (`-std=c++23 -O2`) and
+  reproduce the examples' `.out`. CI x86_64 sweep still to run.

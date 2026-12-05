@@ -3,8 +3,8 @@
 
 Date: 2026-12-05 (written 2026-12-04). Design proposal and analysis only: no
 code changed. **Revised 2026-12-04 (§7):** user decision "All, staged";
-Stage 1 (Part A and the D3h arity rule) implemented, Part B (D3j) follows
-separately.
+Stage 1 (Part A and the D3h arity rule) implemented; **Stage 2 (Part B,
+policy D3j) implemented 2026-12-05 (§8).**
 Base: cpp-distill main `853d726` (v0.2.0 + #154–#156). atl-cpp `5f3ca87`
 (read-only), judge `cses` (GCC 13.3, `-std=c++23`, check compiler `g++-13`).
 Evidence: CI sweep decisions and breakdown for
@@ -780,3 +780,48 @@ now reported whenever an arm is replaced or a constructor removed, not only
 when a family is removed. The counterexample is the `constrained_out` fixture
 `a6-judge-only-system-ctad` (parse-visible program: removed, relying on
 widened A6). No other code change.
+
+## 8. Stage 2: arity-dead deduction guides (D3j, 2026-12-05)
+
+Implemented as policy D3j (design §4.7 *Arity-dead deduction guides*,
+§4.9 report lines, §4.6 ladder). No new assumption; the R-reachability
+quarantine relies on widened A6 (§7.7). Changes against §3.3:
+
+- *Every attempt is counted* reuses the D3h attempt accounting of Stage 1
+  (§7.4 item 4), so D3h and D3j cannot disagree about which attempts exist.
+  Range-for, class-type NTTPs, pack expansions, designated initializers,
+  array `new`, system-code attempts, unmatched placeholders and guide
+  specializations, template-template placeholders **and alias-template
+  attempts** keep all guides of the target (`unknown arity`). §3.3 counted
+  alias attempts by arity; Stage 1 already treats them as unknown, and D3j
+  keeps that (fail closed). Attempts on classes inheriting the target's
+  constructors count for its guides, transitively (P2582).
+- *R-reachability quarantine* (Codex finding 1, §7.1): a class template is
+  kept whole when it, an enclosing class, or a class inheriting its
+  constructors is reachable from what system code is passed: R and its
+  ADL-associated classes, every argument of a system template specialization
+  or concept-id (written or deduced, dependent calls included; opaque standard
+  traits excepted as for R), templates passed as template-template arguments
+  (S3), and S1/S2 seed signatures; closed under template arguments, bases,
+  member types and aliases, member templates, data members and member function
+  signatures (bodies only for placeholder return types). Codex's `API::Item`
+  example is the fixture `member-template-of-passed-type` (kept).
+- *Aggregate rule*: all of C's guides are kept unless the primary definition
+  declares or inherits a constructor (an undefined C keeps them). §3.3 kept
+  only the first guide; keeping all is simpler and only loses bytes on
+  aggregate templates.
+- *Spelling*: no macro, no source directive, no lambda-expression in the
+  guide; under `--no-assume=instantiation-effects` non-template guides and
+  guides naming non-dependent specializations are kept.
+- *Retention*: removal deletes the declaration through its `;`; the guide's
+  family stays united with C; dependency extraction and rule 2 skip the
+  removed text. Removals are never restoration candidates. Protocol 21.
+- *Ladder*: the second rung is "pruned without A16, A18, A19 and D3j".
+  `--no-assume=arity-dead-guides` gives byte-identical output to the policy
+  without D3j.
+
+Tests: `arity_dead_guides` (worker, 46 cases, one per keep rule) and
+`arity_dead_guides_pipeline` (GCC 15.2 and Clang 22.1.8, `-std=c++23`,
+runtime oracles, opt-out byte identity, shortening, a forged removal that
+fails the build and takes the second rung). Results and the indicative atl
+effect: progress.md "Implementation notes (CTAD Stage 2, 2026-12-05)".

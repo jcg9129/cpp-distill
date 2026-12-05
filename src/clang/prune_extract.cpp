@@ -1181,7 +1181,16 @@ public:
   }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
-    if (e.user(d->getBeginLoc()) && prunedTextContains(e.model,e.offset(d->getBeginLoc()))) return true;
+    if (e.user(d->getBeginLoc()) && prunedTextContains(e.model,e.offset(d->getBeginLoc()))) {
+      // A removed (D3j) guide still belongs to its class template's family.
+      const auto* guide = dyn_cast<CXXDeductionGuideDecl>(d);
+      if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) guide = dyn_cast<CXXDeductionGuideDecl>(t->getTemplatedDecl());
+      if (guide) {
+        const auto id = e.owner(d), target = e.owner(guide->getDeducedTemplate());
+        if (id != noFamily && target != noFamily) e.model.unions.emplace_back(id,target);
+      }
+      return true;
+    }
     if (++visits > 2000000) { e.disable("AST traversal limit: " + e.describe(d)); return false; }
     const auto saved = current;
     if (const auto id = e.owner(d); id != noFamily) current = id;
@@ -1672,6 +1681,9 @@ public:
     }
     e.normalizeRanges();
     analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
+    // D3j needs no constraint probes and adds no text: decide before
+    // dependency extraction, which then skips the removed guide text.
+    analyzeArityDeadGuides(e.model,e.compiler,e.macroInvocations);
     subsumeEdits(e.model);
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;

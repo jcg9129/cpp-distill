@@ -150,7 +150,14 @@ these, and only these; the report lists each one an output depended on, and
   example, a judge-only header performing class template argument deduction
   on a user template by its name, which no parse-side analysis can see
   (§4.7 *CTAD provenance*, D3h conditions 4/5). A6 is reported whenever a
-  family is removed, an arm is replaced or a constructor is removed.
+  family is removed, an arm is replaced, a constructor is removed or a
+  deduction guide is removed.
+  Policy D3j (§4.7 *Arity-dead deduction guides*, user 2026-12-04, Stage 2)
+  adds no assumption. It removes guides without a tripwire, counting only
+  the attempts the parse can see; its R-reachability quarantine (every class
+  template reachable from what is passed to system code keeps all its
+  guides) is sufficient only because widened A6 excludes judge headers that
+  spell a user template's name.
 - **A7** (user, 2026-11-18) The program's observable behaviour does not depend on
   constant evaluation reaching an implementation limit (constexpr call depth,
   loop/operation limits, template instantiation depth); in particular no
@@ -278,7 +285,7 @@ Distill options (before the compiler name):
 | `--report <file>` | the report (§4.9) |
 | `--no-prune` | keep every declaration, but still resolve preprocessor conditionals for the judge and remove inactive `#if` branches (result `flat`); use `--merge-only` to keep everything |
 | `--merge-only` | inline local headers only (result `raw`), keeping every conditional and line of code; keep baseline and raw checks, skip resolution, pruning and later renderings |
-| `--no-assume=<name>` | disable a switchable assumption or policy while keeping pruning; repeatable, comma lists accepted; `instantiation-effects` (A11), `library-spelled-members` (A12), `library-macro-values` (A9 standard macros), `library-spelled-names` (A15), `unspelled-functions` (D3f), `idempotent-standard-headers` (policy), and `unobserved-guard-macros` (A14) are switchable; any other name is a usage error (exit 1) listing switchable names |
+| `--no-assume=<name>` | disable a switchable assumption or policy while keeping pruning; repeatable, comma lists accepted; `instantiation-effects` (A11), `library-spelled-members` (A12), `library-macro-values` (A9 standard macros), `library-spelled-names` (A15), `unspelled-functions` (D3f), `arity-dead-guides` (D3j), `idempotent-standard-headers` (policy), and `unobserved-guard-macros` (A14) are switchable; any other name is a usage error (exit 1) listing switchable names |
 | `--strip-comments` | remove all comments |
 | `--no-line-markers` | omit generated `#line` markers from a `pruned` result when no observation of source positions is possible (§4.4); otherwise keep them and report why |
 | `--shorten-names` | opt-in readable identifier shortening after preprocessor trimming and checked compaction; implies `--strip-comments --no-line-markers --compact-whitespace`; A15 controls renaming independently (§4.8) |
@@ -1427,16 +1434,18 @@ never as a proven bug. If `raw` differs from the baseline, nothing is written
 (exit 1) and the files are kept for a bug report.
 
 No repair loop in the first version: a failed candidate falls back to `flat`.
-One bounded exception (D3g/D3h/D3i): if a pruned candidate with
-discarded-arm replacements, constructor removals or body stubs (§4.7) fails its
-build, a pruned check or a sample, the same pipeline renders and fully checks
-the pruned candidate of a second retention computed without A16, A18 and A19
-(all arms, constructors and bodies kept, otherwise the same policies) before
-falling back to `flat`. The ladder is pruned → pruned without A16, A18 and A19
-→ `flat`; the second candidate gets every pruned check of its own and is
-reported as `discarded-arms: candidate failed (<check>), retried without A16, A18 and A19`
-(or `constrained-out: …` when constructor removals were present, or
-`stubbed-bodies: …` when body stubs were present).
+One bounded exception (D3g/D3h/D3i/D3j): if a pruned candidate with
+discarded-arm replacements, constructor removals, body stubs or guide removals
+(§4.7) fails its build, a pruned check or a sample, the same pipeline renders
+and fully checks the pruned candidate of a second retention computed without
+A16, A18, A19 and D3j (all arms, constructors, bodies and guides kept,
+otherwise the same policies) before falling back to `flat`. The ladder is
+pruned → pruned without A16, A18, A19 and D3j → `flat`; the second candidate
+gets every pruned check of its own and is reported as
+`discarded-arms: candidate failed (<check>), retried without A16, A18, A19 and D3j`
+(or `constrained-out: …` when constructor removals were present,
+`stubbed-bodies: …` when body stubs were present, or `arity-dead-guides: …`
+when only guide removals were present).
 It is not a repair loop: no information from the failure is used except that
 it occurred, and at most one extra candidate is built. `--verify=final`
 step-back applies within each candidate's renderings; `--jobs` does not batch
@@ -1995,7 +2004,7 @@ Eligibility is decided from the AST before retention and does not depend on it:
   worker input (protocol 20) and reported as `inherited-CTAD gate: <value>`.
   Only attempts in the parse are certified; widened A6 (§1.3) is what
   excludes judge-only system headers that perform CTAD on a user template by
-  name. D3j's planned R-reachability quarantine (Stage 2) relies on it too.
+  name. D3j's R-reachability quarantine (below) relies on it too.
 - *Target-equal facts.* With a profile snapshot, the worker compares Clang's
   parse predefines with the judge's initial facts for
   `__SIZEOF_{SHORT,INT,LONG,LONG_LONG,POINTER,SIZE_T,WCHAR_T,FLOAT,DOUBLE,LONG_DOUBLE}__`, `__CHAR_BIT__`,
@@ -2147,7 +2156,7 @@ constructor). It is kept, with the reason reported, unless all of these hold:
    Attempts only a judge-side system header would make are excluded by
    widened A6 (§1.3; Codex counterexample: a judge header spelling
    `X x(static_cast<int*>(nullptr), 0);` would need the removed
-   `X(T*, int)`), and the Stage 2 R-reachability quarantine relies on it too.
+   `X(T*, int)`), and D3j's R-reachability quarantine relies on it too.
 6. The constructor has no explicit specialization or explicit instantiation,
    and no friend declaration names it.
 7. The declaration and C cross no macro invocation and contain no source
@@ -2212,9 +2221,96 @@ arguments, exception specifications, constraints, `explicit(bool)`,
 attributes and default member initializers keep their references. Removing a
 body removes only text and the implicit instantiations its non-dependent
 constructs triggered, whose effects A7 and A11 exclude. The fallback ladder's
-second rung becomes "pruned without A16, A18 and A19".
+second rung becomes "pruned without A16, A18 and A19" (with D3j below,
+"… A19 and D3j").
 `--no-assume=uninstantiated-bodies` gives byte-identical output to the policy
 without D3i.
+
+**Arity-dead deduction guides (policy D3j)** (user, 2026-12-04, "All,
+staged", Stage 2 of
+[`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md)
+Part B, §7 and §8). A written user deduction guide G of a class template C
+(a declaration in user code, not from a macro, not in a system header) is
+*removed*, as text, when no class template argument deduction attempt that
+could consider G exists. A guide that cannot accept an attempt's argument
+count is not viable there ([over.match.viable]/2; deduction fails first);
+overload resolution only compares viable candidates, so removing it changes no
+outcome, successful or failed, evaluated or not, on any compiler. Unlike the
+shelved A13 ("unselected" declarations), the evidence is a universal fact
+about all attempts, not the absence of a reference. **There is no tripwire**:
+a removed guide that a judge-side attempt would have selected is a silent
+change, so the analysis must be complete or fail closed. G is kept, with the
+reason reported, unless all of these hold:
+
+1. *Every attempt is counted.* The attempt accounting of D3h conditions 4/5
+   (same visitor): every CTAD attempt in the TU (variable declarations with
+   or without initializer, copy-list and braced initialization, functional
+   casts, temporaries, dependent constructions, `new`), in any context
+   (uninstantiated templates, discarded statements, `decltype`, `sizeof` and
+   other unevaluated operands, requires-expressions, default and template
+   arguments). Each attempt counts its *source* arguments; a braced
+   initializer counts both its element count and 1; the targets are C itself,
+   alias templates resolving to C, and every class inheriting C's
+   constructors, transitively (P2582 forms the derived class's guides from
+   C's guides with the same function parameters). Every placeholder must be
+   the placeholder of an understood initialization. Unknown arity (all of C's
+   guides kept: `class template argument deduction: unknown arity`): a range-for
+   declaration (deduced from `*begin`), a class-type non-type template
+   parameter (`template<C x>`), a pack expansion, a designated initializer,
+   array `new`, an attempt in system code, an alias-template attempt, an
+   unmatched placeholder or guide specialization, and a template-template
+   parameter placeholder (every template passed as a template-template
+   argument). An unresolvable placeholder target or inheriting
+   using-declaration keeps every guide in the TU (`unresolved target`,
+   `inheriting constructors: unresolved`).
+2. *Arity.* G accepts a conservative superset of counts: required parameters
+   (after default arguments) up to all, a function parameter pack possibly
+   empty, `...` unbounded. G is arity-dead if no counted attempt's count is
+   accepted (`class template argument deduction: arity N [(CTAD on D)]`).
+3. *R-reachability quarantine* (Codex finding 1). C is kept whole if system
+   code could name it without spelling it: C, a class or class template
+   enclosing C, or a class inheriting C's constructors is reachable from what
+   is passed to system code: the classes of R (§4.7 D3g system use), their
+   ADL-associated classes, every argument of a system class, function,
+   variable or alias template specialization or concept-id (written or
+   deduced, also in dependent code; opaque standard traits excepted, as for
+   R), and every template passed to a system template as a template-template
+   argument (S3); closed under template arguments (a specialization exposes
+   its template through template-template deduction), bases, member types,
+   member aliases and alias templates, member class templates, data members
+   and member function signatures (`system-reachable class template`,
+   `member of a system-reachable class`). The quarantine is sufficient only
+   because of widened A6 (§1.3): judge headers refer to user templates only
+   through what is passed to them and never spell a user name, so a
+   judge-only attempt is either visible in the parse or made on a quarantined
+   template.
+4. *Aggregate deduction.* The aggregate deduction candidate exists only while
+   C has no user guide. C is kept whole unless the primary template's
+   definition declares a constructor or inherits constructors (C++20
+   aggregates; dependent bases cannot change that; constructors are never
+   removed below D3h's survivor rule and are not D3e units), so an undefined
+   C keeps its guides (`aggregate deduction possible`).
+5. G crosses no macro invocation, contains no source directive and no
+   lambda-expression (closure numbering), and spans exactly its declaration
+   through the terminating `;`. Under `--no-assume=instantiation-effects` a
+   non-template guide, or one whose signature names a non-dependent template
+   specialization, is kept: removing it drops the instantiations its
+   declaration triggers (A7/A11 otherwise).
+
+Implicit guides and the copy deduction candidate are not source text and are
+never affected. A removed guide keeps its family union with C (retention is
+unchanged for C); dependency extraction and rule 2 skip its text as for
+removed constructors, so names spelled only in removed guides (return-type
+traits, helper templates) can be removed too. Removals add no text and are
+never restoration candidates. The decision runs on the final AST before
+dependency extraction; it needs no constraint probe, so both D3h passes
+compute it identically. The setting is part of the serialized worker input
+(protocol 21). `--no-assume=arity-dead-guides` gives byte-identical output to
+the policy without D3j. Enabled analyses report `D3j arity-dead-guides`
+among their policies, and `A6` whenever a guide is removed. The fallback
+ladder's second rung, "pruned without A16, A18, A19 and D3j", also disables
+D3j: a build failure there indicates an accounting bug, not an assumption
+violation.
 
 **Keep rules**, to a fixpoint:
 
@@ -2755,7 +2851,7 @@ such as `both values`, `never instantiated`, `system instantiation`,
 `not portable: sizeof`, `not portable: library trait sized_range`,
 `capture-default lambda`, `implicit constexpr before C++23`, `consteval
 reference`, `macro`, `restored (no gain)`, `gate`. A fallback adds
-`discarded-arms: candidate failed (<check>), retried without A16, A18 and A19` (§4.6).
+`discarded-arms: candidate failed (<check>), retried without A16, A18, A19 and D3j` (§4.6).
 With D3h enabled the header lists `A18 constrained-out-members` and
 `constrained-out: removed=N bytes=B tripwires=T tripwire-bytes=TB restored=R kept=K`.
 B counts removed declaration bytes, T distinct class/conjunct tripwires, TB
@@ -2763,7 +2859,7 @@ inserted bytes, and R restored constructors. Per-constructor lines read
 `ctor <file>:<line> <class>: removed (dead C in K specializations; <reasons>)`
 or `kept (<reason>)`, retaining conjunct reasons and `restored (no gain)`.
 A fallback involving constructor removals adds
-`constrained-out: candidate failed (<check>), retried without A16, A18 and A19`.
+`constrained-out: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
 
 With D3i enabled the header lists `A19 uninstantiated-bodies` and
 `stubbed-bodies: stubbed=N bytes=B stub-bytes=S restored=R kept=K`.
@@ -2771,7 +2867,22 @@ B counts the stubbed bodies' disjoint flat ranges, S inserted stub bytes, and
 R bodies restored for no gain. Per-body lines read
 `body <file>:<line> <entity>: stubbed (<reason>)` or `kept (<reason>)`.
 A fallback involving stubs adds
-`stubbed-bodies: candidate failed (<check>), retried without A16, A18 and A19`.
+`stubbed-bodies: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
+
+With D3j enabled the report lists `arity-dead-guides: removed=N bytes=B kept=K`
+(B counts the removed guide declarations' flat bytes) and one line per written
+user guide: `guide <file>:<line> <class>: removed (arity-dead)` (or
+`removed (arity-dead: no CTAD attempt)`), `removed with its family` when
+retention removed the class template anyway, or `kept (<reason>)` with
+reasons such as `class template argument deduction: arity N (CTAD on D)`,
+`class template argument deduction: unknown arity`, `system-reachable class
+template`, `member of a system-reachable class`, `aggregate deduction
+possible`, `macro or source directive`, `lambda-expression` and
+`instantiation-effects disabled`. The assumption list includes
+`D3j arity-dead-guides` (a policy, listed like D3f); a removal adds `A6`. `--no-assume=arity-dead-guides`
+prints `pruning policy disabled: D3j arity-dead-guides`. A fallback with only
+guide removals adds
+`arity-dead-guides: candidate failed (<check>), retried without A16, A18, A19 and D3j`.
 
 D2e: the report keeps the resolution's own provenance separate from the
 facts each configuration's rerun observed (matching decisions need not use
@@ -2932,6 +3043,24 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
   cross-library builds; and a testing-hook forced
   replacement of a live arm, which must fail the checking build through its
   tripwire and fall back to pruned without A16, not to `flat`.
+- **D3j arity-dead guide cases** (`arity_dead_guides`, worker decisions, and
+  `arity_dead_guides_pipeline`, GCC/Clang `-std=c++23` runtime oracles, opt-out
+  byte identity, a forged removal falling back to the second rung): an
+  atl-like `top_tree` with 18 guides and one arity used (17 removed) and the
+  same built through an alias without CTAD (18 removed); defaults, packs,
+  ellipsis, braced and copy-list initialization; attempts in uninstantiated
+  templates, `decltype`, requires-expressions, template default arguments and
+  discarded arms (counted); range-for, class-type NTTP, template-template
+  placeholder, pack expansion and alias-template CTAD (unknown arity, kept);
+  Codex finding 1 (`API::Item` reachable from `sys::probe<API>()`), a member
+  alias template, a template-template argument to a system template, a
+  specialization or template argument passed to `std::vector`, and a derived
+  class in R (quarantined); aggregate-capable, undefined and dependent-base
+  classes (kept); macro, macro-argument and lambda guides (kept); a system
+  header guide (no candidate); explicit and non-template guides (removed, kept
+  under `--no-assume=instantiation-effects`); P2582 inherited guides under
+  GCC 15 C++23 and a two-level inheritance chain (counted on the derived
+  class); member class template guides.
 - **Corpus:** the user's library and solved problems, from D3 on.
 - Every test runs under a hard timeout.
 
