@@ -456,3 +456,19 @@ profile, `convolution-mod` 43,963 (`reader.hpp:405/406/411` replaced, as
 before the review rounds) and `dynamic-tree-vertex-add-path-sum` 48,775. The
 shortcut stays active with atl's `-I`. All outputs build with GCC 15.2 and
 Clang 22.1.8 and reproduce `.out`.
+
+**Codex diff review, round 5 (on `e85e3e0`).** The pruning resource
+directory (distill's embedded Clang builtin headers, inserted for GCC's
+internal directory) was exempt from the overlap and real-path rules, so
+`-isystem <resource>/include` holding a fake `<cstdint>` would be trusted.
+Fixed: a command root equal to, inside or containing the resource directory
+(lexically, and by real path if it exists) disables the shortcut, and a file
+beneath it qualifies only if its spelled path is one of the embedded headers
+distill ships (`resources()`) and it was found through the resource search
+entry (embedded names always resolve to the in-memory files, which overlay
+the real file system). Audit: `compilerSystemDirectories` is filled only from
+the allowlisted probe and the resource directory, and is cleared when the
+shortcut is refused. Fixtures: `-isystem`/`-I` at, inside and containing the
+resource directory (kept; a fake header there cannot be created in the test
+VM, so these exercise the overlap rule). `discarded_arms` 449; all 13 suites
+pass.

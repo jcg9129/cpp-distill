@@ -3,6 +3,7 @@
 #include "core/prune/extract.h"
 #include "core/names/adl.h"
 #include "core/names/names.h"
+#include "resources.h"
 #include "core/names/portable_traits.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
@@ -309,19 +310,26 @@ struct Analysis {
     if (llvm::sys::fs::real_path(path,s)) return std::nullopt;
     return normal(s);
   }
+  // The embedded Clang builtin headers, by path relative to the resource
+  // include directory: the only files trusted beneath it (Codex review of
+  // e85e3e0; a real directory at that path is never trusted).
+  std::set<std::string,std::less<>> embeddedHeaders;
   void provenanceInputs() {
     const std::string resource = normal(std::string(pruningResourceDirectory) + "/include");
+    for (const auto& r : resources()) embeddedHeaders.emplace(r.path);
     for (const auto& dir : model.compilerSystemDirectories) {
       compilerDirectories.push_back(normal(dir));
-      if (normal(dir) == resource) continue;
+      // The resource directory is compared lexically and, if it exists on
+      // disk, by real path too.
+      if (normal(dir) == resource) compilerReal.push_back(resource);
       if (const auto r = real(dir)) compilerReal.push_back(*r);
     }
     for (const auto& root : model.commandIncludeRoots) {
-      const auto r = real(root);
-      commandReal.push_back(r ? *r : normal(root));
+      commandReal.push_back(normal(root));
+      if (const auto r = real(root)) commandReal.push_back(*r);
     }
     // A command root equal to, inside or containing a compiler directory
-    // disables the shortcut for this run.
+    // (the resource directory included) disables the shortcut for this run.
     for (const auto& c : commandReal) for (const auto& d : compilerReal)
       if (within(c,d) || within(d,c)) provenanceDisabled = true;
     if (model.standardProvenanceRefused) provenanceDisabled = true;
@@ -384,7 +392,10 @@ struct Analysis {
           if (const auto includer = sm.getFileEntryRefForID(parent))
             found = normal(llvm::sys::path::parent_path(normal(includer->getName()))) == dir;
         if (!found) { ok = false; break; }
-        if (!within(name,resource)) {
+        if (within(name,resource)) {
+          // Only a shipped embedded header, found through the resource entry.
+          if (dir != resource || !embeddedHeaders.contains(spelled->first)) { ok = false; break; }
+        } else {
           const auto path = real(name);
           if (!path) { ok = false; break; }
           for (const auto& root : commandReal) if (within(*path,root)) ok = false;

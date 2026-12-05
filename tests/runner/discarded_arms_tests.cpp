@@ -621,7 +621,7 @@ int main(int argc, char** argv) {
     // a vendor directory never becomes a compiler directory, and its fake
     // <cstdint> (searched first when `searchVendor`) never qualifies.
     auto commandCase = [&](const std::string& name, std::vector<std::string> argv, bool refusedExpected, const char* environment = nullptr,
-                           bool searchVendor = false) {
+                           bool searchVendor = false, std::optional<bool> replacedOverride = std::nullopt) {
       std::optional<std::string> saved;
       if (environment) if (const char* v = std::getenv(environment)) saved = v;
       auto restore = [&] {
@@ -659,7 +659,7 @@ int main(int argc, char** argv) {
         m = take(extractPruning(m,options));
         bool replaced = false;
         for (const auto& arm : m.constexprArms) replaced |= arm.wouldRemove;
-        if (refused == refusedExpected && replaced == (!refusedExpected && !searchVendor)) { ++passed; std::cout << "PASS " << name << '\n'; }
+        if (refused == refusedExpected && replaced == replacedOverride.value_or(!refusedExpected && !searchVendor)) { ++passed; std::cout << "PASS " << name << '\n'; }
         else {
           ++failed; std::cerr << "FAIL " << name << ": refused=" << refused << " replaced=" << replaced << '\n';
           for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
@@ -677,6 +677,14 @@ int main(int argc, char** argv) {
     commandCase("allowlist: sysroot-prefixed -I",{"g++","-std=gnu++20","-I=/vendor","empty.cpp"},true);
     commandCase("allowlist: -stdlib",{"g++","-std=gnu++20","-stdlib=libc++","empty.cpp"},true);
     commandCase("allowlist: -m64",{"g++","-std=gnu++20","-m64","empty.cpp"},true);
+    // Codex review of e85e3e0: the embedded resource directory as a command
+    // root (a fake <cstdint> there cannot be created in the test VM, so the
+    // overlap rule alone must refuse: the real <cstdint> arm is kept too).
+    const auto resourceInclude = std::string(pruningResourceDirectory) + "/include";
+    commandCase("provenance: -isystem the resource directory",{"g++","-std=gnu++20","-isystem",resourceInclude,"empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I the resource directory",{"g++","-std=gnu++20","-I",resourceInclude,"empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I inside the resource directory",{"g++","-std=gnu++20","-I",resourceInclude + "/sub","empty.cpp"},false,nullptr,false,false);
+    commandCase("provenance: -I containing the resource directory",{"g++","-std=gnu++20","-I",std::string(pruningResourceDirectory),"empty.cpp"},false,nullptr,false,false);
     commandCase("allowlist: unknown option",{"g++","-std=gnu++20","-fno-strict-aliasing","empty.cpp"},true);
     commandCase("allowlist: reserved -D",{"g++","-std=gnu++20","-D__UINT32_TYPE__=unsigned long","empty.cpp"},true);
 #ifndef _WIN32

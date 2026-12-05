@@ -2101,7 +2101,10 @@ Eligibility is decided from the AST before retention and does not depend on it:
   with literal paths, which are never compiler directories), a response file,
   or a search-path environment variable (`CPATH`, `C_INCLUDE_PATH`,
   `CPLUS_INCLUDE_PATH`, `GCC_EXEC_PREFIX`, `COMPILER_PATH`, …); the compiler
-  directories then come only from a probe of an allowlisted command. User
+  directories then come only from a probe of an allowlisted command. Beneath
+  the embedded Clang resource directory only the shipped embedded headers,
+  found through that entry, qualify, and a command root overlapping it
+  disables the rule too. User
   redeclarations, vendor headers and symlinks into command roots never
   qualify. The same provenance gates `std::string` below and the existing
   category relaxation for `intN_t`. The builtin must be exactly the type the
