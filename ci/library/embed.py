@@ -14,7 +14,10 @@ from baseline import decode, record_text
 ROOT = Path(__file__).resolve().parents[2]
 # Reviewed baseline: 912,724 bytes. The corrected 14-build reset/argv
 # projection emits 989,083 bytes; share scoped selector spellings below.
-MAX_SOURCE_BYTES = 1_000_000
+# The form A witness baseline (2026-12-05, run 47419376856) emits 1,074,038
+# bytes: more known facts share fewer rows. The budget guards silent growth;
+# raised with about 12% headroom, CI compiles it on all five platforms.
+MAX_SOURCE_BYTES = 1_200_000
 VALUE = INTEGER
 NAME = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
 

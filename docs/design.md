@@ -1041,13 +1041,17 @@ would demote otherwise valid feature decisions (including Codeforces
 `__cpp_lib_to_chars`). Standard integer names retain strict target/ordered-flag
 selection; the feature fallback cannot supply their values or absences.
 
-The embedder enforces a 1,000,000-byte generated-source budget. The complete
+The embedder enforces a 1,200,000-byte generated-source budget. The complete
 14-build generator-5 input matrix measured on 2026-11-22 produces a 74,900,608-byte
 baseline and 1,654,630 source bytes before integer-only standard-name selection.
 Selection retains 503 names (248 feature-test, 255 standard), including
 `FLT_EVAL_METHOD`, and reduces the source to 916,768 bytes, leaving about 9%
 headroom. The unchanged generator-4 committed baseline emits 588,498 bytes.
 These measurements do not import or approve a new production baseline.
+
+The form A witness baseline imported on 2026-12-05 (library run 47419376856)
+embeds to 1,074,038 bytes, so the budget was raised from 1,000,000 to
+1,200,000 bytes (about 12% headroom).
 
 **Default library configuration.** Track a separate, monotone Boolean at every
 point. It holds iff on every path to that point there has been no user

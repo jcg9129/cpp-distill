@@ -151,7 +151,7 @@ decoded once on first use into one reserved string and a sorted span of views;
 the views remain valid for the process lifetime. The 32,555-name baseline emits
 about 588 KB of C++ source including feature transitions, down from 852 KB with
 one string-view literal per member. Generator 5 widens transitions to standard
-integer macros with an enforced source budget of 1,000,000 bytes. The complete
+integer macros with an enforced source budget of 1,200,000 bytes. The complete
 14-build generator-5 artifacts measured on 2026-11-22 produce 74,900,608 baseline
 bytes and 1,654,630 source bytes before integer-only standard-name selection.
 Selecting 503 names (248 feature-test plus 255 standard, including
