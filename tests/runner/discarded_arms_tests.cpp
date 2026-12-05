@@ -618,25 +618,81 @@ int main(int argc, char** argv) {
     test("macro template default","#define FLAG true\ntemplate<bool B=FLAG>int f(int){if constexpr(B)return 0;else return 1;}int main(){return f(0);}","macro");
     test("deduced auto expression taint","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=(sizeof(long),U{});return f(u);}","sizeof");
     test("deduced auto object","struct U{static constexpr int mod(){return 7;}};template<class T>int f(T){if constexpr(T::mod()==7)return 0;else return 1;}int main(){auto u=U{};return f(u);}","would-remove");
+    // The arm reads both L and T, so a taint in T (written, defaulted or
+    // expanded through aliases and packs) keeps it under the per-member
+    // argument rule; the "unread" variants below read only L.
     const std::string provenanceChain = "#include <type_traits>\nstruct Split{};struct Interleaved{};struct Value{};"
       "template<class L,class T=void>struct Pool{static constexpr bool interleaved=std::is_same_v<L,Interleaved>;"
-      "int run(){if constexpr(interleaved)return 1;else return 0;}};"
+      "int run(){if constexpr(interleaved||!std::is_void_v<T>)return 1;else return 0;}};"
       "template<class L,class V,class T>struct Impl{using pool_type=Pool<L,T>;pool_type pool;Impl(){} template<class R>Impl(R){} int run(){return pool.run();}};"
       "template<class V,class T>struct Public:Impl<Split,V,T>{using base=Impl<Split,V,T>;using base::base;};"
       "template<class V,class T=void>using Alias=Public<V,T>;";
     test("alias default member alias base provenance",provenanceChain+"int main(){Alias<Value> x(Value{});return x.run();}","would-remove");
     test("alias dependent nested member type",provenanceChain+"template<class V>struct Set{using value_type=V;};template<class S,class T=void>using OfSet=Public<typename S::value_type,T>;template<class V>using SetAlias=OfSet<Set<V>>;int main(){SetAlias<Value> x(Value{});return x.run();}","would-remove");
     test("alias pack provenance",provenanceChain+"template<class...V>using PackAlias=Public<V...>;int main(){PackAlias<Value,void> x(Value{});return x.run();}","would-remove");
-    test("alias member after expanded pack taint",provenanceChain+"template<class T>struct Set{using tag=std::conditional_t<sizeof(long)==8,Value,void>;};template<class A,class B,class C,class D>struct Quad:Public<A,B>{using base=Public<A,B>;using base::base;};template<class S,class...V>using MixedAlias=Quad<Value,V...,typename S::tag>;int main(){MixedAlias<Set<void>,void,Value> x(Value{});return x.run();}","not portable");
+    test("alias member after expanded pack taint",provenanceChain+"template<class T>struct Set{using tag=std::conditional_t<sizeof(long)==8,Value,void>;};template<class A,class B,class C,class D>struct Quad:Public<A,D>{using base=Public<A,D>;using base::base;};template<class S,class...V>using MixedAlias=Quad<Value,V...,typename S::tag>;int main(){MixedAlias<Set<void>,void,Value> x(Value{});return x.run();}","not portable");
     test("alias pack default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>struct DefaultBase:Public<V,T>{using base=Public<V,T>;using base::base;};template<class...V>using PackDefault=DefaultBase<V...>;int main(){PackDefault<Value> x(Value{});return x.run();}","sizeof");
     test("alias default taint",provenanceChain+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>using DefaultAlias=Public<V,T>;int main(){DefaultAlias<Value> x(Value{});return x.run();}","sizeof");
     test("alias expansion taint",provenanceChain+"template<class V>using HiddenAlias=Public<V,std::conditional_t<sizeof(long)==8,void,Value>>;int main(){HiddenAlias<Value> x(Value{});return x.run();}","sizeof");
     test("alias argument taint",provenanceChain+"int main(){Alias<Value,std::conditional_t<sizeof(long)==8,void,Value>> x(Value{});return x.run();}","sizeof");
-    test("alias decltype stays tainted",provenanceChain+"template<class V>using DecltypeAlias=Public<decltype(V{}),void>;int main(){DecltypeAlias<Value> x(Value{});return x.run();}","not portable");
+    test("alias decltype stays tainted",provenanceChain+"template<class V>using DecltypeAlias=Public<V,decltype(V{})>;int main(){DecltypeAlias<Value> x(Value{});return x.run();}","not portable");
+    {
+      std::string unread = provenanceChain;
+      const std::string readsT = "interleaved||!std::is_void_v<T>";
+      unread.replace(unread.find(readsT),readsT.size(),"interleaved");
+      test("per-member: unread alias default taint",unread+"template<class V,class T=std::conditional_t<sizeof(long)==8,void,Value>>using DefaultAlias=Public<V,T>;int main(){DefaultAlias<Value> x(Value{});return x.run();}","would-remove");
+      test("per-member: unread decltype argument",unread+"template<class V>using DecltypeAlias=Public<decltype(V{}),void>;int main(){DecltypeAlias<Value> x(Value{});return x.run();}","would-remove");
+    }
     test("qualified alias empty pack default taint","#include <type_traits>\nnamespace n{template<class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>int f(){if constexpr(std::is_same_v<T,n::C<bool>>)return 0;else return 1;}int main(){return f<A<>>();}","sizeof");
     test("qualified alias pack supplies default","#include <type_traits>\nnamespace n{template<class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>int f(){if constexpr(std::is_same_v<T,n::C<bool>>)return 0;else return 1;}int main(){return f<A<bool>>();}","would-remove");
     test("qualified alias nonempty pack default taint","#include <type_traits>\nnamespace n{template<class V,class T=std::conditional_t<(sizeof(long)==8),bool,double>>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>int f(){if constexpr(std::is_same_v<T,n::C<bool,bool>>)return 0;else return 1;}int main(){return f<A<bool>>();}","sizeof");
     test("qualified alias empty pack portable default","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class T>int f(){if constexpr(std::is_same_v<T,n::C<bool>>)return 0;else return 1;}int main(){return f<A<>>();}","would-remove");
+    // Per-member argument rule (§4.7, 2026-12-05): Op = std::plus<> (written,
+    // or deduced from std::plus<>{}) is never read by these conditions.
+    {
+      const std::string head = "#include <type_traits>\n#include <concepts>\n#include <functional>\nstruct Split{};struct Value{};struct commutative_t{};";
+      const std::string pool = "template<class L,class Op,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T>;"
+        "int run(){if constexpr(has_tags)return 1;else return 0;}};";
+      const std::string impl = "template<class L,class V,class Op,class T,class F>struct Impl{using pool_type=Pool<L,Op,T>;pool_type pool;"
+        "static constexpr bool has_tags=pool_type::has_tags;static constexpr bool is_commutative=std::same_as<F,commutative_t>;"
+        "static constexpr bool op_void=std::is_void_v<Op>;static constexpr bool both=pool_type::has_tags||has_tags;Impl(){} Impl(V,Op){}"
+        "int run(){int r=pool.run();if constexpr(is_commutative)r+=2;else r+=4;if constexpr(has_tags)r+=8;if constexpr(op_void)r+=16;"
+        "if constexpr(both||pool_type::has_tags)r+=32;return r;}};"
+        "template<class V,class Op,class T=void,class F=void>struct Public:Impl<Split,V,Op,T,F>{using base=Impl<Split,V,Op,T,F>;using base::base;};"
+        "template<class V,class Op>Public(V,Op)->Public<V,Op>;";
+      const std::string use = "int main(){Public x(Value{},std::plus<>{});return x.run()!=4;}";
+      inheritedGate = "absent on judge";
+      test("per-member: pool arm, library argument unread",head+pool+impl+use,"would-remove",false,false,true,"struct Pool{");
+      test("per-member: commutative arm",head+pool+impl+use,"would-remove",false,false,true,"int r=pool.run();");
+      test("per-member: member alias arm",head+pool+impl+use,"would-remove",false,false,true,"else r+=4;");
+      test("per-member: overlapping member reads",head+pool+impl+use,"would-remove",false,false,true,"r+=16;");
+      test("per-member: arm reads the library argument",head+pool+impl+use,"not portable",false,false,true,"r+=8;");
+      test("per-member: written library argument","#include <type_traits>\n#include <functional>\nstruct Split{};"+pool+
+        "template<class Op,class T>struct Impl{using pool_type=Pool<Split,Op,T>;int run(){if constexpr(pool_type::has_tags)return 1;else return 0;}};"
+        "int main(){return Impl<std::plus<>,void>{}.run();}","would-remove");
+      test("per-member: explicit member specialization",head+pool+"template<>constexpr bool Pool<int,int,int>::has_tags=true;"+impl+use,"not portable",false,false,true,"struct Pool{");
+      test("per-member: explicit member function specialization",head+pool+"template<>int Pool<int,int,int>::run(){return 2;}"+impl+use,"not portable",false,false,true,"struct Pool{");
+      test("per-member: partial specialization",head+pool+"template<class L,class T>struct Pool<L,int,T>{static constexpr bool has_tags=true;int run(){return 1;}};"+impl+use,"not portable",false,false,true,"else r+=4;");
+      test("per-member: dependent base",head+"template<class T>struct TagBase{static constexpr bool has_tags=!std::is_void_v<T>;};template<class L,class Op,class T=void>struct Pool:TagBase<T>{int run(){return 0;}};"+impl+use,"not portable",false,false,true,"else r+=4;");
+      test("per-member: competing guide of the same arity",head+pool+impl+"template<class V>Public(V,int)->Public<V,int,Value>;"+use,"not portable",false,false,true,"else r+=4;");
+      test("per-member: competing guide agrees at the read position",head+pool+impl+"template<class V>Public(V,int)->Public<V,int,Value>;"+use,"would-remove",false,false,true,"int r=pool.run();");
+      inheritedGate.clear();
+      // Codex counterexamples (2026-12-05): a member enum's fixed underlying
+      // type and a template-template name both carry a dependence.
+      test("per-member: member enum underlying type","#include <chrono>\n#include <type_traits>\ntemplate<bool B,class U>struct C{enum E:U{zero=0};"
+        "static constexpr bool flag=B&&(zero-1<0);int run(){if constexpr(flag)return 1;else return 0;}};"
+        "using Word=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::steady_clock>,long long,unsigned long long>;"
+        "int main(){return C<true,Word>{}.run();}","not portable",true);
+      test("per-member: template-template name","#include <chrono>\n#include <type_traits>\nstruct Token{};struct Yes{template<class>struct F{static constexpr bool value=true;};};"
+        "struct No{template<class>struct F{static constexpr bool value=false;};};"
+        "using Choice=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::steady_clock>,Yes,No>;"
+        "template<template<class>class F,bool B>struct C{int run(){if constexpr(B&&F<Token>::value)return 1;else return 0;}};"
+        "int main(){return C<Choice::template F,true>{}.run();}","not portable",true);
+      test("per-member: namespace template-template name","#include <chrono>\n#include <type_traits>\nstruct Token{};template<class>struct Yes{static constexpr bool value=true;};"
+        "template<class>struct No{static constexpr bool value=false;};template<class T>using Choice=std::conditional_t<std::is_same_v<std::chrono::high_resolution_clock,std::chrono::steady_clock>,Yes<T>,No<T>>;"
+        "template<template<class>class F,bool B>struct C{int run(){if constexpr(B&&F<Token>::value)return 1;else return 0;}};"
+        "int main(){return C<Choice,true>{}.run();}","not portable",true);
+    }
     test("alias pack unknown pattern arity","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class...Ts>int f(){if constexpr(std::is_same_v<A<Ts...>,n::C<bool>>)return 0;else return 1;}int main(){return f<>();}","alias expansion arity unavailable");
     const std::string memberArm = "template<class T>int run(){if constexpr(T::flag)return 1;else return 0;}";
     test("dependent user constexpr member", "template<class T>struct Flag{static constexpr bool flag=false;};"+memberArm+"int main(){return run<Flag<void>>();}","would-remove");

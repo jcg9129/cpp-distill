@@ -401,4 +401,25 @@ Verdict: no unclosable hole; implemented (§9).
 
 ## 9. Measured effect
 
-Filled in after implementation.
+Indicative (ARM64 VM, not target-equal with the x86_64 CSES facts, so
+`long long` identity stays strict; atl `5f3ca87`, `--judge cses
+--shorten-names`, `short` bytes; before = `2ca5fd3`):
+
+| Example | Before | After | Arms replaced | Constructors removed |
+|---|---:|---:|---:|---:|
+| `dynamic-tree-vertex-add-path-sum` | 49,047 | 48,610 (−437) | 0 → 25 (incl. :178/:187/:196) | 0 → 0 |
+| `dynamic-tree-vertex-add-subtree-sum` | 53,573 | 53,323 (−250) | 0 → 24 | 0 → 0 |
+
+All four outputs build with GCC 15.2 and Clang 22.1.8 (`-std=c++23 -O2`) and
+reproduce the examples' `.out`.
+
+Constructors: the per-member rule now certifies `has_tags`/`has_subtree` as
+dead in every specialization (formerly "not portable: library type"), but
+the 15 constructors stay kept for other reasons: D3h condition 4
+("inheriting constructors: CTAD on atl::link_cut_tree (arity 4)": the
+inherited guides of these constructors accept the 4-argument CTAD attempt),
+`has_value` (`long long`, strict on ARM64; target-equal on x86_64), and
+`is_commutative`/`has_edge_values`, whose substituted `std::same_as` conjunct
+is reported "not portable: call" (pre-existing, outside this change). The
+constructor gain therefore needs a separate D3h change (condition 4 for
+judges that form no inherited guides), not this rule.

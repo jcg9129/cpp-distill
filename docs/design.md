@@ -1949,6 +1949,39 @@ Eligibility is decided from the AST before retention and does not depend on it:
   integer types other than `char`/`wchar_t`, since target renaming of
   `std::int64_t` (`long` vs `long long`) preserves category and signedness.
   Identity atoms admit builtin integer types only when target-equal.
+- *Per-member argument dependence* (2026-12-05,
+  [`reviews/2026-12-05-per-member-portability.md`](reviews/2026-12-05-per-member-portability.md)).
+  "Depends on" is per template parameter. The classifier records every
+  parameter it meets; a cached proof replays its own record; a user class,
+  enum or enumerator declared inside a templated entity records every
+  parameter of every enclosing template, and a template-template parameter
+  used as a template name records itself. A class template is
+  *restrictable* when it is a user template at namespace scope without
+  parameter packs or template-template parameters, with no partial or
+  explicit specialization and no explicit specialization of any member
+  anywhere in the TU. Then: (1) `S::M`, `M` a static constexpr data member of a
+  restrictable `S = C<a…>` declared in the primary with an in-class
+  initializer and no out-of-class redeclaration, certifies the qualifier
+  (directly or through user member aliases) only at `dep(M)`, the positions
+  of `C`'s parameters that `M`'s pattern type and initializer record (any other
+  record: all positions); the instance member's own record must stay within
+  `dep(M)`, and a dependent `Q::M` in a pattern is deferred to that member;
+  (2) an instance's contexts are certified at the positions of the recorded
+  parameters when every recorded parameter is attributed to a context, a
+  restrictable class specialization at exactly its positions, every other
+  context in full; otherwise all in full; (3) a written site is certified at
+  the needed positions (a used default must be closed), and the parameters
+  its arguments record are attributed to the site's contexts the same way;
+  alias-template sites and pack expansions use the full rule; (4) a
+  CTAD-formed restrictable specialization is certified at the needed
+  positions only if every user guide accepting the attempt's count (used or
+  not) yields, at each needed position, a closed portable argument equal to
+  the deduced one, or a guide type parameter taken by value (`T`/`const T`)
+  from exactly one source whose decayed type is the deduced one, that source
+  being certified; copy, aggregate, implicit-constructor and hypothetical
+  `C()` candidates of that count, braced attempts and the inherited-guide gate
+  value `formed by checking compiler` use the full rule. Report reasons are
+  unchanged.
 - *CTAD provenance* (user, 2026-12-04, Stage 1 of
   [`reviews/2026-12-05-ctad-provenance.md`](reviews/2026-12-05-ctad-provenance.md)).
   A specialization formed by class template argument deduction is certified
