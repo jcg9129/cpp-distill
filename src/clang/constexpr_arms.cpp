@@ -2385,14 +2385,31 @@ struct Portable {
   bool variableTemplate(const VarTemplateDecl* vt, const UnresolvedLookupExpr* lookup) {
     for (const auto& arg : lookup->template_arguments()) if (!written(arg)) return false;
     if (!defaults(vt,lookup->getNumTemplateArgs())) return false;
-    const auto* primary = vt->getCanonicalDecl();
-    while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
-    llvm::SmallVector<VarTemplatePartialSpecializationDecl*,4> partials;
-    const_cast<VarTemplateDecl*>(primary)->getPartialSpecializations(partials);
-    if (!partials.empty() || primary->isMemberSpecialization()) return fail("variable template specialization");
-    if (primary->hasAssociatedConstraints()) return fail("constrained variable template");
-    for (const auto* spec : primary->specializations())
-      if (spec->getSpecializationKind() == TSK_ExplicitSpecialization) return fail("variable template specialization");
+    // Every level of a member template is checked before its instantiation
+    // link is followed: an explicitly specialized member template
+    // (template<> template<class U> ... A<X>::flag = ...) replaces the
+    // initializer of the pattern it was instantiated from (Codex review).
+    const VarTemplateDecl* primary = vt->getCanonicalDecl();
+    for (const VarTemplateDecl* level = primary; level; level = level->getInstantiatedFromMemberTemplate()) {
+      for (const auto* redecl : level->redecls())
+        if (redecl->isMemberSpecialization() || cast<VarTemplateDecl>(redecl)->getTemplatedDecl()->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+          return fail("variable template specialization");
+      llvm::SmallVector<VarTemplatePartialSpecializationDecl*,4> partials;
+      const_cast<VarTemplateDecl*>(level)->getPartialSpecializations(partials);
+      if (!partials.empty()) return fail("variable template specialization");
+      if (level->hasAssociatedConstraints()) return fail("constrained variable template");
+      for (const auto* spec : level->specializations())
+        if (spec->getSpecializationKind() == TSK_ExplicitSpecialization) return fail("variable template specialization");
+      // Enclosing class specializations: no member of theirs may be
+      // explicitly specialized, and selection must be the primary's.
+      for (const DeclContext* c = level->getDeclContext(); c; c = c->getParent())
+        if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(c))
+          for (const auto* t = spec->getSpecializedTemplate(); t; t = t->getInstantiatedFromMemberTemplate())
+            if (a.memberSpecialized.contains(t->getCanonicalDecl()) || t->isMemberSpecialization())
+              return fail("variable template specialization");
+      if (!memberSelection(level->getDeclContext())) return false;
+      primary = level;
+    }
     const VarDecl* pattern = primary->getTemplatedDecl();
     if (!pattern->isConstexpr() || !pattern->getInit() || !pattern->getTypeSourceInfo() ||
         pattern->getTypeSourceInfo()->getType()->getContainedAutoType()) return fail("variable");

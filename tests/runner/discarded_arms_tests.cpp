@@ -569,6 +569,13 @@ int main(int argc, char** argv) {
     test("variable template in concept",variable+"template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","would-remove");
     test("variable template partial specialization",variable+"template<class T>constexpr bool is_m_v<T*> =true;template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","variable template specialization");
     test("variable template explicit specialization",variable+"template<>constexpr bool is_m_v<int> =true;template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","variable template specialization");
+    test("explicitly specialized member variable template in concept",
+      "struct X{};template<class T>struct A{template<class U>static constexpr bool flag=true;};"
+      "template<>template<class U>inline constexpr bool A<X>::flag=char(-1)<0;"
+      "template<class U>concept C=A<X>::flag<U>;template<class T>int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>()<0;}","variable template specialization");
+    test("member variable template of a primary in concept",
+      "struct X{};template<class T>struct A{template<class U>static constexpr bool flag=false;};"
+      "template<class U>concept C=A<X>::flag<U>;template<class T>int f(){if constexpr(C<T>)return 1;else return 0;}int main(){return f<X>();}","would-remove");
     test("variable template over library base member",
       "#include <type_traits>\nstruct M{};struct N{};template<class T>struct is_m:std::bool_constant<std::is_same_v<T,M>>{};template<class T>constexpr bool is_m_v=is_m<T>::value;"
       "template<class T>concept IsM=is_m_v<T>;template<class T>int f(){if constexpr(IsM<T>)return 0;else return 1;}int main(){return f<N>()!=1;}","dependent member access");
