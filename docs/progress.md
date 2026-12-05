@@ -2365,3 +2365,13 @@ fixtures run with GCC against Codex's judge-only headers (original returns 1;
 the guide is kept, pruned returns 1). The atl gains above are unchanged
 (72,575 / 61,494 / 49,047 bytes, same guide counts, GCC 15/Clang 22 runs ok):
 100% of the gain survives. Rebased onto main `59ecdff` (#158).
+
+Revision after Codex round 2 (on `c776ec0`/`e6b6502`): explicit
+function-template and variable-template specializations were normalized to
+their primary and never traversed. Every reachable template, member function,
+static data member or member class now brings all its partial and explicit
+specializations (indexed TU-wide) as independent declarations; normalizing
+to a pattern only adds. Both counterexamples are worker fixtures with the
+GCC judge-header oracle (original 1, guide kept). All 13 suites pass; atl
+before/after re-measured: 79,319 -> 72,575, 68,514 -> 61,494,
+51,191 -> 49,047 (17/18/11 guides removed, GCC 15/Clang 22 ok): unchanged.

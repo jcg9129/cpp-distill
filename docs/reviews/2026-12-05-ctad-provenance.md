@@ -813,6 +813,19 @@ quarantine relies on widened A6 (§7.7). Changes against §3.3:
   `codex-unused-partial-specialization` and `codex-callback-body` compile the
   original and pruned programs with GCC against Codex's judge-only headers
   (original returns 1) and require equal results; the guide is kept.
+  Codex round 2 (on `c776ec0`/`e6b6502`) found the same family twice more:
+  the closure normalized an explicit function-template specialization
+  (`template<> auto hidden<API>(API) { return H<int>(0); }`) and a variable
+  template's explicit or partial specialization to the primary, never
+  traversing their own bodies, return types and initializers. Now every
+  reachable template (class, function, variable, member templates), member
+  function, static data member or member class brings all its partial and
+  explicit specializations, wherever declared in the TU, as independent
+  declarations; normalizing to a pattern only adds. Fixtures
+  `codex-function-explicit-specialization` and
+  `codex-variable-explicit-specialization` (same judge-header oracle), plus a
+  variable-template partial specialization and an explicit member
+  specialization.
 - *Aggregate rule*: all of C's guides are kept unless the primary definition
   declares or inherits a constructor (an undefined C keeps them). §3.3 kept
   only the first guide; keeping all is simpler and only loses bytes on

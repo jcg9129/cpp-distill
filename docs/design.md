@@ -2286,8 +2286,15 @@ reason reported, unless all of these hold:
    and defaults, constraints, bases, all members including nested classes and
    friends, every member function body whatever its return type, out-of-line
    definitions, default arguments, default member initializers and exception
-   specifications; a reachable class template brings all its partial and
-   explicit specializations; a reachable member brings its whole class.
+   specifications; a reachable member brings its whole class. Any reachable
+   template (class, function, variable, member templates of each), member
+   function, static data member or member class brings every partial and
+   explicit specialization of it declared anywhere in the TU, each traversed
+   as an independent declaration with its own signature, initializer, body
+   and deduced return type; normalizing a specialization or instantiation to
+   its pattern only adds the pattern, never replaces the specialization
+   (Codex round 2: `template<> auto hidden<API>(API) { return H<int>(0); }`,
+   `template<> inline auto hidden<API> = H<int>(0);`).
    Every user declaration, type and template referenced anywhere in that text
    becomes reachable, to a fixpoint; a dependent name (`T::x`, `t.f()`,
    `typename T::type`, `T::template X`, unresolved calls) reaches every user
@@ -3070,9 +3077,11 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
   alias template, a template-template argument to a system template, a
   specialization or template argument passed to `std::vector`, a derived
   class in R, an `auto` return, a dependent system call, a category trait
-  argument, a body reference from a class in R, and the three Codex review
-  counterexamples (template parameter default, unused partial
-  specialization, callback body; each compiled with GCC against its
+  argument, a body reference from a class in R, a variable-template partial
+  specialization, an explicit member specialization, and the five Codex
+  review counterexamples (round 1: template parameter default, unused
+  partial specialization, callback body; round 2: explicit function-template
+  and variable-template specializations; each compiled with GCC against its
   judge-only header, original and pruned exit statuses compared)
   (quarantined); aggregate-capable, undefined and dependent-base
   classes (kept); macro, macro-argument and lambda guides (kept); a system

@@ -62,13 +62,13 @@ int main(int argc, char** argv) {
       return take(runProcess(run)).exitCode;
     };
     auto test = [&](const std::string& name, const std::string& text, std::string_view expected, std::size_t count, bool a11 = true,
-                    const std::string& judgeHeader = {}) {
+                    const std::string& judgeHeader = {}, bool a19 = true) {
       try {
         ResolveResult flat; flat.text = text;
         for (std::size_t i = 0, line = 1; i < text.size(); ++i)
           if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"guides.hpp",line++});
         auto input = take(preparePruning(configuration,{},flat));
-        input.assumeInstantiationEffects = a11;
+        input.assumeInstantiationEffects = a11; input.assumeUninstantiatedBodies = a19;
         input.parseArgv.insert(input.parseArgv.begin(),{"-isystem",pathToUtf8(work.path)});
         auto enabled = take(extractPruning(input,options));
         if (!enabled.disabledReasons.empty()) throw Error{enabled.disabledReasons.front()};
@@ -182,6 +182,18 @@ int main(int argc, char** argv) {
          "system-reachable",1,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using V=typename C<T*>::value_type;return inspect(static_cast<V*>(nullptr));}}\n");
     test("codex-callback-body",h+"struct API{template<class F>void operator()(F f){f(static_cast<H<int>*>(nullptr));}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
          "system-reachable",1,true,inspect+"template<class A>int probe(A a){int result=-1;a([&](auto* p){result=inspect(p);});return result;}}\n");
+    // Codex round 2: explicit function-template and variable-template
+    // specializations reached through a reachable callable (bodies kept:
+    // --no-assume=uninstantiated-bodies, as in the review).
+    const std::string callProbe = inspect+"template<class A>int probe(A a){auto h=a(a);return inspect(&h);}}\n";
+    test("codex-function-explicit-specialization",h+"template<class T>auto hidden(T){return 0;}\nstruct API{template<class T>auto operator()(T x)const{return hidden(x);}};\n"
+         "template<>auto hidden<API>(API){return H<int>(0);}\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1,true,callProbe,false);
+    test("codex-variable-explicit-specialization",h+"template<class T>inline auto hidden=0;\nstruct API{template<class T>auto operator()(T)const{return hidden<T>;}};\n"
+         "template<>inline auto hidden<API> =H<int>(0);\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1,true,callProbe,false);
+    test("variable-partial-specialization",h+"template<class T>inline auto hidden=0;template<class T>inline auto hidden<T*> =H<int>(0);\nstruct API{template<class T>auto operator()(T)const{return hidden<T>;}};\n"
+         "#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1);
+    test("member-explicit-specialization",h+"template<class T>struct W{static int get(){return 0;}};template<>int W<int>::get(){H<int> x(0);(void)x;return 1;}\nstruct API{int operator()(int)const{return W<int>::get();}};\n"
+         "#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1);
     test("category-trait-argument","#include <type_traits>\ntemplate<class T>struct Item{Item(T){}};Item(int)->Item<long>;\nint main(){return std::is_same_v<Item<int>,int>;}","system-reachable",1);
     test("body-reference-from-reachable-class","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int)->Item<long>;struct Node{void f(){Item<int>* p=nullptr;(void)p;}};\nint main(){std::vector<Node> v;(void)v;}","system-reachable",1);
     test("unrelated-class-not-reachable","#include <vector>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;struct Node{};\nint main(){std::vector<Node> v;Item<int> i(1);(void)v;(void)i;}","remove",1);

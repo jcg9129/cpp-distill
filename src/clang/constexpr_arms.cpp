@@ -3499,7 +3499,41 @@ struct GuideReach {
   std::map<std::string,std::vector<const NamedDecl*>> names;
   std::set<std::string> namesSeen;
   std::string unresolved;
+  // Every user partial or explicit specialization (class, function,
+  // variable, member) by the declaration it specializes. Reaching or
+  // traversing that declaration schedules them all: normalizing to a
+  // pattern only adds declarations, never replaces them (Codex round 2).
+  std::map<const Decl*,std::vector<const Decl*>> specializations;
   explicit GuideReach(Analysis& analysis) : a(analysis) {}
+  static const Decl* origin(const Decl* d) {
+    if (const auto* t = dyn_cast<RedeclarableTemplateDecl>(d)) {
+      while (const auto* from = t->getInstantiatedFromMemberTemplate()) t = from;
+      return t->getTemplatedDecl()->getCanonicalDecl();
+    }
+    return d->getCanonicalDecl();
+  }
+  void related(const Decl* d) {
+    if (!d) return;
+    const auto it = specializations.find(origin(d));
+    if (it == specializations.end()) return;
+    for (const auto* spec : it->second) specialization(spec);
+  }
+  void specialization(const Decl* spec) {
+    if (const auto* f = dyn_cast<FunctionDecl>(spec)) { for (const auto* redecl : f->redecls()) schedule(redecl); return; }
+    if (const auto* v = dyn_cast<VarDecl>(spec)) { for (const auto* redecl : v->redecls()) schedule(redecl); return; }
+    if (const auto* r = dyn_cast<CXXRecordDecl>(spec)) {
+      classes.insert(constructorPattern(r));
+      schedule(r->getDefinition() ? r->getDefinition() : r);
+      return;
+    }
+    schedule(spec);
+  }
+  static bool explicitSpecialization(const Decl* d) {
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) return f->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
+    if (const auto* v = dyn_cast<VarDecl>(d)) return v->getTemplateSpecializationKind() == TSK_ExplicitSpecialization || isa<VarTemplatePartialSpecializationDecl>(v);
+    if (const auto* r = dyn_cast<CXXRecordDecl>(d)) return r->getTemplateSpecializationKind() == TSK_ExplicitSpecialization || isa<ClassTemplatePartialSpecializationDecl>(r);
+    return false;
+  }
   void fail(std::string why) { if (unresolved.empty()) unresolved = std::move(why); }
   void schedule(const Decl* d) {
     if (!d || !a.user(d->getLocation())) return;
@@ -3516,6 +3550,7 @@ struct GuideReach {
       if (!spec->isExplicitSpecialization() && !isa<ClassTemplatePartialSpecializationDecl>(spec)) return;
     }
     if (!a.user(r->getLocation())) return;
+    if (explicitSpecialization(r)) specialization(r);
     if (const auto* t = r->getDescribedClassTemplate()) { templateDecl(t); return; }
     const auto* p = cast<CXXRecordDecl>(pattern(r));
     classes.insert(constructorPattern(r));
@@ -3596,8 +3631,13 @@ struct GuideReach {
     // Locals and parameters are traversed with their function.
     if (d->getDeclContext()->isFunctionOrMethod()) return;
     if (const auto* e = dyn_cast<EnumConstantDecl>(d)) { decl(cast<Decl>(e->getDeclContext())); return; }
-    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(d)) { templateDecl(spec->getSpecializedTemplate()); return; }
+    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(d)) {
+      if (explicitSpecialization(spec)) specialization(spec); // its own type and initializer
+      templateDecl(spec->getSpecializedTemplate());
+      return;
+    }
     if (const auto* v = dyn_cast<VarDecl>(d)) {
+      if (explicitSpecialization(v)) specialization(v);
       if (const auto* from = v->getInstantiatedFromStaticDataMember()) v = from;
       if (const auto* definition = v->getDefinition(); definition && definition->isOutOfLine()) schedule(definition);
       d = v;
@@ -3608,6 +3648,8 @@ struct GuideReach {
   }
   void function(const FunctionDecl* f) {
     if (!f) return;
+    // An explicit specialization has its own signature and body.
+    if (a.user(f->getLocation()) && explicitSpecialization(f)) specialization(f);
     if (const auto* t = f->getPrimaryTemplate()) { templateDecl(t); return; }
     if (const auto* p = f->getTemplateInstantiationPattern()) f = p;
     if (const auto* from = f->getInstantiatedFromMemberFunction()) f = from;
@@ -3670,6 +3712,7 @@ public:
   bool VisitCXXDeleteExpr(CXXDeleteExpr* e) { r.decl(e->getOperatorDelete()); return true; }
   bool VisitLambdaExpr(LambdaExpr* e) { r.record(e->getLambdaClass()); return true; }
   bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) { r.decl(e->getNamedConcept()); return true; }
+  bool VisitDecl(Decl* d) { r.related(d); return true; }
   bool VisitUsingShadowDecl(UsingShadowDecl* d) { r.decl(d->getTargetDecl()); return true; }
   bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
   bool VisitUnresolvedUsingTypenameDecl(UnresolvedUsingTypenameDecl* d) { r.name(d->getDeclName().getAsString()); return true; }
@@ -3778,6 +3821,39 @@ public:
     bool systemCandidate = false;
     for (const auto* d : e->decls()) systemCandidate |= !a.user(d->getLocation());
     if (systemCandidate) for (const auto& arg : e->template_arguments()) reach.argument(arg.getArgument());
+    return true;
+  }
+};
+// Every user partial or explicit specialization, wherever declared, keyed by
+// the template, member function, static data member or member class it
+// specializes (following member-template instantiation back to the pattern).
+class GuideSpecializations final : public RecursiveASTVisitor<GuideSpecializations> {
+  Analysis& a;
+  GuideReach& reach;
+  void add(const Decl* key, const Decl* spec) {
+    if (!key) return;
+    auto& list = reach.specializations[GuideReach::origin(key)];
+    if (std::find(list.begin(),list.end(),spec) == list.end()) list.push_back(spec);
+  }
+public:
+  GuideSpecializations(Analysis& analysis, GuideReach& r) : a(analysis), reach(r) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool VisitFunctionDecl(FunctionDecl* f) {
+    if (!a.user(f->getLocation()) || !GuideReach::explicitSpecialization(f)) return true;
+    if (const auto* t = f->getPrimaryTemplate()) add(t,f);
+    if (const auto* from = f->getInstantiatedFromMemberFunction()) add(from,f);
+    return true;
+  }
+  bool VisitVarDecl(VarDecl* v) {
+    if (!a.user(v->getLocation()) || !GuideReach::explicitSpecialization(v)) return true;
+    if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(v)) add(spec->getSpecializedTemplate(),v);
+    if (const auto* from = v->getInstantiatedFromStaticDataMember()) add(from,v);
+    return true;
+  }
+  bool VisitCXXRecordDecl(CXXRecordDecl* r) {
+    if (!a.user(r->getLocation()) || !GuideReach::explicitSpecialization(r)) return true;
+    if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r)) add(spec->getSpecializedTemplate(),r);
+    if (const auto* from = r->getInstantiatedFromMemberClass()) add(from,r);
     return true;
   }
 };
@@ -3961,6 +4037,8 @@ void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compil
   }
   GuideNames index(analysis,reach.names);
   index.TraverseDecl(tu);
+  GuideSpecializations specializations(analysis,reach);
+  specializations.TraverseDecl(tu);
   SystemArguments arguments(analysis,reach);
   arguments.TraverseDecl(tu);
   reach.run();
