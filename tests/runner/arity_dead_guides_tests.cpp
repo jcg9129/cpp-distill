@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
           const auto original = judgeRun(name + "-original",text,judgeHeader), result = judgeRun(name + "-pruned",pruned,judgeHeader);
           if (original != result) throw Error{"judge run changed: " + std::to_string(original) + " -> " + std::to_string(result)};
           // The judge selects H's user guide in the original (H<long>).
-          if (name.starts_with("codex-") && original != 1) throw Error{"judge counterexample inactive: " + std::to_string(original)};
+          if ((name.starts_with("codex-") || name.starts_with("adv-")) && original != 1) throw Error{"judge counterexample inactive: " + std::to_string(original)};
         }
         input.assumeArityDeadGuides = false;
         const auto disabled = take(extractPruning(input,options));
@@ -177,9 +177,9 @@ int main(int argc, char** argv) {
     const std::string h = "template<class T=int>struct H{H(int){} static constexpr bool value=__is_same(T,long);};H(int)->H<long>;\n";
     const std::string inspect = "namespace sys{template<template<class>class C,class T>int inspect(C<T>*){using R=decltype(C(0));return R::value;}\n";
     test("codex-template-default",h+"struct API{template<class T=H<int>>using value_type=T;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
-         "system-reachable",1,true,inspect+"template<class A>int probe(A){using V=typename A::template value_type<>;return inspect(static_cast<V*>(nullptr));}}\n");
+         "system-reachable",1,true,inspect+"template<class A>int probe(A){using V=typename A::template value_type<>;return inspect(static_cast<V*>(nullptr));}}\n",false);
     test("codex-unused-partial-specialization",h+"template<class T>struct API{};template<class T>struct API<T*>{using value_type=H<int>;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API<int>{});}",
-         "system-reachable",1,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using V=typename C<T*>::value_type;return inspect(static_cast<V*>(nullptr));}}\n");
+         "system-reachable",1,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using V=typename C<T*>::value_type;return inspect(static_cast<V*>(nullptr));}}\n",false);
     test("codex-callback-body",h+"struct API{template<class F>void operator()(F f){f(static_cast<H<int>*>(nullptr));}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
          "system-reachable",1,true,inspect+"template<class A>int probe(A a){int result=-1;a([&](auto* p){result=inspect(p);});return result;}}\n");
     // Codex round 2: explicit function-template and variable-template
@@ -193,11 +193,36 @@ int main(int argc, char** argv) {
     // Codex round 3: a reachable template's own guide names H; a user
     // specialization of a system template (customization lookup) names H.
     test("codex-guide-of-reachable-template",h+"template<class T>struct K{using value_type=T;K(int){}};K(int)->K<H<int>>;\n#include <sys_probe.hpp>\nint main(){return sys::probe(K<int>(0));}",
-         "system-reachable",2,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using D=decltype(C(0));using V=typename D::value_type;return inspect(static_cast<V*>(nullptr));}}\n");
+         "system-reachable",2,true,inspect+"template<template<class>class C,class T>int probe(C<T>){using D=decltype(C(0));using V=typename D::value_type;return inspect(static_cast<V*>(nullptr));}}\n",false);
     test("codex-system-template-specialization","#include <tuple>\n"+h+"struct API{};template<>struct std::tuple_element<0,API>{using type=H<int>;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
-         "system-reachable",1,true,"#include <tuple>\n"+inspect+"template<class A>int probe(A){using V=typename std::tuple_element<0,A>::type;return inspect(static_cast<V*>(nullptr));}}\n");
+         "system-reachable",1,true,"#include <tuple>\n"+inspect+"template<class A>int probe(A){using V=typename std::tuple_element<0,A>::type;return inspect(static_cast<V*>(nullptr));}}\n",false);
     test("std-hash-specialization","#include <functional>\n"+h+"struct API{};template<>struct std::hash<API>{H<int> operator()(API)const{return H<int>(0);}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
          "system-reachable",1,true,"#include <functional>\n"+inspect+"template<class A>int probe(A a){auto x=std::hash<A>{}(a);return inspect(&x);}}\n");
+    // Codex round 4: a local class of a function template specialization
+    // and an out-of-class member variable-template head with a default.
+    const std::string typeProbe = inspect+"template<class A>int probe(A){using V=typename A::value_type;return inspect(static_cast<V*>(nullptr));}}\n";
+    test("codex-local-class-of-specialization",h+"template<class T>auto make(){struct API{using value_type=T;};return API{};}\n#include <sys_probe.hpp>\nint main(){return sys::probe(make<H<int>>());}",
+         "system-reachable",1,true,typeProbe,false);
+    test("codex-member-variable-template-head",h+"struct API{template<class T,class U>static U value;};\ntemplate<class T,class U=H<int>>U API::value=U(0);\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1); // GCC 15.2 rejects the judge program (it ignores the out-of-class default), so no judge-header run.
+    // Own adversarial cases of the same family ("one declaration chosen where
+    // the language allows several"), each with the judge-header oracle.
+    const std::string callProbe0 = inspect+"template<class A>int probe(A a){auto x=a(0);return inspect(&x);}}\n";
+    test("adv-friend-template-default",h+"struct API{template<int I,class U=H<int>>friend U get(API){return U(0);}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,inspect+"template<class A>int probe(A a){auto x=get<0>(a);return inspect(&x);}}\n",false);
+    test("adv-function-default-in-later-redeclaration",h+"template<class U,class A>U conv(A);\ntemplate<class U=H<int>,class A>U conv(A);\nstruct API{template<class X>auto operator()(X)const{return conv(X{});}};\ntemplate<class U,class A>U conv(A){return U(0);}\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,callProbe0,false);
+    test("adv-member-class-template-out-of-class",h+"struct API{template<class T>struct Box;};\ntemplate<class T>struct API::Box{using value_type=H<int>;};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,inspect+"template<class A>int probe(A){using V=typename A::template Box<int>::value_type;return inspect(static_cast<V*>(nullptr));}}\n",false);
+    test("adv-lambda-in-default-member-initializer",h+"struct API{decltype([]{return H<int>(0);}) fn{};template<class X>auto operator()(X)const{return fn();}};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,callProbe0,false);
+    test("adv-explicit-instantiation-declaration",h+"template<class T>struct W{template<class U=H<int>>static U get();};\ntemplate<class T>template<class U>U W<T>::get(){return U(0);}\nextern template struct W<int>;struct API:W<int>{};\n#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}",
+         "system-reachable",1,true,inspect+"template<class A>int probe(A){auto x=A::template get<>();return inspect(&x);}}\n",false);
+    test("adv-local-class-in-lambda",h+"template<class T>auto make(){auto f=[]{struct API{using value_type=T;};return API{};};return f();}\n#include <sys_probe.hpp>\nint main(){return sys::probe(make<H<int>>());}",
+         "system-reachable",1,true,typeProbe,false);
+    // A closure passed to std exposes its members, not the enclosing body.
+    test("lambda-in-main-does-not-expose-main","#include <algorithm>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;\nint main(){Item<int> i(1);int a[2]{};std::sort(a,a+2,[](int x,int y){return x<y;});(void)i;}","remove",1);
+    test("capturing-lambda-exposes-captures","#include <algorithm>\ntemplate<class T>struct Item{Item(T){}};Item(int,int)->Item<long>;\nint main(){Item<int> i(1);int a[2]{};std::sort(a,a+2,[i](int x,int y){(void)i;return x<y;});}","system-reachable",1);
     test("variable-partial-specialization",h+"template<class T>inline auto hidden=0;template<class T>inline auto hidden<T*> =H<int>(0);\nstruct API{template<class T>auto operator()(T)const{return hidden<T>;}};\n"
          "#include <sys_probe.hpp>\nint main(){return sys::probe(API{});}","system-reachable",1);
     test("member-explicit-specialization",h+"template<class T>struct W{static int get(){return 0;}};template<>int W<int>::get(){H<int> x(0);(void)x;return 1;}\nstruct API{int operator()(int)const{return W<int>::get();}};\n"

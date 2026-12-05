@@ -832,7 +832,21 @@ quarantine relies on widened A6 (§7.7). Changes against §3.3:
   and every user specialization of a system template or member, and every
   user declaration in a system namespace, is a root. Fixtures
   `codex-guide-of-reachable-template`, `codex-system-template-specialization`
-  and `std-hash-specialization`, with the judge-header oracle.
+  and `std-hash-specialization`, with the judge-header oracle. Codex round 4
+  (on `d21edef`): an instantiated local class normalized to its pattern lost
+  the enclosing specialization's arguments, and an out-of-class member
+  variable-template head with its own default was skipped. Rather than a
+  fifth patch, the traversal model changed: every reached declaration brings
+  all its redeclarations and its described template's, templates are
+  traversed with all instantiations as well as patterns, and nested
+  declarations bring their instantiated form and the template arguments of
+  every enclosing specialization (not the enclosing body: reaching `main`
+  through any lambda passed to `std::sort` removed every atl gain).
+  Fixtures: Codex's two cases plus six own adversarial cases of the same
+  family (`adv-*`: in-class friend template with a default, a default added
+  in a later function-template redeclaration, an out-of-class member class
+  template, a lambda in a default member initializer, a member template of
+  an explicitly-instantiation-declared base, a local class inside a lambda).
 - *Aggregate rule*: all of C's guides are kept unless the primary definition
   declares or inherits a constructor (an undefined C keeps them). §3.3 kept
   only the first guide; keeping all is simpler and only loses bytes on

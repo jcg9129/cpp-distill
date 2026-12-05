@@ -2303,7 +2303,23 @@ reason reported, unless all of these hold:
    traits), selected by system customization lookup, and every user
    declaration placed in a system namespace (Codex round 3). Concepts,
    using-declarations, `using enum`, friends and namespace-scope variables
-   with their initializers are traversed when reached.
+   with their initializers are traversed when reached. Traversal model
+   (Codex round 4, after four rounds of "one declaration chosen where the
+   language allows several"): a reached or traversed declaration brings
+   all its redeclarations (each template head with its parameters, defaults
+   and constraints, every definition in or out of class), its described
+   template and that template's redeclarations; templates are traversed
+   with every instantiation and specialization Clang formed as well as the
+   pattern, never one in place of the other; a declaration nested in a
+   function (local class, lambda closure, static local) brings both its
+   pattern and its instantiated form and the template arguments of every
+   enclosing function or class specialization. The enclosing function's
+   body is not reached: system code given a local class or closure can name
+   only its members (traversed, captures included), and reaching `main`
+   whenever any lambda in it is passed to `std::sort` would quarantine
+   every template used in `main` (measured: all atl gains lost)
+   (`make<H<int>>()` returning a local class with `using value_type = T`;
+   `template<class T, class U = H<int>> U API::value = U(0);`).
    Every user declaration, type and template referenced anywhere in that text
    becomes reachable, to a fixpoint; a dependent name (`T::x`, `t.f()`,
    `typename T::type`, `T::template X`, unresolved calls) reaches every user
@@ -3087,12 +3103,15 @@ C++20, CMake ≥ 3.24, exactly one pinned LLVM version, no compatibility layer.
   specialization or template argument passed to `std::vector`, a derived
   class in R, an `auto` return, a dependent system call, a category trait
   argument, a body reference from a class in R, a variable-template partial
-  specialization, an explicit member specialization, and the eight Codex
+  specialization, an explicit member specialization, and the ten Codex
   review counterexamples (round 1: template parameter default, unused
   partial specialization, callback body; round 2: explicit function-template
   and variable-template specializations; round 3: a reachable template's
   guide return type, `std::tuple_element<0, API>`, plus a `std::hash<API>`
-  case; each compiled with GCC against its
+  case; round 4: a local class of a function-template specialization and an
+  out-of-class member variable-template head (analysis only: GCC 15.2
+  rejects that judge program), plus six own `adv-*` cases of the same
+  family; each compiled with GCC against its
   judge-only header, original and pruned exit statuses compared)
   (quarantined); aggregate-capable, undefined and dependent-base
   classes (kept); macro, macro-argument and lambda guides (kept); a system

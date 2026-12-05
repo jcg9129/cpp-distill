@@ -3535,9 +3535,43 @@ struct GuideReach {
     return false;
   }
   void fail(std::string why) { if (unresolved.empty()) unresolved = std::move(why); }
+  // The traversal model (Codex round 4): a reached declaration brings every
+  // redeclaration (each with its own template head, defaults, constraints,
+  // specifiers and initializer), its described template's redeclarations,
+  // and, when nested in a function, that function and its specializations.
+  // Templates are traversed with all instantiations Clang formed.
   void schedule(const Decl* d) {
     if (!d || !a.user(d->getLocation())) return;
     if (seen.insert(d).second) work.push_back(d);
+    expand(d);
+  }
+  std::set<const Decl*> expanded;
+  void expand(const Decl* d) {
+    if (!d || !expanded.insert(d).second) return;
+    for (const auto* redecl : d->redecls()) if (redecl != d) schedule(redecl);
+    const TemplateDecl* described = nullptr;
+    if (const auto* f = dyn_cast<FunctionDecl>(d)) described = f->getDescribedFunctionTemplate();
+    else if (const auto* v = dyn_cast<VarDecl>(d)) described = v->getDescribedVarTemplate();
+    else if (const auto* r = dyn_cast<CXXRecordDecl>(d)) described = r->getDescribedClassTemplate();
+    else if (const auto* alias = dyn_cast<TypeAliasDecl>(d)) described = alias->getDescribedAliasTemplate();
+    if (described) templateDecl(described);
+    if (const auto* t = dyn_cast<RedeclarableTemplateDecl>(d)) {
+      for (const auto* redecl : t->redecls()) if (redecl != d) schedule(redecl);
+      if (!isa<ClassTemplateDecl>(t)) schedule(t->getCanonicalDecl());
+    }
+    // A declaration nested in a function (local class, closure, static
+    // local) is reached with the template arguments of every enclosing
+    // function or class specialization (the instantiated nested declaration
+    // carries them too and is traversed as well). The enclosing function's
+    // body is not reachable through a nested type: system code can name
+    // only its members, which are traversed.
+    if (d->getParentFunctionOrMethod())
+      for (const DeclContext* c = d->getDeclContext(); c && !c->isFileContext(); c = c->getParent()) {
+        if (const auto* f = dyn_cast<FunctionDecl>(c)) {
+          if (const auto* args = f->getTemplateSpecializationArgs()) for (const auto& arg : args->asArray()) argument(arg);
+        } else if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(c))
+          for (const auto& arg : spec->getTemplateArgs().asArray()) argument(arg);
+      }
   }
   void record(const CXXRecordDecl* r) {
     if (!r) return;
@@ -3554,8 +3588,12 @@ struct GuideReach {
     if (const auto* t = r->getDescribedClassTemplate()) { templateDecl(t); return; }
     const auto* p = cast<CXXRecordDecl>(pattern(r));
     classes.insert(constructorPattern(r));
+    // Both the pattern and the concrete (instantiated local or member)
+    // class: the latter carries the enclosing specialization's arguments.
     schedule(p ? p : r);
+    if (p != r) schedule(r);
   }
+  std::set<const Decl*> templatesExpanded;
   // traversed: the template is being traversed inline as a member.
   void templateDecl(const TemplateDecl* t, bool traversed = false) {
     if (!t) return;
@@ -3564,8 +3602,9 @@ struct GuideReach {
       if (!a.user(c->getLocation())) return;
       const auto* key = constructorPattern(c->getTemplatedDecl());
       templates.insert(key); classes.insert(key);
-      if (!seen.insert(c->getCanonicalDecl()).second) return;
-      if (!traversed) work.push_back(c->getCanonicalDecl());
+      if (!templatesExpanded.insert(c->getCanonicalDecl()).second) return;
+      if (!traversed && seen.insert(c->getCanonicalDecl()).second) work.push_back(c->getCanonicalDecl());
+      for (const auto* redecl : c->redecls()) expand(redecl);
       llvm::SmallVector<ClassTemplatePartialSpecializationDecl*,4> partials;
       const_cast<ClassTemplateDecl*>(c)->getPartialSpecializations(partials);
       for (const auto* partial : partials) { classes.insert(constructorPattern(partial)); schedule(partial); }
@@ -3573,8 +3612,12 @@ struct GuideReach {
         if (spec->isExplicitSpecialization() || spec->isExplicitInstantiationOrSpecialization()) schedule(spec);
     } else if (isa<TemplateTemplateParmDecl>(t)) return;
     else if (const auto* f = dyn_cast<FunctionTemplateDecl>(t)) function(f->getTemplatedDecl());
-    else if (const auto* parent = dyn_cast<CXXRecordDecl>(t->getDeclContext())) record(parent); // member alias/variable template
-    else schedule(t); // alias, variable and concept templates
+    else {
+      // Member alias/variable templates come with their class, and all
+      // their own redeclarations (out-of-class heads) with themselves.
+      if (const auto* parent = dyn_cast<CXXRecordDecl>(t->getDeclContext())) record(parent);
+      schedule(t);
+    }
   }
   void templateName(TemplateName n) {
     if (const auto* d = n.getAsTemplateDecl()) { templateDecl(d); return; }
@@ -3628,8 +3671,13 @@ struct GuideReach {
     if (const auto* f = dyn_cast<FunctionDecl>(d)) { function(f); return; }
     if (!a.user(d->getLocation())) return;
     if (isa<NamespaceDecl,NamespaceAliasDecl,LabelDecl,TemplateTypeParmDecl,NonTypeTemplateParmDecl>(d)) return;
-    // Locals and parameters are traversed with their function.
-    if (d->getDeclContext()->isFunctionOrMethod()) return;
+    // Locals and parameters come with their function (and its specializations).
+    // Locals and parameters: their types (the expressions using them are
+    // traversed where they occur); the enclosing body is not nameable.
+    if (d->getDeclContext()->isFunctionOrMethod()) {
+      if (const auto* v = dyn_cast<ValueDecl>(d)) type(v->getType());
+      return;
+    }
     if (const auto* e = dyn_cast<EnumConstantDecl>(d)) { decl(cast<Decl>(e->getDeclContext())); return; }
     if (const auto* spec = dyn_cast<VarTemplateSpecializationDecl>(d)) {
       if (explicitSpecialization(spec)) specialization(spec); // its own type and initializer
@@ -3650,7 +3698,9 @@ struct GuideReach {
     if (!f) return;
     // An explicit specialization has its own signature and body.
     if (a.user(f->getLocation()) && explicitSpecialization(f)) specialization(f);
-    if (const auto* t = f->getPrimaryTemplate()) { templateDecl(t); return; }
+    if (const auto* t = f->getPrimaryTemplate()) templateDecl(t); // traversed with its instantiations
+    if (a.user(f->getLocation()) && f->getTemplateInstantiationPattern()) schedule(f); // the instance itself
+    if (f->getPrimaryTemplate()) return;
     if (const auto* p = f->getTemplateInstantiationPattern()) f = p;
     if (const auto* from = f->getInstantiatedFromMemberFunction()) f = from;
     if (!a.user(f->getLocation())) return;
@@ -3676,20 +3726,21 @@ struct GuideReach {
     return {};
   }
 };
-// Traverses one reachable declaration whole (patterns, not instantiations,
-// whose concrete arguments are reached separately).
+// Traverses one reachable declaration whole: every pattern and every
+// instantiation Clang formed of it.
 class ReachTraversal final : public RecursiveASTVisitor<ReachTraversal> {
   GuideReach& r;
   const Decl* root;
 public:
   ReachTraversal(GuideReach& reach, const Decl* d) : r(reach), root(d) {}
-  bool shouldVisitTemplateInstantiations() const { return false; }
+  bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
   bool shouldVisitLambdaBody() const { return true; }
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
     // Separately scheduled out-of-line pieces keep their own traversal.
     if (d != root) {
+      r.seen.insert(d); // traversed inline here, not again on its own
       if (const auto* f = dyn_cast<FunctionDecl>(d)) r.function(f);
       if (const auto* t = dyn_cast<FunctionTemplateDecl>(d)) r.function(t->getTemplatedDecl());
     }
@@ -3712,7 +3763,13 @@ public:
   bool VisitCXXDeleteExpr(CXXDeleteExpr* e) { r.decl(e->getOperatorDelete()); return true; }
   bool VisitLambdaExpr(LambdaExpr* e) { r.record(e->getLambdaClass()); return true; }
   bool VisitConceptSpecializationExpr(ConceptSpecializationExpr* e) { r.decl(e->getNamedConcept()); return true; }
-  bool VisitDecl(Decl* d) { r.related(d); return true; }
+  bool VisitDecl(Decl* d) {
+    // Traversed here: mark it, then bring its other forms (redeclarations,
+    // described template, enclosing function) and its specializations.
+    if (!isa<TranslationUnitDecl,NamespaceDecl>(d)) { r.seen.insert(d); r.expand(d); }
+    r.related(d);
+    return true;
+  }
   bool VisitUsingShadowDecl(UsingShadowDecl* d) { r.decl(d->getTargetDecl()); return true; }
   bool VisitUsingEnumDecl(UsingEnumDecl* d) { r.decl(d->getEnumDecl()); return true; }
   bool VisitUnresolvedUsingValueDecl(UnresolvedUsingValueDecl* d) { r.name(d->getDeclName().getAsString()); return true; }

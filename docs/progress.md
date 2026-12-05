@@ -2383,3 +2383,16 @@ declaration in a system namespace is a root; `using enum` is followed.
 Fixtures: a reachable template's guide return type, std::tuple_element and
 std::hash (GCC judge-header oracle). All 13 suites pass; atl unchanged
 (72,575 / 61,494 / 49,047, 17/18/11 guides removed, GCC 15/Clang 22 ok).
+
+Revision after Codex round 4 (on `d21edef`): the traversal model changed
+instead of a fifth patch. Every reached or traversed declaration brings all
+its redeclarations and its described template's (each head with defaults);
+templates are traversed with every instantiation as well as the pattern;
+nested declarations bring their instantiated form and the template
+arguments of enclosing specializations. Reaching the enclosing function body
+(as first tried) made `main` reachable through any lambda passed to
+`std::sort` and removed every atl guide (72,575 -> 79,319); it was narrowed
+to arguments, with fixtures for both directions. Codex's two cases and six
+own `adv-*` cases are worker fixtures (GCC judge oracle; the out-of-class
+member variable-template default is analysis-only, GCC 15.2 rejects the
+judge program). atl unchanged: 72,575 / 61,494 / 49,047.
