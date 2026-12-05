@@ -283,6 +283,10 @@ struct Analysis {
   const std::set<std::string,std::less<>> adlNames;
   std::set<std::string,std::less<>> opaqueTraitNames;
   mutable std::map<const Decl*,bool> opaqueTraits;
+  // The builtin integer type each standard integer typedef's predefine
+  // (__UINT32_TYPE__ for uint32_t, ...) spells in this parse (§4.7
+  // target-equal facts). A library typedef resolves only to this type.
+  std::map<std::string,QualType,std::less<>> predefinedIntegers;
   // Diagnostic state is deliberately separate from every discovery set/cache.
   struct TraceOrigin {
     const Decl* declaration = nullptr;
@@ -388,6 +392,46 @@ struct Analysis {
            row.classifier == "transform" || row.classifier == "opaque")) opaqueTraitNames.insert(row.name);
     const auto* value = std::getenv("DISTILL_D3G_TRACE");
     tracing = value && std::string_view(value) == "1";
+    predefinedIntegerTypes(c.getPreprocessor().getPredefines());
+  }
+  void predefinedIntegerTypes(std::string_view predefines) {
+    static const std::pair<const char*,const char*> names[] = {
+      {"int8_t","__INT8_TYPE__"}, {"uint8_t","__UINT8_TYPE__"}, {"int16_t","__INT16_TYPE__"}, {"uint16_t","__UINT16_TYPE__"},
+      {"int32_t","__INT32_TYPE__"}, {"uint32_t","__UINT32_TYPE__"}, {"int64_t","__INT64_TYPE__"}, {"uint64_t","__UINT64_TYPE__"},
+      {"size_t","__SIZE_TYPE__"}, {"ptrdiff_t","__PTRDIFF_TYPE__"}, {"intmax_t","__INTMAX_TYPE__"}};
+    for (const auto& [typedefName,macro] : names) {
+      // The first definition is Clang's builtin one; a command-line -D/-U of
+      // a compared name already disables target-equal facts.
+      const std::string prefix = std::string("#define ") + macro + " ";
+      std::size_t at = predefines.starts_with(prefix) ? 0 : predefines.find("\n" + prefix);
+      if (at == std::string_view::npos) continue;
+      if (at != 0) ++at;
+      auto end = predefines.find('\n',at);
+      std::istringstream words(std::string(predefines.substr(at + prefix.size(),end == std::string_view::npos ? std::string_view::npos : end - at - prefix.size())));
+      std::vector<std::string> spec;
+      for (std::string w; words >> w;) spec.push_back(w);
+      // Same normalization as the target-equal comparison: plain char stays
+      // distinct; otherwise `signed` and a redundant `int` are dropped.
+      if (std::find(spec.begin(),spec.end(),"char") == spec.end()) {
+        std::erase(spec,"signed");
+        if (spec.size() > 1) std::erase(spec,"int");
+        if (spec.empty()) spec.push_back("int");
+      }
+      std::sort(spec.begin(),spec.end());
+      using V = std::vector<std::string>;
+      QualType t;
+      if (spec == V{"int"}) t = ast.IntTy;
+      else if (spec == V{"unsigned"}) t = ast.UnsignedIntTy;
+      else if (spec == V{"long"}) t = ast.LongTy;
+      else if (spec == V{"long","unsigned"}) t = ast.UnsignedLongTy;
+      else if (spec == V{"long","long"}) t = ast.LongLongTy;
+      else if (spec == V{"long","long","unsigned"}) t = ast.UnsignedLongLongTy;
+      else if (spec == V{"short"}) t = ast.ShortTy;
+      else if (spec == V{"short","unsigned"}) t = ast.UnsignedShortTy;
+      else if (spec == V{"char","signed"}) t = ast.SignedCharTy;
+      else if (spec == V{"char","unsigned"}) t = ast.UnsignedCharTy;
+      if (!t.isNull()) predefinedIntegers.emplace(typedefName,t);
+    }
   }
   void seed(const Decl* d, bool specification = false) {
     if (d && user(d->getLocation())) {
@@ -1372,6 +1416,27 @@ public:
 struct Portable {
   Analysis& a;
   bool category = false, pure = false, categoryOnly = true, arithmetic = false, sizeOperand = false, opaque = false;
+  // Identity mode (§4.7 identity operands): the type arguments of an
+  // identity row (is_same, same_as), through cv/ref/pointer/array/function
+  // types, user typedefs and user class template arguments. It admits plain
+  // char and std::string. identityOnly: every parameter recording happened
+  // in identity mode, so written sites may be certified in it.
+  bool identity = false, identityOnly = true;
+  // Inside a constraint (a user concept's constraint expression, a D3h
+  // conjunct), forming a specialization of a constrained template can fail
+  // substitution and make the constraint false instead of ill-formed, so the
+  // template's own constraints would decide the value (Codex 2026-12-05).
+  bool constraint = false;
+  bool unconstrained(const TemplateDecl* td) {
+    return !constraint || !td || !td->hasAssociatedConstraints() || fail("constrained template in a constraint");
+  }
+  // Clears identity mode for the current scope (expressions, other traits,
+  // alias templates, member lookups).
+  struct NoIdentity {
+    bool& flag; bool saved;
+    explicit NoIdentity(bool& f) : flag(f), saved(f) { flag = false; }
+    ~NoIdentity() { flag = saved; }
+  };
   // Only pattern checking can defer dependent static-member lookup. Every
   // valued/substituted expression must resolve and certify the actual member.
   bool deferMembers = false;
@@ -1387,7 +1452,7 @@ struct Portable {
   bool fail(std::string s) { if (reason.empty()) reason = "not portable: " + std::move(s); return false; }
   // Successful declaration proofs retain their parameter dependencies in this
   // classifier. Context is part of the key; no folded value is cached.
-  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool,bool,const Type*>;
+  using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool,bool,const Type*,bool,bool>;
   const Type* aliasContext = nullptr;
   std::map<const Type*,QualType> substitutions;
   std::set<Proof> active;
@@ -1408,7 +1473,7 @@ struct Portable {
   };
   template<class F> bool proof(const Decl* d, unsigned kind, F check) {
     Budget budget(*this); if (!budget) return false;
-    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque,deferMembers,aliasContext};
+    const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque,deferMembers,aliasContext,identity,constraint};
     if (const auto found = completed.find(key); found != completed.end()) {
       parameters.insert(found->second.begin(),found->second.end());
       return true;
@@ -1564,7 +1629,13 @@ struct Portable {
         const auto* td = spec.getTypePtr()->getTemplateName().getAsTemplateDecl();
         const auto* row = registry(td);
         if (td && !a.user(td->getLocation()) && !row) return fail("library trait " + td->getNameAsString());
+        if (td && a.user(td->getLocation()) && !unconstrained(td)) return false;
         const bool saved = category; if (row) category = row->classifier == "category";
+        // Registry rows set the mode for their arguments; alias templates and
+        // library templates other than identity rows clear it.
+        const bool savedIdentity = identity;
+        if (row) identity = row->classifier == "identity";
+        else if (!td || isa<TypeAliasTemplateDecl>(td)) identity = false;
         const bool savedOpaque = opaque;
         if (row && row->classifier != "container") opaque = row->classifier == "element";
         if (const auto* alias = dyn_cast_or_null<TypeAliasTemplateDecl>(td); alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
@@ -1610,7 +1681,7 @@ struct Portable {
           }
           ok = defaults(td,supplied);
         }
-        category = saved; opaque = savedOpaque; if (!ok) return false;
+        category = saved; opaque = savedOpaque; identity = savedIdentity; if (!ok) return false;
       }
       if (auto array = loc.getAs<ArrayTypeLoc>(); !array.isNull() && array.getSizeExpr() && !expr(array.getSizeExpr())) return false;
     }
@@ -1667,9 +1738,10 @@ struct Portable {
     if (!row) return fail("library trait " + d->getNameAsString());
     const bool saved = category; category = row->classifier == "category";
     const bool savedOpaque = opaque; opaque = false;
+    const bool savedIdentity = identity; identity = row->classifier == "identity";
     bool ok = true;
     for (const auto& arg : args) if (!written(arg)) { ok = false; break; }
-    category = saved; opaque = savedOpaque; return ok;
+    category = saved; opaque = savedOpaque; identity = savedIdentity; return ok;
   }
   bool projectsElement(QualType t) {
     Budget budget(*this); if (!budget) return false;
@@ -1742,17 +1814,20 @@ struct Portable {
   bool trait(const NamedDecl* d, llvm::ArrayRef<TemplateArgument> args) {
     const auto* row = registry(d);
     if (!row) return fail("library trait " + d->getNameAsString());
-    if (row->classifier == "container") return container(d,args);
-    if (row->classifier == "element") return element(d,args);
+    if (row->classifier == "container" || row->classifier == "element") {
+      NoIdentity scope(identity);
+      return row->classifier == "container" ? container(d,args) : element(d,args);
+    }
     const bool saved = category;
     category = row->classifier == "category";
     const bool savedOpaque = opaque; opaque = false;
+    const bool savedIdentity = identity; identity = row->classifier == "identity";
     bool ok = true;
     for (const auto& arg : args) if (!argument(arg)) { ok = false; break; }
     if (ok && row->classifier == "base") for (const auto& arg : args)
       if (arg.getKind() == TemplateArgument::Type) if (auto* record = arg.getAsType()->getAsCXXRecordDecl())
         if (!bases(record)) { ok = false; break; }
-    category = saved; opaque = savedOpaque; return ok;
+    category = saved; opaque = savedOpaque; identity = savedIdentity; return ok;
   }
   bool bases(const CXXRecordDecl* record) {
     Budget budget(*this); if (!budget) return false;
@@ -1765,9 +1840,38 @@ struct Portable {
       return true;
     });
   }
+  // Namespace std itself (looking through inline namespaces such as __cxx11
+  // or __1 and linkage specifications), never a nested library namespace.
+  static bool standardNamespace(const DeclContext* c) {
+    while (c && (isa<LinkageSpecDecl>(c) || (isa<NamespaceDecl>(c) && cast<NamespaceDecl>(c)->isInline()))) c = c->getParent();
+    const auto* ns = dyn_cast_or_null<NamespaceDecl>(c);
+    return ns && ns->getName() == "std" && ns->getParent()->getRedeclContext()->isTranslationUnit();
+  }
+  static bool standardScope(const Decl* d) {
+    const auto* c = d->getDeclContext();
+    while (c && isa<LinkageSpecDecl>(c)) c = c->getParent();
+    return (c && c->isTranslationUnit()) || standardNamespace(d->getDeclContext());
+  }
+  // std::string: basic_string<char, char_traits<char>, allocator<char>>,
+  // each a class template of namespace std ([string.syn]).
+  static bool standardSpecialization(QualType t, llvm::StringRef name, unsigned arity) {
+    const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(t.isNull() ? nullptr : t.getCanonicalType()->getAsCXXRecordDecl());
+    if (!spec || spec->getName() != name || !standardNamespace(spec->getSpecializedTemplate()->getDeclContext())) return false;
+    const auto& args = spec->getTemplateArgs();
+    if (args.size() != arity) return false;
+    for (unsigned i = 0; i < arity; ++i) if (args[i].getKind() != TemplateArgument::Type) return false;
+    const auto* c = args[0].getAsType().getCanonicalType()->getAs<BuiltinType>();
+    return c && (c->getKind() == BuiltinType::Char_S || c->getKind() == BuiltinType::Char_U) && !args[0].getAsType().getCanonicalType().hasQualifiers();
+  }
+  static bool standardString(QualType t) {
+    if (t.isNull() || !standardSpecialization(t,"basic_string",3)) return false;
+    const auto& args = cast<ClassTemplateSpecializationDecl>(t.getCanonicalType()->getAsCXXRecordDecl())->getTemplateArgs();
+    return standardSpecialization(args[1].getAsType(),"char_traits",1) && standardSpecialization(args[2].getAsType(),"allocator",1);
+  }
   bool sourceQualifier(NestedNameSpecifierLoc loc) {
     auto t = loc.getAsTypeLoc();
     if (t.isNull()) return true;
+    NoIdentity scope(identity); // A member lookup, not an identity operand.
     if (!sourceLoc(t)) return false;
     if (const auto* r = t.getType()->getAsCXXRecordDecl(); r && a.user(r->getLocation())) return bases(r);
     return true;
@@ -1852,12 +1956,13 @@ struct Portable {
     if (const auto* p = dyn_cast<TemplateTypeParmType>(raw)) {
       if (!p->getDecl()) return fail("type provenance unavailable");
       parameters.insert(p->getDecl());
-      categoryOnly &= category; return true;
+      categoryOnly &= category; identityOnly &= identity; return true;
     }
     if (const auto* predefined = dyn_cast<PredefinedSugarType>(raw))
       return (a.model.discardedArmsTargetEqual && type(predefined->desugar())) || fail("integer width");
     if (const auto* dep = dyn_cast<DependentNameType>(raw)) {
       if (dep->getIdentifier() && dep->getIdentifier()->getName() == "value_type" && dep->getQualifier().getAsType()) {
+        NoIdentity scope(identity);
         return elementInput(QualType(dep->getQualifier().getAsType(),0));
       }
       return fail("dependent member type");
@@ -1873,6 +1978,7 @@ struct Portable {
       if (!a.user(decl->getLocation())) {
         const auto name = decl->getNameAsString();
         if (name == "value_type") {
+          NoIdentity scope(identity);
           const auto* owner = dyn_cast<ClassTemplateSpecializationDecl>(decl->getDeclContext());
           const auto* row = owner ? registry(owner->getSpecializedTemplate()) : nullptr;
           if (row && row->classifier == "container") {
@@ -1881,24 +1987,40 @@ struct Portable {
             opaque = saved; return ok;
           }
         }
-        if (a.model.discardedArmsTargetEqual && (name == "size_t" || name == "ptrdiff_t" || name == "intmax_t" ||
-              name == "int64_t" || name == "uint64_t" || name == "int32_t")) {
-          const auto* b = decl->getUnderlyingType()->getAs<BuiltinType>();
-          return b && integer(decl->getUnderlyingType().getCanonicalType());
-        }
+        // Standard integer typedefs (§4.7 target-equal facts): declared at
+        // global scope or in std, and exactly the builtin type this parse's
+        // own predefine spells, which target-equal facts compare with the
+        // judge's. Any other library typedef stays tainted.
+        if (a.model.discardedArmsTargetEqual && standardScope(decl))
+          if (const auto found = a.predefinedIntegers.find(name); found != a.predefinedIntegers.end()) {
+            const auto canonical = decl->getUnderlyingType().getCanonicalType();
+            if (!a.ast.hasSameType(canonical,found->second)) return fail("library typedef " + name);
+            return integer(canonical);
+          }
+        if (identity && name == "string" && standardNamespace(decl->getDeclContext()) &&
+            standardString(decl->getUnderlyingType())) return true;
         if (category && (name == "int8_t" || name == "uint8_t" || name == "int16_t" || name == "uint16_t" ||
                          name == "int32_t" || name == "uint32_t" || name == "int64_t" || name == "uint64_t"))
           return type(decl->getUnderlyingType().getCanonicalType());
         return fail("library typedef " + name);
       }
-      return proof(decl,0,[&] { return memberSelection(decl->getDeclContext()) && sourceType(decl->getTypeSourceInfo()); });
+      // A member typedef is a member lookup: its type is checked outside
+      // identity mode.
+      const bool savedIdentity = identity; if (decl->getDeclContext()->isRecord()) identity = false;
+      const bool ok = proof(decl,0,[&] { return memberSelection(decl->getDeclContext()) && sourceType(decl->getTypeSourceInfo()); });
+      identity = savedIdentity; return ok;
     }
     if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
       templateName(spec->getTemplateName());
       auto* td = spec->getTemplateName().getAsTemplateDecl();
       if (!td) return fail("dependent type");
       if (!a.user(td->getLocation())) return trait(td,spec->template_arguments());
+      if (!unconstrained(td)) return false;
       const auto* alias = dyn_cast<TypeAliasTemplateDecl>(td);
+      // An alias body may use its parameters in expressions: alias template
+      // arguments and the alias proof are checked outside identity mode.
+      const bool savedIdentity = identity; if (alias) identity = false;
+      struct Restore { bool& f; bool v; ~Restore() { f = v; } } restoreIdentity{identity,savedIdentity};
       const bool savedOpaque = opaque;
       if (alias && projectsElement(alias->getTemplatedDecl()->getUnderlyingType())) opaque = true;
       bool argumentsOK = true;
@@ -1919,7 +2041,7 @@ struct Portable {
       return true;
     }
     if (const auto* p = dyn_cast<SubstTemplateTypeParmType>(raw)) {
-      parameters.insert(p->getReplacedParameter()); categoryOnly &= category;
+      parameters.insert(p->getReplacedParameter()); categoryOnly &= category; identityOnly &= identity;
       return type(p->getReplacementType());
     }
     if (const auto* p = dyn_cast<ParenType>(raw)) return type(p->getInnerType());
@@ -1929,6 +2051,9 @@ struct Portable {
       if (sizeOperand && a.model.discardedArmsTargetEqual &&
           (b->getKind() == BuiltinType::LongDouble || b->getKind() == BuiltinType::Char_S ||
            b->getKind() == BuiltinType::Char_U || b->getKind() == BuiltinType::WChar_S || b->getKind() == BuiltinType::WChar_U)) return true;
+      // Plain char is distinct from signed char and unsigned char on every
+      // implementation ([basic.fundamental]); only its signedness varies.
+      if (identity && (b->getKind() == BuiltinType::Char_S || b->getKind() == BuiltinType::Char_U)) return true;
       switch (b->getKind()) {
       case BuiltinType::Void: case BuiltinType::NullPtr: case BuiltinType::Bool:
       case BuiltinType::Char8: case BuiltinType::Char16: case BuiltinType::Char32:
@@ -1960,13 +2085,18 @@ struct Portable {
     }
     if (const auto* r = dyn_cast<RecordType>(raw)) {
       if (!a.user(r->getDecl()->getLocation())) {
+        if (identity && standardString(t)) return true;
         if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
-          if (const auto* row = registry(spec->getSpecializedTemplate()); row && row->classifier == "container")
+          if (const auto* row = registry(spec->getSpecializedTemplate()); row && row->classifier == "container") {
+            NoIdentity scope(identity);
             return container(spec->getSpecializedTemplate(),spec->getTemplateArgs().asArray());
+          }
         return fail("library type");
       }
-      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
+      if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl())) {
+        if (!unconstrained(spec->getSpecializedTemplate())) return false;
         for (const auto& arg : spec->getTemplateArgs().asArray()) if (!argument(arg)) return false;
+      }
       enclosingParameters(r->getDecl());
       return true;
     }
@@ -2027,6 +2157,7 @@ struct Portable {
   }
   bool expr(const Expr* e) {
     Budget budget(*this); if (!budget) return false;
+    NoIdentity scope(identity);
     if (!e) return fail("expression");
     if (a.macro(e->getSourceRange())) return fail("macro");
     if (auto r = a.range(e->getSourceRange()); r && a.crosses(*r)) return fail("macro");
@@ -2166,6 +2297,7 @@ struct Portable {
       if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(decl)) {
         if (!a.user(v->getLocation()))
           return traitSpelling(v->getSpecializedTemplate(),d->template_arguments()) && trait(v->getSpecializedTemplate(),v->getTemplateArgs().asArray());
+        if (!unconstrained(v->getSpecializedTemplate())) return false;
         for (const auto& arg : d->template_arguments()) if (!written(arg)) return false;
         if (!defaults(v->getSpecializedTemplate(),d->getNumTemplateArgs())) return false;
       }
@@ -2193,7 +2325,11 @@ struct Portable {
       if (spelling) for (const auto& arg : spelling->arguments()) if (!written(arg)) return false;
       if (!defaults(decl,spelling ? spelling->getNumTemplateArgs() : 0)) return false;
       for (const auto& arg : conceptExpr->getTemplateArguments()) if (!argument(arg)) return false;
-      return proof(decl,3,[&] { return expr(decl->getConstraintExpr()); });
+      return proof(decl,3,[&] {
+        const bool saved = constraint; constraint = true;
+        const bool ok = expr(decl->getConstraintExpr());
+        constraint = saved; return ok;
+      });
     }
     if (const auto* call = dyn_cast<CallExpr>(e)) {
       auto* f = call->getDirectCallee();
@@ -2211,12 +2347,17 @@ struct Portable {
     if (const auto* lookup = dyn_cast<UnresolvedLookupExpr>(e)) {
       if (lookup->getNumDecls() != 1 || !lookup->hasExplicitTemplateArgs()) return fail("unresolved lookup");
       auto* decl = *lookup->decls_begin();
+      // A user variable template with dependent arguments (in a pattern or a
+      // concept's constraint) is certified like a user concept: its written
+      // arguments and defaults, and its pattern initializer.
+      if (const auto* vt = dyn_cast<VarTemplateDecl>(decl); vt && a.user(vt->getLocation())) return variableTemplate(vt,lookup);
       const auto* row = registry(decl);
-      if (!row) return fail("library trait " + decl->getNameAsString());
+      if (!row) return fail(a.user(decl->getLocation()) ? "unresolved lookup" : "library trait " + decl->getNameAsString());
       const bool saved = category; category = row->classifier == "category";
+      const bool savedIdentity = identity; identity = row->classifier == "identity";
       bool ok = true;
       for (const auto& arg : lookup->template_arguments()) if (!written(arg)) { ok = false; break; }
-      category = saved; return ok;
+      category = saved; identity = savedIdentity; return ok;
     }
     if (const auto* dep = dyn_cast<DependentScopeDeclRefExpr>(e)) {
       if (dependentLimit(dep)) return true;
@@ -2240,6 +2381,27 @@ struct Portable {
       return fail("dependent member access");
     }
     return fail(isa<RequiresExpr>(e) ? "requires-expression" : isa<LambdaExpr>(e) ? "lambda" : std::string("expression ") + e->getStmtClassName());
+  }
+  bool variableTemplate(const VarTemplateDecl* vt, const UnresolvedLookupExpr* lookup) {
+    for (const auto& arg : lookup->template_arguments()) if (!written(arg)) return false;
+    if (!defaults(vt,lookup->getNumTemplateArgs())) return false;
+    const auto* primary = vt->getCanonicalDecl();
+    while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
+    llvm::SmallVector<VarTemplatePartialSpecializationDecl*,4> partials;
+    const_cast<VarTemplateDecl*>(primary)->getPartialSpecializations(partials);
+    if (!partials.empty() || primary->isMemberSpecialization()) return fail("variable template specialization");
+    if (primary->hasAssociatedConstraints()) return fail("constrained variable template");
+    for (const auto* spec : primary->specializations())
+      if (spec->getSpecializationKind() == TSK_ExplicitSpecialization) return fail("variable template specialization");
+    const VarDecl* pattern = primary->getTemplatedDecl();
+    if (!pattern->isConstexpr() || !pattern->getInit() || !pattern->getTypeSourceInfo() ||
+        pattern->getTypeSourceInfo()->getType()->getContainedAutoType()) return fail("variable");
+    // No member deferral: a concept's constraint has no instances to defer to.
+    const bool savedDefer = deferMembers; deferMembers = false;
+    const bool ok = proof(pattern,6,[&] {
+      return memberSelection(pattern->getDeclContext()) && sourceInteger(pattern->getTypeSourceInfo()) && expr(pattern->getInit());
+    });
+    deferMembers = savedDefer; return ok;
   }
   bool stmt(const Stmt* s) {
     Budget budget(*this); if (!budget) return false;
@@ -2335,11 +2497,11 @@ struct Portable {
     const auto* s = dyn_cast_or_null<ClassTemplateSpecializationDecl>(site.deduced->getAsCXXRecordDecl());
     return s ? ctadSite(site,s) : ctadFail("deduced type");
   }
-  std::set<std::tuple<const void*,bool,bool>> ctadActive;
-  std::map<std::tuple<const void*,bool,bool>,std::set<const Decl*>> ctadCompleted;
+  std::set<std::tuple<const void*,bool,bool,bool,bool>> ctadActive;
+  std::map<std::tuple<const void*,bool,bool,bool,bool>,std::set<const Decl*>> ctadCompleted;
   bool ctadSite(const CtadAttempt& site, const ClassTemplateSpecializationDecl* s) {
     Budget budget(*this); if (!budget) return false;
-    const std::tuple<const void*,bool,bool> key{site.node,category,a.model.discardedArmsTargetEqual};
+    const std::tuple<const void*,bool,bool,bool,bool> key{site.node,category,a.model.discardedArmsTargetEqual,identity,constraint};
     if (const auto found = ctadCompleted.find(key); found != ctadCompleted.end()) {
       parameters.insert(found->second.begin(),found->second.end());
       return true;
@@ -2788,13 +2950,13 @@ struct Portable {
     return true;
   }
   // N3: provenance of a restrictable specialization at the given positions.
-  using AtKey = std::tuple<const Decl*,std::set<unsigned>,bool,bool>;
+  using AtKey = std::tuple<const Decl*,std::set<unsigned>,bool,bool,bool,bool>;
   std::set<AtKey> atActive, atCompleted;
   bool provenanceAt(const ClassTemplateSpecializationDecl* s, const std::set<unsigned>& positions) {
     Budget budget(*this); if (!budget) return false;
     if (!restrictable(s)) return provenance(s);
     if (positions.empty()) return true;
-    const AtKey key{s->getCanonicalDecl(),positions,category,a.model.discardedArmsTargetEqual};
+    const AtKey key{s->getCanonicalDecl(),positions,category,a.model.discardedArmsTargetEqual,identity,constraint};
     if (atCompleted.contains(key)) return true;
     if (!atActive.insert(key).second) return fail("certification cycle");
     const auto result = provenanceAtCheck(s,positions);
@@ -3219,11 +3381,12 @@ void decide(Analysis& a) {
             Portable resolved(a); resolved.deferredMembers = portable.deferredMembers; resolved.deferredPatterns = portable.deferredPatterns;
             if (!resolved.expr(i.stmt->getCond())) { reason = resolved.reason; break; }
             portable.parameters.insert(resolved.parameters.begin(),resolved.parameters.end());
-            portable.categoryOnly &= resolved.categoryOnly;
+            portable.categoryOnly &= resolved.categoryOnly; portable.identityOnly &= resolved.identityOnly;
           }
         }
         if (reason.empty() && !portable.parameters.empty()) {
-          portable.category = portable.categoryOnly; portable.deferMembers = false;
+          portable.category = portable.categoryOnly; portable.identity = portable.identityOnly && !portable.categoryOnly;
+          portable.deferMembers = false;
           const auto needed = portable.parameters;
           for (const auto& i : instances) if (i.value >= 0)
             if (!portable.contextsProvenance(i.contexts,needed)) { reason = portable.reason; break; }
@@ -3646,7 +3809,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
         if (!range || a.macro(operand->getSourceRange()) || a.crosses(*range)) { operandReason = "macro or source directive"; return false; }
         ConjunctNames names(a,owner,own ? own->getTemplateParameters() : nullptr); names.TraverseStmt(operand);
         if (!names.reason.empty()) { operandReason = names.reason; return false; }
-        Portable portable(a); portable.deferMembers = true;
+        Portable portable(a); portable.deferMembers = true; portable.constraint = true;
         if (!portable.expr(operand)) { operandReason = portable.reason; return false; }
         bool memberParameter = false;
         if (own) for (const auto* param : *own->getTemplateParameters()) memberParameter |= portable.parameters.contains(param);
@@ -3658,6 +3821,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
         auto* requirement = new (a.ast) concepts::NestedRequirement(a.ast,operand,initial);
         for (auto* instance : instances) {
           Portable arguments(a); arguments.category = portable.categoryOnly;
+          arguments.identity = portable.identityOnly && !portable.categoryOnly;
           if (!portable.parameters.empty()) {
             std::vector<const Decl*> chain;
             for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext())) chain.push_back(r);

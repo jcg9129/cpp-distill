@@ -33,7 +33,7 @@ bool discardedArmsTargetEqual(const PruningModel& model, std::string_view predef
     "__SIZEOF_SHORT__", "__SIZEOF_INT__", "__SIZEOF_LONG__", "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__",
     "__SIZEOF_SIZE_T__", "__SIZEOF_WCHAR_T__", "__SIZEOF_FLOAT__", "__SIZEOF_DOUBLE__", "__SIZEOF_LONG_DOUBLE__",
     "__CHAR_BIT__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__INTMAX_TYPE__", "__INT64_TYPE__", "__UINT64_TYPE__",
-    "__INT32_TYPE__", "__WCHAR_TYPE__", "__CHAR16_TYPE__", "__CHAR32_TYPE__", "__CHAR_UNSIGNED__", "__SIZEOF_INT128__", "__BYTE_ORDER__"
+    "__INT32_TYPE__", "__UINT32_TYPE__", "__INT16_TYPE__", "__UINT16_TYPE__", "__INT8_TYPE__", "__UINT8_TYPE__", "__WCHAR_TYPE__", "__CHAR16_TYPE__", "__CHAR32_TYPE__", "__CHAR_UNSIGNED__", "__SIZEOF_INT128__", "__BYTE_ORDER__"
   };
   // Compare the format's dimensions and supported values, not decimal
   // renderings of floating constants or vendor-only conformance macros.
