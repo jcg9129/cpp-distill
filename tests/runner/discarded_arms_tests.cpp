@@ -41,10 +41,10 @@ int main(int argc, char** argv) {
     auto configuration = take(probeConfiguration(command,"D3g test",po));
     PruneWorkerOptions options; options.executable = std::filesystem::absolute(argv[1]); options.temporaryRoot = work.path;
     std::string inheritedGate; // Empty: the prepared model's own gate.
-    auto input = [&](const std::string& text, bool targetEqual = false, bool cpp23 = false) {
+    auto input = [&](const std::string& text, bool targetEqual = false, bool cpp23 = false, const Configuration* other = nullptr) {
       ResolveResult flat; flat.text = text;
       for (std::size_t i = 0, line = 1; i < text.size(); ++i) if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"original.hpp",line++});
-      auto m = take(preparePruning(configuration,{},flat));
+      auto m = take(preparePruning(other ? *other : configuration,{},flat));
       // Isolate the analysis from the pipeline's separately unit-tested gate.
       m.discardedArmsGate = "applied"; m.discardedArmsJudge = "GCC 15.2.0"; m.discardedArmsChecking = "Clang 22.1.8";
       if (!inheritedGate.empty()) m.inheritedCtadGate = inheritedGate;
@@ -607,8 +607,81 @@ int main(int argc, char** argv) {
     },"library typedef uint32_t");
     provenance("provenance: unmodelled include option",[&](PruningModel& m, const std::filesystem::path& root) {
       write(root / "inc/cstdint",vendorHeader); searchFirst(m,root / "inc");
-      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.commandIncludeRootsUnknown = true;
+      m.compilerSystemDirectories.push_back(pathToUtf8(root / "inc")); m.standardProvenanceRefused = true;
     },"library typedef uint32_t");
+    // Codex review of ee2ea78: the shortcut needs every command argument on a
+    // positive allowlist, no response file and no search-path environment;
+    // otherwise no compiler directory is recorded and every arm is kept.
+    { std::ofstream(work.path / "flags.rsp") << "-std=gnu++20\n"; }
+    const auto vendor = pathToUtf8(work.path / "vendor");
+    std::filesystem::create_directories(work.path / "empty-root");
+    std::filesystem::create_directories(work.path / "vendor/include");
+    { std::ofstream(work.path / "vendor/cstdint") << vendorHeader; std::ofstream(work.path / "vendor/include/cstdint") << vendorHeader; }
+    // expectRefused: the run refuses the shortcut (no compiler directory);
+    // a vendor directory never becomes a compiler directory, and its fake
+    // <cstdint> (searched first when `searchVendor`) never qualifies.
+    auto commandCase = [&](const std::string& name, std::vector<std::string> argv, bool refusedExpected, const char* environment = nullptr,
+                           bool searchVendor = false) {
+      std::optional<std::string> saved;
+      if (environment) if (const char* v = std::getenv(environment)) saved = v;
+      auto restore = [&] {
+        if (!environment) return;
+#ifndef _WIN32
+        if (saved) setenv(environment,saved->c_str(),1); else unsetenv(environment);
+#endif
+      };
+      try {
+#ifndef _WIN32
+        if (environment) setenv(environment,pathToUtf8(work.path / "vendor").c_str(),1);
+#endif
+        auto command = parseCompileCommand(argv,work.path);
+        if (!command.ok()) {
+          restore();
+          if (refusedExpected) { ++passed; std::cout << "PASS " << name << " (command rejected)\n"; }
+          else { ++failed; std::cerr << "FAIL " << name << ": " << command.error().message << '\n'; }
+          return;
+        }
+        auto probe = probeConfiguration(command.value(),name,po);
+        if (!probe.ok()) {
+          restore();
+          if (refusedExpected) { ++passed; std::cout << "PASS " << name << " (compiler rejected the command)\n"; }
+          else { ++failed; std::cerr << "FAIL " << name << ": " << probe.error().message << '\n'; }
+          return;
+        }
+        auto probed = std::move(probe.value());
+        auto m = input(vendorUse,true,false,&probed);
+        restore();
+        const bool refused = m.standardProvenanceRefused && m.compilerSystemDirectories.empty();
+        for (const auto& dir : m.compilerSystemDirectories)
+          if (std::error_code ec; std::filesystem::equivalent(pathFromUtf8(dir),work.path / "vendor",ec) || dir.find("vendor") != dir.npos)
+            throw Error{"command root recorded as a compiler directory: " + dir};
+        if (searchVendor) m.parseArgv.insert(m.parseArgv.begin(),{"-isystem",vendor});
+        m = take(extractPruning(m,options));
+        bool replaced = false;
+        for (const auto& arm : m.constexprArms) replaced |= arm.wouldRemove;
+        if (refused == refusedExpected && replaced == (!refusedExpected && !searchVendor)) { ++passed; std::cout << "PASS " << name << '\n'; }
+        else {
+          ++failed; std::cerr << "FAIL " << name << ": refused=" << refused << " replaced=" << replaced << '\n';
+          for (const auto& arm : m.constexprArms) std::cerr << "  " << arm.reason << '\n';
+          for (const auto& r : m.disabledReasons) std::cerr << "  " << r << '\n';
+        }
+      } catch (const Error& e) { restore(); ++failed; std::cerr << "FAIL " << name << ": " << e.message << '\n'; }
+    };
+    commandCase("allowlist: plain command (control)",{"g++","-std=gnu++20","-O2","-Wall","-DLOCAL","empty.cpp"},false);
+    commandCase("allowlist: -B vendor prefix",{"g++","-std=gnu++20","-B" + vendor + "/","empty.cpp"},true);
+    commandCase("allowlist: response file",{"g++","@flags.rsp","empty.cpp"},true);
+    commandCase("allowlist: -nostdinc++ with a vendor directory",{"g++","-std=gnu++20","-nostdinc++","-isystem",vendor,"empty.cpp"},true);
+    commandCase("allowlist: -I root with a fake cstdint",{"g++","-std=gnu++20","-I",vendor,"empty.cpp"},false,nullptr,true);
+    commandCase("allowlist: -isystem root with a fake cstdint",{"g++","-std=gnu++20","-isystem",vendor,"empty.cpp"},false,nullptr,true);
+    commandCase("allowlist: -isystem root without the fake header",{"g++","-std=gnu++20","-isystem",pathToUtf8(work.path / "empty-root"),"empty.cpp"},false);
+    commandCase("allowlist: sysroot-prefixed -I",{"g++","-std=gnu++20","-I=/vendor","empty.cpp"},true);
+    commandCase("allowlist: -stdlib",{"g++","-std=gnu++20","-stdlib=libc++","empty.cpp"},true);
+    commandCase("allowlist: -m64",{"g++","-std=gnu++20","-m64","empty.cpp"},true);
+    commandCase("allowlist: unknown option",{"g++","-std=gnu++20","-fno-strict-aliasing","empty.cpp"},true);
+    commandCase("allowlist: reserved -D",{"g++","-std=gnu++20","-D__UINT32_TYPE__=unsigned long","empty.cpp"},true);
+#ifndef _WIN32
+    commandCase("allowlist: CPATH",{"g++","-std=gnu++20","empty.cpp"},true,"CPATH");
+#endif
     systemTypedef("identity: string typedef outside std","#include <string>\nnamespace lib{typedef std::string string;}\n",
       "#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,lib::string>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef string");
     test("identity: wchar_t operand","#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,wchar_t>)return 0;else return 1;}int main(){return f<M>()!=1;}","extended or character type");

@@ -191,10 +191,12 @@ struct PruningModel {
   // The compiler's own system include directories as spelled in parseArgv
   // (no command -I/-isystem path); standard-library provenance for D3g.
   std::vector<std::string> compilerSystemDirectories;
-  // Every command -I/-isystem/-iquote root (absolute spelling); unknown when
-  // another include-search option is present (the shortcut is then off).
+  // Command -I/-iquote/-isystem roots the worker must never trust (absolute
+  // spelling; never among compilerSystemDirectories), and whether
+  // the shortcut is refused for this run (non-allowlisted command or profile
+  // option, response file, or search-path environment variable).
   std::vector<std::string> commandIncludeRoots;
-  bool commandIncludeRootsUnknown = false;
+  bool standardProvenanceRefused = false;
   MacroFacts judgeInitial; // Effective initial judge facts, not checking-compiler facts.
   std::optional<LiteralWidths> parseWidths; // Set by the worker from Clang's TargetInfo.
   bool judgeProfile = false, judgeComplete = false;

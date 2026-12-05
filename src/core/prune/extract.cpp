@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <cstdlib>
 #include <sstream>
 namespace distill {
 namespace {
@@ -22,6 +23,51 @@ bool supportedPragma(const Directive& d) {
   return t.size() == 2 && (t[1].text == "push_options" || t[1].text == "pop_options" || t[1].text == "reset_options");
 }
 } // namespace
+namespace {
+bool reservedMacro(std::string_view definition) {
+  const auto name = definition.substr(0,definition.find('='));
+  return name.empty() || name.find("__") != name.npos || (name.size() > 1 && name[0] == '_' && name[1] >= 'A' && name[1] <= 'Z');
+}
+// Options known to affect neither header search nor predefined integer types.
+bool provenanceFlag(std::string_view w) {
+  if (w.starts_with("-D") || w.starts_with("-U")) return w.size() > 2 && !reservedMacro(w.substr(2));
+  if (w.starts_with("-std=") && w.size() > 5) return true;
+  for (std::string_view x : {"-O", "-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Oz", "-g", "-g0", "-g1", "-g2", "-g3",
+                             "-w", "-pedantic", "-pedantic-errors", "-pipe", "-fno-exceptions", "-fno-rtti",
+                             "-static", "-static-libstdc++", "-static-libgcc", "-s", "-lm", "-lpthread", "-lstdc++"})
+    if (w == x) return true;
+  if (w.starts_with("-fdiagnostics-color=") || w.starts_with("-fmax-errors=")) return true;
+  if (w.size() > 2 && w.starts_with("-W") && w.find(',') == w.npos) {
+    const char c = w[2];
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+  }
+  return false;
+}
+} // namespace
+bool standardProvenanceCommand(const CompileCommand& command, const std::vector<std::string>& profileFlags) {
+  if (command.responseFile) return false;
+  for (const auto& a : command.args) {
+    if (a.classification == Class::input || a.classification == Class::controlled) continue;
+    if (a.option == "-D" || a.option == "-U") { if (a.value.empty() || reservedMacro(a.value)) return false; continue; }
+    // Command include roots with literal paths: the worker trusts a header
+    // only through a compiler search entry and rejects these roots.
+    if (a.option == "-I" || a.option == "-iquote" || a.option == "-isystem") {
+      if (a.value.empty() || a.value.starts_with("=") || a.value.starts_with("$")) return false;
+      continue;
+    }
+    if (a.spelling.size() != 1 || !provenanceFlag(a.spelling.front())) return false;
+  }
+  for (const auto& flag : profileFlags) if (!provenanceFlag(flag)) return false;
+  return true;
+}
+bool standardProvenanceEnvironment() {
+  // GCC reads these when the probe runs; any of them can add or move
+  // include directories or the compiler's own installation.
+  for (const char* name : {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
+                           "GCC_EXEC_PREFIX", "COMPILER_PATH", "SDKROOT", "GCC_ROOT"})
+    if (const char* value = std::getenv(name); value && *value) return true;
+  return false;
+}
 bool discardedArmsTargetEqual(const PruningModel& model, std::string_view predefines) {
   if (!model.judgeProfile) return false;
   std::istringstream lines(std::string{predefines});
@@ -164,24 +210,28 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
   auto add = [&](std::string flag, std::string value) { m.parseArgv.push_back(std::move(flag)); m.parseArgv.push_back(std::move(value)); };
   bool resource = false;
   // Standard-library provenance inputs (§4.7 target-equal facts and identity
-  // operands): the probe's system directories exactly as spelled in parseArgv
-  // plus the Clang resource directory standing in for GCC's internal one,
-  // and every command include root. The worker compares real paths and
-  // disables the shortcut when a command root overlaps a compiler directory.
-  m.compilerSystemDirectories.clear(); m.commandIncludeRoots.clear(); m.commandIncludeRootsUnknown = false;
-  for (const auto& a : c.command.args) {
-    if (a.option == "-I" || a.option == "-isystem" || a.option == "-iquote") {
-      if (a.value.empty() || a.value.starts_with("=") || a.value.starts_with("$")) m.commandIncludeRootsUnknown = true;
-      else m.commandIncludeRoots.push_back(pathToUtf8(c.command.cwd / pathFromUtf8(a.value)));
-    } else {
-      // Any other include-search option (-idirafter, -iprefix, -iwithprefix*,
-      // -imultilib, -iframework, -F, -nostdinc*, -I-) is not modelled here.
-      const auto& w = a.spelling.empty() ? a.option : a.spelling.front();
-      if ((w.starts_with("-i") && !w.starts_with("-include") && !w.starts_with("-imacros")) ||
-          w.starts_with("-nostdinc") || w == "-I-" || w.starts_with("-F") || w.starts_with("--include") ||
-          w.starts_with("-cxx-isystem")) m.commandIncludeRootsUnknown = true;
+  // operands): the probe's default system directories exactly as spelled in
+  // parseArgv plus the Clang resource directory standing in for GCC's
+  // internal one. Only when the user command and the profile flags are on
+  // the positive allowlist (standardProvenanceCommand) and no environment
+  // variable can change GCC's search; otherwise the shortcut is refused and
+  // no directory is recorded (Codex review of ee2ea78).
+  m.compilerSystemDirectories.clear(); m.commandIncludeRoots.clear();
+  m.standardProvenanceRefused = !standardProvenanceCommand(c.command,judge ? judge->flags : std::vector<std::string>{}) ||
+                                standardProvenanceEnvironment();
+  // Command -I/-iquote/-isystem roots are never compiler directories: the
+  // worker rejects files beneath them and disables the shortcut when one
+  // overlaps a compiler directory.
+  for (const auto& a : c.command.args) if (a.option == "-I" || a.option == "-iquote" || a.option == "-isystem")
+    m.commandIncludeRoots.push_back(pathToUtf8(c.command.cwd / pathFromUtf8(a.value)));
+  const auto commandRoot = [&](const std::filesystem::path& dir) {
+    for (const auto& root : m.commandIncludeRoots) {
+      std::error_code ec;
+      const auto a = c.command.cwd / dir, b = pathFromUtf8(root);
+      if ((std::filesystem::equivalent(a,b,ec) && !ec) || a.lexically_normal() == b.lexically_normal()) return true;
     }
-  }
+    return false;
+  };
   for (const auto& d : c.probe.searchLists.directories) {
     if (d.gccInternal) {
       if (!resource) {
@@ -191,13 +241,14 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
       resource = true; continue;
     }
     add(d.framework ? "-iframework" : d.kind == IncludeKind::quote ? "-iquote" : "-isystem", pathToUtf8(c.command.cwd / d.path));
-    if (d.kind != IncludeKind::quote && !d.framework)
+    if (d.kind != IncludeKind::quote && !d.framework && !commandRoot(d.path))
       m.compilerSystemDirectories.push_back(pathToUtf8(c.command.cwd / d.path));
   }
   if (!resource) {
     add("-isystem",std::string(pruningResourceDirectory) + "/include");
     m.compilerSystemDirectories.push_back(std::string(pruningResourceDirectory) + "/include");
   }
+  if (m.standardProvenanceRefused) m.compilerSystemDirectories.clear();
   // LLVM 23 cc1's CharIsSigned default is true even on unsigned-char
   // targets. Its driver supplies -fno-signed-char for those target defaults;
   // explicit signed char needs no option. Use the selected probe for defaults
@@ -289,7 +340,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
     auto model = parsePruningModel(r.stdoutText);
     if (!model.ok()) return disabled("invalid pruning worker result: " + model.error().message + context(&r));
     if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories ||
-        model.value().commandIncludeRoots != in.commandIncludeRoots || model.value().commandIncludeRootsUnknown != in.commandIncludeRootsUnknown || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
+        model.value().commandIncludeRoots != in.commandIncludeRoots || model.value().standardProvenanceRefused != in.standardProvenanceRefused || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
         model.value().sourceDirectives != in.sourceDirectives || model.value().includes != in.includes ||
         model.value().keepNames != in.keepNames || model.value().keepOffsets != in.keepOffsets || model.value().dialect != in.dialect ||
         model.value().unknownInUserCode != in.unknownInUserCode ||

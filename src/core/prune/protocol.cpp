@@ -126,7 +126,7 @@ struct Archive {
     field("text",x.text); field("dialect",x.dialect); field("families",x.families); field("unions",x.unions); field("generatedMarkers",x.generatedMarkers);
     field("sourceDirectives",x.sourceDirectives); field("lineMap",x.lineMap); field("annotations",x.annotations); field("keepOffsets",x.keepOffsets); field("keepNames",x.keepNames); field("expansions",x.expansions);
     field("systemEntities",x.systemEntities); field("systemUses",x.systemUses); field("includes",x.includes); field("disabledReasons",x.disabledReasons);
-    field("untranslatedOptions",x.untranslatedOptions); field("parseArgv",x.parseArgv); field("compilerSystemDirectories",x.compilerSystemDirectories); field("commandIncludeRoots",x.commandIncludeRoots); field("commandIncludeRootsUnknown",x.commandIncludeRootsUnknown); field("judgeInitial",x.judgeInitial); field("parseWidths",x.parseWidths); field("judgeProfile",x.judgeProfile);
+    field("untranslatedOptions",x.untranslatedOptions); field("parseArgv",x.parseArgv); field("compilerSystemDirectories",x.compilerSystemDirectories); field("commandIncludeRoots",x.commandIncludeRoots); field("standardProvenanceRefused",x.standardProvenanceRefused); field("judgeInitial",x.judgeInitial); field("parseWidths",x.parseWidths); field("judgeProfile",x.judgeProfile);
     field("judgeComplete",x.judgeComplete); field("unknownInUserCode",x.unknownInUserCode); field("positionUses",x.positionUses);
     field("shortenNames",x.shortenNames); field("assumeLibrarySpelledNames",x.assumeLibrarySpelledNames);
     field("shorteningExcludedNames",x.shorteningExcludedNames); field("shorteningRefused",x.shorteningRefused);

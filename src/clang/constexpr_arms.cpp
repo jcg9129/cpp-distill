@@ -324,7 +324,7 @@ struct Analysis {
     // disables the shortcut for this run.
     for (const auto& c : commandReal) for (const auto& d : compilerReal)
       if (within(c,d) || within(d,c)) provenanceDisabled = true;
-    if (model.commandIncludeRootsUnknown) provenanceDisabled = true;
+    if (model.standardProvenanceRefused) provenanceDisabled = true;
   }
   // The include directive at `include` (in `file`): its spelled header name
   // and whether it uses angle brackets. Only #include and #include_next.

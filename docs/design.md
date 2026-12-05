@@ -2093,8 +2093,15 @@ Eligibility is decided from the AST before retention and does not depend on it:
   validated includer, never by containing-directory prefix), whose real path
   is under no command `-I`/`-isystem`/`-iquote` root, reached only through such
   files from an `#include <H>` with H on the standard-header list. A command
-  root equal to, inside or containing a compiler directory (real paths), or
-  any other include-search option, disables the rule for the run. User
+  root equal to, inside or containing a compiler directory (real paths)
+  disables the rule for the run, and so does any user-command or profile
+  argument outside a positive allowlist (`-std=`, `-O*`, `-g*`, `-W*`, `-w`,
+  `-pedantic*`, `-pipe`, `-fno-exceptions`, `-fno-rtti`, the harmless link
+  options, `-D`/`-U` of non-reserved names, and `-I`/`-iquote`/`-isystem`
+  with literal paths, which are never compiler directories), a response file,
+  or a search-path environment variable (`CPATH`, `C_INCLUDE_PATH`,
+  `CPLUS_INCLUDE_PATH`, `GCC_EXEC_PREFIX`, `COMPILER_PATH`, …); the compiler
+  directories then come only from a probe of an allowlisted command. User
   redeclarations, vendor headers and symlinks into command roots never
   qualify. The same provenance gates `std::string` below and the existing
   category relaxation for `intN_t`. The builtin must be exactly the type the

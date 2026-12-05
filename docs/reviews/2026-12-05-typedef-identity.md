@@ -421,3 +421,38 @@ listed), a symlink from a compiler directory into a vendor root, a symlinked
 command-root alias of a compiler directory, an ancestor command root, an
 unmodelled include option (all kept) and a control (replaced).
 `discarded_arms` 432; all 13 suites pass.
+
+**Codex diff review, round 4 (on `ee2ea78`).** `-B/tmp/vendor/` makes GCC
+search `/tmp/vendor/include`, which the probe then reported as a compiler
+directory. Every finding since round 2 was an option or path a denylist
+missed, so the method changed to a positive allowlist
+(`standardProvenanceCommand`): every user-command argument and profile flag
+must be `-std=`, `-O*`, `-g*`, `-W*`, `-w`, `-pedantic*`, `-pipe`,
+`-fno-exceptions`, `-fno-rtti`, a harmless link option, `-D`/`-U` of a
+non-reserved name, or `-I`/`-iquote`/`-isystem` with a literal path (coordinator
+refinement: those roots stay usable under the round-3 rules, and a probe
+directory equal to one is never recorded as a compiler directory). Anything
+else (`-B`, `--sysroot`, `-isysroot`, `-nostdinc*`, `-iprefix`,
+`-iwithprefix*`, `-idirafter`, `-m*`, `-march=`, `-target`, `-stdlib=`,
+`-specs`, `-include*`, unknown options), a response file
+(`CompileCommand::responseFile`), or a search-path environment variable
+(`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC*_INCLUDE_PATH`,
+`GCC_EXEC_PREFIX`, `COMPILER_PATH`, `SDKROOT`, `GCC_ROOT`, read in the process
+that runs the probes) refuses the shortcut, and no compiler directory is
+recorded. Note: `-B`, `--sysroot`, `-isysroot`, `-specs` and `-include` are
+already rejected by the command parser, so they never reach pruning; the
+allowlist covers them independently. Profiles with `-march=native`
+(library-checker) therefore never use the shortcut. Fixtures (worker probes
+of real commands): `-B` vendor prefix, response file, `-nostdinc++` with a
+vendor directory, `-I` and `-isystem` roots holding a fake `<cstdint>` searched
+first, `-I=` sysroot prefix, `-stdlib=`, `-m64`, an unknown option, a reserved
+`-D`, `CPATH` (all kept; never a vendor compiler directory), plus two
+controls (replaced). `discarded_arms` 445; all 13 suites pass.
+
+Measured again (ARM64, atl `5f3ca87`, `--shorten-names`, command
+`g++ -std=c++23 -O2 -I<atl>/include`): with `--judge cses` (not target-equal)
+48,610 / 44,139, unchanged; with the local target-equal aarch64 GCC 15.2
+profile, `convolution-mod` 43,963 (`reader.hpp:405/406/411` replaced, as
+before the review rounds) and `dynamic-tree-vertex-add-path-sum` 48,775. The
+shortcut stays active with atl's `-I`. All outputs build with GCC 15.2 and
+Clang 22.1.8 and reproduce `.out`.
