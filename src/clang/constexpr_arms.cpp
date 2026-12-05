@@ -255,6 +255,15 @@ struct Analysis {
   // initializers, template heads, alias templates and unevaluated operands.
   std::set<const LambdaExpr*> admittedLambdas, excludedLambdas;
   std::set<const ClassTemplateDecl*> specializedClasses;
+  // Class templates with an explicit specialization of any member (variable,
+  // function, class, enum or member template) for some specialization, in the
+  // whole TU (§4.7 per-member argument rule: such a class is never
+  // position-restricted).
+  std::set<const ClassTemplateDecl*> memberSpecialized;
+  // dep(M) per pattern member and the recursion guard, shared by every
+  // classifier of this analysis (§4.7 per-member argument rule).
+  std::map<const Decl*,std::optional<std::set<unsigned>>> memberDependence;
+  std::set<const Decl*> memberActive;
   std::map<Node,std::vector<Node>> edges;
   std::set<const FunctionDecl*> activeBodies;
   unsigned statementDepth = 0;
@@ -1097,6 +1106,19 @@ public:
   }
   bool VisitNamedDecl(NamedDecl* d) {
     if (a.user(d->getLocation()) && !d->getDeclName().isEmpty()) names[d->getDeclName()].push_back(d);
+    bool explicitMember = false;
+    if (const auto* v = dyn_cast<VarDecl>(d)) explicitMember = v->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
+    else if (const auto* f = dyn_cast<FunctionDecl>(d)) explicitMember = f->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
+    else if (const auto* r = dyn_cast<CXXRecordDecl>(d)) explicitMember = r->getTemplateSpecializationKind() == TSK_ExplicitSpecialization ||
+                                                                         isa<ClassTemplatePartialSpecializationDecl>(r);
+    else if (const auto* e = dyn_cast<EnumDecl>(d)) explicitMember = e->getTemplateSpecializationKind() == TSK_ExplicitSpecialization;
+    else if (const auto* t = dyn_cast<RedeclarableTemplateDecl>(d)) explicitMember = t->isMemberSpecialization();
+    if (explicitMember) for (const DeclContext* c = d->getDeclContext(); c; c = c->getParent())
+      if (const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(c)) {
+        const auto* primary = s->getSpecializedTemplate();
+        while (const auto* from = primary->getInstantiatedFromMemberTemplate()) primary = from;
+        a.memberSpecialized.insert(primary->getCanonicalDecl());
+      }
     if (auto* f = dyn_cast<FunctionDecl>(d); f && a.user(f->getLocation())) a.functions.push_back(f);
     return true;
   }
@@ -1356,6 +1378,9 @@ struct Portable {
   // Identifier locations survive substitution and keep deferred lookups out
   // of the broader enumerator/variable whitelist.
   std::set<unsigned> deferredMembers;
+  // Deferred lookups certified per member (§4.7 per-member argument rule):
+  // the pattern member every instance must resolve to.
+  std::map<unsigned,const Decl*> deferredPatterns;
   std::string reason;
   std::set<const Decl*> locals, parameters;
   explicit Portable(Analysis& x) : a(x) {}
@@ -1365,7 +1390,11 @@ struct Portable {
   using Proof = std::tuple<const Decl*,unsigned,bool,bool,bool,bool,bool,bool,bool,const Type*>;
   const Type* aliasContext = nullptr;
   std::map<const Type*,QualType> substitutions;
-  std::set<Proof> active, completed;
+  std::set<Proof> active;
+  // Completed proofs with the parameters they recorded: a reused proof
+  // replays them, so a record is exact even after the set was narrowed
+  // (per-member argument rule).
+  std::map<Proof,std::set<const Decl*>> completed;
   unsigned nodes = 0, depth = 0;
   struct Budget {
     Portable& p;
@@ -1380,12 +1409,27 @@ struct Portable {
   template<class F> bool proof(const Decl* d, unsigned kind, F check) {
     Budget budget(*this); if (!budget) return false;
     const Proof key{d,kind,category,a.model.discardedArmsTargetEqual,arithmetic,sizeOperand,pure,opaque,deferMembers,aliasContext};
-    if (completed.contains(key)) return true;
+    if (const auto found = completed.find(key); found != completed.end()) {
+      parameters.insert(found->second.begin(),found->second.end());
+      return true;
+    }
     if (!active.insert(key).second) return fail("certification cycle");
+    auto outer = std::move(parameters); parameters.clear();
     const bool ok = check();
     active.erase(key);
-    if (ok) completed.insert(key);
+    if (ok) completed.emplace(key,parameters);
+    parameters.insert(outer.begin(),outer.end());
     return ok;
+  }
+  // Runs f with an empty parameter record; returns what f recorded (nullopt
+  // if f failed) and leaves the outer record unchanged.
+  template<class F> std::optional<std::set<const Decl*>> capture(F f) {
+    auto outer = std::move(parameters); parameters.clear();
+    const bool ok = f();
+    auto recorded = std::move(parameters);
+    parameters = std::move(outer);
+    if (!ok) return std::nullopt;
+    return recorded;
   }
   bool integer(QualType t) {
     const bool saved = arithmetic; arithmetic = true;
@@ -1516,6 +1560,7 @@ struct Portable {
         opaque = saved; if (!ok) return false;
       }
       if (auto spec = loc.getAs<TemplateSpecializationTypeLoc>(); !spec.isNull()) {
+        templateName(spec.getTypePtr()->getTemplateName());
         const auto* td = spec.getTypePtr()->getTemplateName().getAsTemplateDecl();
         const auto* row = registry(td);
         if (td && !a.user(td->getLocation()) && !row) return fail("library trait " + td->getNameAsString());
@@ -1849,6 +1894,7 @@ struct Portable {
       return proof(decl,0,[&] { return memberSelection(decl->getDeclContext()) && sourceType(decl->getTypeSourceInfo()); });
     }
     if (const auto* spec = dyn_cast<TemplateSpecializationType>(raw)) {
+      templateName(spec->getTemplateName());
       auto* td = spec->getTemplateName().getAsTemplateDecl();
       if (!td) return fail("dependent type");
       if (!a.user(td->getLocation())) return trait(td,spec->template_arguments());
@@ -1907,7 +1953,11 @@ struct Portable {
       for (auto t : f->param_types()) if (!type(t)) return false;
       return true;
     }
-    if (const auto* e = dyn_cast<EnumType>(raw)) return a.user(e->getDecl()->getLocation()) || fail("library enum");
+    if (const auto* e = dyn_cast<EnumType>(raw)) {
+      if (!a.user(e->getDecl()->getLocation())) return fail("library enum");
+      enclosingParameters(e->getDecl());
+      return true;
+    }
     if (const auto* r = dyn_cast<RecordType>(raw)) {
       if (!a.user(r->getDecl()->getLocation())) {
         if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
@@ -1917,6 +1967,7 @@ struct Portable {
       }
       if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(r->getDecl()))
         for (const auto& arg : spec->getTemplateArgs().asArray()) if (!argument(arg)) return false;
+      enclosingParameters(r->getDecl());
       return true;
     }
     return fail(std::string("type provenance ") + raw->getTypeClassName());
@@ -2055,7 +2106,40 @@ struct Portable {
           return fail("variable");
         if (!memberSelection(member->getDeclContext())) return false;
       }
+      if (const auto expected = deferredPatterns.find(d->getLocation().getRawEncoding()); expected != deferredPatterns.end()) {
+        const auto* member = dyn_cast<VarDecl>(decl);
+        const auto* from = member ? memberPattern(member) : nullptr;
+        if (!from || from->getCanonicalDecl() != expected->second) return fail("deferred member is not a user static constexpr data member");
+      }
       if (integerLimit(decl)) return limitSpelling(d);
+      // Per-member argument rule: S::M certifies S only at dep(M).
+      std::optional<std::set<unsigned>> restricted;
+      if (const auto* member = dyn_cast<VarDecl>(decl); member && member->isStaticDataMember() &&
+          isa<ClassTemplateSpecializationDecl>(member->getDeclContext()) && d->getQualifier() && d->getQualifier().getAsType() &&
+          a.ast.hasSameType(QualType(d->getQualifier().getAsType(),0),a.ast.getCanonicalTagType(cast<CXXRecordDecl>(member->getDeclContext()))))
+        if (const auto positions = memberPositions(member))
+          if (const auto certified = memberQualifier(d->getQualifierLoc(),memberPattern(member),*positions)) {
+            if (!*certified) return false;
+            restricted = positions;
+          }
+      if (restricted) {
+        const auto* v = cast<VarDecl>(decl);
+        if (!a.user(v->getLocation()) || !v->isConstexpr() || !v->getInit()) return fail("variable");
+        if (!memberSelection(v->getDeclContext())) return false;
+        const auto* owner = cast<ClassTemplateSpecializationDecl>(v->getDeclContext());
+        if (!capture([&] { return provenanceAt(owner,*restricted); })) return fail("member argument provenance");
+        // The member's own dependence is accounted by the qualifier; it
+        // must stay within dep(M).
+        const auto recorded = capture([&] {
+          return proof(v,7,[&] {
+            if (v->getTypeSourceInfo() && v->getTypeSourceInfo()->getType()->getContainedAutoType()) return sourceAuto(v) && expr(v->getInit());
+            return sourceInteger(v->getTypeSourceInfo()) && expr(v->getInit());
+          });
+        });
+        if (!recorded) return false;
+        for (const auto* p : *recorded) if (const auto i = positionIn(owner,p); !i || !restricted->contains(*i)) return fail("member dependence");
+        return true;
+      }
       if (!sourceQualifier(d->getQualifierLoc())) return false;
       if (decl->getName() == "value") {
         if (const auto qualifier = d->getQualifier(); qualifier && qualifier.getAsType()) {
@@ -2072,6 +2156,7 @@ struct Portable {
       if (const auto* item = dyn_cast<EnumConstantDecl>(decl)) {
         if (!a.user(item->getLocation())) return fail("library enumerator");
         const auto* owner = cast<EnumDecl>(item->getDeclContext());
+        enclosingParameters(owner);
         for (auto* earlier : owner->enumerators()) {
           if (earlier->getInitExpr() && !expr(earlier->getInitExpr())) return false;
           if (earlier == item) break;
@@ -2145,6 +2230,11 @@ struct Portable {
       if (deferMembers && !dep->hasExplicitTemplateArgs() && qualifier && qualifier.getAsType() &&
           qualifier.getAsType()->isDependentType()) {
         deferredMembers.insert(dep->getLocation().getRawEncoding());
+        if (const auto* member = deferredTarget(dep)) if (const auto positions = memberPositions(member))
+          if (const auto certified = memberQualifier(dep->getQualifierLoc(),member,*positions)) {
+            if (*certified) deferredPatterns[dep->getLocation().getRawEncoding()] = member->getCanonicalDecl();
+            return *certified;
+          }
         return sourceQualifier(dep->getQualifierLoc());
       }
       return fail("dependent member access");
@@ -2245,16 +2335,22 @@ struct Portable {
     const auto* s = dyn_cast_or_null<ClassTemplateSpecializationDecl>(site.deduced->getAsCXXRecordDecl());
     return s ? ctadSite(site,s) : ctadFail("deduced type");
   }
-  std::set<std::tuple<const void*,bool,bool>> ctadActive, ctadCompleted;
+  std::set<std::tuple<const void*,bool,bool>> ctadActive;
+  std::map<std::tuple<const void*,bool,bool>,std::set<const Decl*>> ctadCompleted;
   bool ctadSite(const CtadAttempt& site, const ClassTemplateSpecializationDecl* s) {
     Budget budget(*this); if (!budget) return false;
     const std::tuple<const void*,bool,bool> key{site.node,category,a.model.discardedArmsTargetEqual};
-    if (ctadCompleted.contains(key)) return true;
+    if (const auto found = ctadCompleted.find(key); found != ctadCompleted.end()) {
+      parameters.insert(found->second.begin(),found->second.end());
+      return true;
+    }
     if (!ctadActive.insert(key).second) return fail("certification cycle");
     const bool savedOpaque = opaque; opaque = true;
+    auto outer = std::move(parameters); parameters.clear();
     const bool ok = ctadCheck(site,s);
     opaque = savedOpaque; ctadActive.erase(key);
-    if (ok) ctadCompleted.insert(key);
+    if (ok) ctadCompleted.emplace(key,parameters);
+    parameters.insert(outer.begin(),outer.end());
     return ok;
   }
   static Arity guideArity(const CXXDeductionGuideDecl* guide, const CXXDeductionGuideDecl* written) {
@@ -2476,6 +2572,426 @@ struct Portable {
     ok = ok && sourceLoc(loc.getReturnLoc());
     substitutions = std::move(savedSubstitutions);
     return ok;
+  }
+  // A class, enum or enumerator declared inside a templated entity is a
+  // distinct entity per enclosing specialization (its identity, a member
+  // enum's fixed underlying type and so its promotions): it depends on every
+  // parameter of every enclosing template (Codex, 2026-12-05).
+  void enclosingParameters(const Decl* d) {
+    const auto all = [&](const TemplateParameterList* params) { if (params) for (const auto* p : *params) parameters.insert(p); };
+    for (const DeclContext* c = d->getDeclContext(); c; c = c->getParent()) {
+      if (const auto* s = dyn_cast<ClassTemplatePartialSpecializationDecl>(c)) all(s->getTemplateParameters());
+      else if (const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(c)) all(s->getSpecializedTemplate()->getTemplateParameters());
+      else if (const auto* r = dyn_cast<CXXRecordDecl>(c); r && r->getDescribedClassTemplate()) all(r->getDescribedClassTemplate()->getTemplateParameters());
+      else if (const auto* f = dyn_cast<FunctionDecl>(c)) {
+        if (const auto* t = f->getPrimaryTemplate()) all(t->getTemplateParameters());
+        if (const auto* t = f->getDescribedFunctionTemplate()) all(t->getTemplateParameters());
+      }
+    }
+  }
+  // A template-template parameter used as a template name selects the
+  // template itself: record it (Codex, 2026-12-05).
+  void templateName(TemplateName name) {
+    if (const auto* p = dyn_cast_or_null<TemplateTemplateParmDecl>(name.getAsTemplateDecl())) parameters.insert(p);
+    if (const auto* s = name.getAsSubstTemplateTemplateParm()) parameters.insert(s->getParameter());
+    if (const auto* s = name.getAsSubstTemplateTemplateParmPack()) parameters.insert(s->getParameterPack());
+  }
+  // ---- Per-member argument rule (§4.7, 2026-12-05) ----------------------
+  // "Depends on" is per template parameter: a restrictable class template
+  // specialization is certified only at the positions whose parameters the
+  // condition records. Anything that cannot be attributed falls back to the
+  // all-arguments check above (nullopt = not applicable).
+  bool restrictableTemplate(const ClassTemplateDecl* td) const {
+    if (!td || !a.user(td->getLocation()) || td->getInstantiatedFromMemberTemplate() || td->isMemberSpecialization()) return false;
+    if (!td->getDeclContext()->getRedeclContext()->isFileContext()) return false;
+    if (a.specializedClasses.contains(td->getCanonicalDecl()) || a.memberSpecialized.contains(td->getCanonicalDecl())) return false;
+    for (const auto* p : *td->getTemplateParameters())
+      if (p->isTemplateParameterPack() || isa<TemplateTemplateParmDecl>(p)) return false;
+    return true;
+  }
+  bool restrictable(const ClassTemplateSpecializationDecl* s) const {
+    if (!s || isa<ClassTemplatePartialSpecializationDecl>(s) || s->isExplicitSpecialization()) return false;
+    if (!restrictableTemplate(s->getSpecializedTemplate())) return false;
+    if (const auto* definition = dyn_cast_or_null<ClassTemplateSpecializationDecl>(s->getDefinition());
+        definition && !definition->getInstantiatedFrom().dyn_cast<ClassTemplateDecl*>()) return false;
+    return true;
+  }
+  // Position of template parameter p in the template of context d (a class
+  // template specialization or a function template specialization), over
+  // every redeclaration of that template.
+  static std::optional<unsigned> positionIn(const Decl* d, const Decl* p) {
+    const RedeclarableTemplateDecl* td = nullptr;
+    if (const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(d)) td = s->getSpecializedTemplate();
+    else if (const auto* f = dyn_cast<FunctionDecl>(d)) td = f->getPrimaryTemplate();
+    if (!td || !p) return std::nullopt;
+    for (const auto* r : td->redecls()) {
+      const auto* params = r->getTemplateParameters();
+      for (unsigned i = 0; i < params->size(); ++i) if (params->getParam(i) == p) return i;
+    }
+    return std::nullopt;
+  }
+  static const VarDecl* memberPattern(const VarDecl* m) {
+    if (isa<ClassTemplateSpecializationDecl>(m->getDeclContext())) return m->getInstantiatedFromStaticDataMember();
+    return m;
+  }
+  // dep(M): the positions of M's class template that M's declared type and
+  // in-class initializer record, certified on the primary's pattern.
+  std::optional<std::set<unsigned>> memberPositions(const VarDecl* m) {
+    if (!m || !m->isStaticDataMember()) return std::nullopt;
+    if (const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(m->getDeclContext())) {
+      if (m->getTemplateSpecializationKind() == TSK_ExplicitSpecialization || !restrictable(s)) return std::nullopt;
+    }
+    const auto* pattern = memberPattern(m);
+    if (!pattern) return std::nullopt;
+    const auto* record = dyn_cast<CXXRecordDecl>(pattern->getDeclContext());
+    const auto* td = record ? record->getDescribedClassTemplate() : nullptr;
+    if (!td || !restrictableTemplate(td)) return std::nullopt;
+    if (!a.user(pattern->getLocation()) || !pattern->isConstexpr() || !pattern->getInit()) return std::nullopt;
+    for (const auto* r : pattern->redecls()) if (r->isOutOfLine()) return std::nullopt;
+    const auto* key = pattern->getCanonicalDecl();
+    // The guard and cache live in Analysis, shared by every nested
+    // sub-classifier, and the sub-classifier continues this one's budget, so
+    // mutually recursive members fall back instead of recursing (Codex
+    // review of caa8fd9, P2).
+    if (const auto found = a.memberDependence.find(key); found != a.memberDependence.end()) return found->second;
+    if (!a.memberActive.insert(key).second) return std::nullopt;
+    Budget budget(*this);
+    if (!budget) { a.memberActive.erase(key); return std::nullopt; }
+    Portable sub(a); sub.deferMembers = true; sub.nodes = nodes; sub.depth = depth;
+    const auto* info = pattern->getTypeSourceInfo();
+    bool ok = info && (info->getType()->getContainedAutoType() ? sub.sourceAuto(pattern) : sub.sourceInteger(info)) && sub.expr(pattern->getInit());
+    std::optional<std::set<unsigned>> result;
+    if (ok) {
+      result.emplace();
+      for (const auto* p : sub.parameters) {
+        std::optional<unsigned> at;
+        for (const auto* r : td->redecls()) {
+          const auto* params = r->getTemplateParameters();
+          for (unsigned i = 0; i < params->size() && !at; ++i) if (params->getParam(i) == p) at = i;
+        }
+        if (!at) { result.reset(); break; }
+        result->insert(*at);
+      }
+    }
+    nodes = std::max(nodes,sub.nodes);
+    a.memberActive.erase(key);
+    // A result computed while an enclosing member was active may be a cycle
+    // fallback; cache only results computed from the outermost member.
+    if (a.memberActive.empty()) a.memberDependence.emplace(key,result);
+    return result;
+  }
+  // The template-id a qualifier spells, through user typedefs/aliases.
+  struct QualifierSpelling {
+    std::vector<TypedefTypeLoc> chain;
+    TemplateSpecializationTypeLoc spec;
+    const ClassTemplateDecl* td = nullptr;
+  };
+  std::optional<QualifierSpelling> qualifierSpelling(NestedNameSpecifierLoc q) const {
+    if (!q) return std::nullopt;
+    TypeLoc loc = q.getAsTypeLoc();
+    QualifierSpelling result;
+    for (unsigned guard = 0; !loc.isNull() && guard < 16; ++guard) {
+      if (auto t = loc.getAs<TypedefTypeLoc>(); !t.isNull()) {
+        const auto* decl = t.getDecl();
+        if (!decl || !a.user(decl->getLocation()) || !decl->getTypeSourceInfo()) return std::nullopt;
+        result.chain.push_back(t); loc = decl->getTypeSourceInfo()->getTypeLoc(); continue;
+      }
+      auto spec = loc.getAs<TemplateSpecializationTypeLoc>();
+      if (spec.isNull()) return std::nullopt;
+      result.td = dyn_cast_or_null<ClassTemplateDecl>(spec.getTypePtr()->getTemplateName().getAsTemplateDecl());
+      if (!result.td) return std::nullopt;
+      for (unsigned i = 0; i < spec.getNumArgs(); ++i) if (spec.getArgLoc(i).getArgument().isPackExpansion()) return std::nullopt;
+      result.spec = spec;
+      return result;
+    }
+    return std::nullopt;
+  }
+  // The member a dependent Q::name denotes in every specialization, when Q
+  // spells a restrictable C<...> whose primary declares name itself.
+  const VarDecl* deferredTarget(const DependentScopeDeclRefExpr* e) const {
+    const auto spelling = qualifierSpelling(e->getQualifierLoc());
+    if (!spelling || !restrictableTemplate(spelling->td)) return nullptr;
+    const auto* record = spelling->td->getTemplatedDecl()->getDefinition();
+    if (!record) return nullptr;
+    const auto found = record->lookup(e->getDeclName());
+    if (!found.isSingleResult()) return nullptr;
+    const auto* v = dyn_cast<VarDecl>(found.front());
+    return v && v->isStaticDataMember() && v->getDeclContext() == record ? v : nullptr;
+  }
+  // Certifies a qualifier spelling C<args> of member M only at dep(M).
+  std::optional<bool> memberQualifier(NestedNameSpecifierLoc q, const VarDecl* pattern, const std::set<unsigned>& positions) {
+    const auto spelling = qualifierSpelling(q);
+    const auto* record = dyn_cast<CXXRecordDecl>(pattern->getDeclContext());
+    const auto* td = record ? record->getDescribedClassTemplate() : nullptr;
+    if (!spelling || !td || spelling->td->getCanonicalDecl() != td->getCanonicalDecl()) return std::nullopt;
+    const auto* params = td->getTemplateParameters();
+    // A declared default at a needed position must be closed.
+    for (const auto i : positions) {
+      if (i < spelling->spec.getNumArgs()) continue;
+      if (i >= params->size()) return std::nullopt;
+      const auto* p = params->getParam(i);
+      const TemplateArgumentLoc* fallback = nullptr;
+      if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) fallback = &t->getDefaultArgument();
+      else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) fallback = &n->getDefaultArgument();
+      if (!fallback) return std::nullopt;
+      const auto recorded = capture([&] { return written(*fallback); });
+      if (!recorded) return false;
+      if (!recorded->empty()) return std::nullopt;
+    }
+    for (const auto& t : spelling->chain) {
+      if (a.macro(t.getSourceRange()) || a.macro(t.getDecl()->getSourceRange())) return fail("macro");
+      if (auto r = a.range(t.getDecl()->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+      if (t.getQualifierLoc() && !sourceQualifier(t.getQualifierLoc())) return false;
+      if (!memberSelection(t.getDecl()->getDeclContext())) return false;
+    }
+    const auto spec = spelling->spec;
+    if (a.macro(spec.getSourceRange())) return fail("macro");
+    if (auto r = a.range(spec.getSourceRange()); r && a.crosses(*r)) return fail("macro");
+    if (spec.getQualifierLoc() && !sourceQualifier(spec.getQualifierLoc())) return false;
+    for (const auto i : positions) if (i < spec.getNumArgs() && !written(spec.getArgLoc(i))) return false;
+    return true;
+  }
+  // N2: certify an instance's contexts at the positions attributed to them.
+  bool contextsProvenance(const std::vector<const Decl*>& contexts, const std::set<const Decl*>& needed,
+                          const Decl* self = nullptr, const std::set<unsigned>* selfPositions = nullptr, bool* fallback = nullptr) {
+    std::map<const Decl*,std::set<unsigned>> at;
+    bool attributed = true;
+    for (const auto* p : needed) {
+      bool found = false;
+      for (const auto* d : contexts) if (const auto i = positionIn(d,p)) { at[d->getCanonicalDecl()].insert(*i); found = true; }
+      if (self && !found) if (const auto i = positionIn(self,p)) { at[self->getCanonicalDecl()].insert(*i); found = true; }
+      attributed &= found;
+    }
+    // A site inside the specialization being certified may only reuse
+    // positions already being certified.
+    if (attributed && self) if (const auto it = at.find(self->getCanonicalDecl()); it != at.end())
+      for (const auto i : it->second) if (!selfPositions || !selfPositions->contains(i)) attributed = false;
+    // Within a restricted certification of self, an unattributed record or a
+    // self position outside those being certified cannot be covered here:
+    // the caller must redo self with the all-arguments check (Codex review
+    // of caa8fd9, P1). Never skip self while falling back.
+    if (self && !attributed) {
+      if (!fallback) return fail("argument provenance unavailable");
+      *fallback = true;
+      return true;
+    }
+    for (const auto* d : contexts) {
+      if (self && d->getCanonicalDecl() == self->getCanonicalDecl()) continue;
+      const auto* s = dyn_cast<ClassTemplateSpecializationDecl>(d);
+      if (attributed && s && restrictable(s)) {
+        const auto it = at.find(d->getCanonicalDecl());
+        if (it != at.end() && !provenanceAt(s,it->second)) return false;
+        continue;
+      }
+      if (!provenance(d)) return false;
+    }
+    return true;
+  }
+  // N3: provenance of a restrictable specialization at the given positions.
+  using AtKey = std::tuple<const Decl*,std::set<unsigned>,bool,bool>;
+  std::set<AtKey> atActive, atCompleted;
+  bool provenanceAt(const ClassTemplateSpecializationDecl* s, const std::set<unsigned>& positions) {
+    Budget budget(*this); if (!budget) return false;
+    if (!restrictable(s)) return provenance(s);
+    if (positions.empty()) return true;
+    const AtKey key{s->getCanonicalDecl(),positions,category,a.model.discardedArmsTargetEqual};
+    if (atCompleted.contains(key)) return true;
+    if (!atActive.insert(key).second) return fail("certification cycle");
+    const auto result = provenanceAtCheck(s,positions);
+    atActive.erase(key);
+    const bool ok = result ? *result : provenance(s);
+    if (ok) atCompleted.insert(key);
+    return ok;
+  }
+  std::optional<bool> provenanceAtCheck(const ClassTemplateSpecializationDecl* s, const std::set<unsigned>& positions) {
+    const auto* canonical = s->getCanonicalDecl();
+    const auto* params = s->getSpecializedTemplate()->getTemplateParameters();
+    for (const auto i : positions) if (i >= params->size()) return std::nullopt;
+    const bool deduced = a.classDeductions.contains(canonical);
+    if (deduced) {
+      const auto found = a.ctadSites.find(canonical);
+      if (found == a.ctadSites.end() || found->second.empty()) return ctadFail("attempt unknown");
+      for (const auto index : found->second) {
+        const auto r = ctadAt(a.ctad[index],s,positions);
+        if (!r) return std::nullopt;
+        if (!*r) return false;
+      }
+    }
+    const auto found = a.sites.find(canonical);
+    if (!deduced && (found == a.sites.end() || found->second.empty())) return fail("argument provenance unavailable");
+    if (found == a.sites.end()) return true;
+    for (const auto& site : found->second) {
+      if (a.constrainedAnalysis && site.currentSpecialization) continue;
+      if (deduced && std::any_of(site.contexts.begin(),site.contexts.end(),[](const Decl* x) { return isa<CXXDeductionGuideDecl>(x); })) continue;
+      if (site.alias || site.deductionUnavailable) return std::nullopt;
+      for (const auto& arg : site.arguments) if (arg.getArgument().isPackExpansion()) return std::nullopt;
+      for (const auto i : positions) if (i >= site.arguments.size() && site.deduced.contains(i)) return std::nullopt;
+      const bool savedOpaque = opaque; opaque = true;
+      bool defaultsOpen = false;
+      auto recorded = capture([&] {
+        for (const auto i : positions) {
+          if (i < site.arguments.size()) { if (!written(site.arguments[i])) return false; continue; }
+          const auto* p = params->getParam(i);
+          const TemplateArgumentLoc* fallback = nullptr;
+          if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) fallback = &t->getDefaultArgument();
+          else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) fallback = &n->getDefaultArgument();
+          if (!fallback) return fail("argument provenance unavailable");
+          const auto own = capture([&] { return written(*fallback); });
+          if (!own) return false;
+          defaultsOpen |= !own->empty();
+        }
+        return true;
+      });
+      opaque = savedOpaque;
+      if (defaultsOpen) return std::nullopt;
+      if (!recorded) return false;
+      bool fallback = false;
+      if (!contextsProvenance(site.contexts,*recorded,s,&positions,&fallback)) return false;
+      if (fallback) return std::nullopt;
+    }
+    return true;
+  }
+  bool inheritsConstructors(const ClassTemplateDecl* td) const {
+    const auto* definition = td->getTemplatedDecl()->getDefinition();
+    if (!definition) return false;
+    for (const auto* member : definition->decls())
+      if (isa<UsingDecl,UnresolvedUsingValueDecl,UsingPackDecl>(member) &&
+          cast<NamedDecl>(member)->getDeclName().getNameKind() == DeclarationName::CXXConstructorName) return true;
+    return false;
+  }
+  struct Mentions : RecursiveASTVisitor<Mentions> {
+    unsigned depth, index; bool found = false;
+    bool VisitTemplateTypeParmType(TemplateTypeParmType* t) { if (t->getDepth() == depth && t->getIndex() == index) found = true; return true; }
+    bool VisitDecltypeType(DecltypeType*) { found = true; return true; }
+    bool VisitTypeOfExprType(TypeOfExprType*) { found = true; return true; }
+  };
+  static bool mentions(QualType t, unsigned depth, unsigned index) {
+    Mentions m; m.depth = depth; m.index = index;
+    m.TraverseType(t);
+    return m.found;
+  }
+  // N4: a CTAD-formed restrictable specialization at the needed positions.
+  // Every candidate that accepts the attempt's count must yield S's value
+  // at each needed position from closed written arguments or one certified
+  // by-value source, so whichever candidate the judge selects agrees there.
+  std::optional<bool> ctadAt(const CtadAttempt& site, const ClassTemplateSpecializationDecl* s, const std::set<unsigned>& positions) {
+    if (!site.unsupported.empty()) return ctadFail(site.unsupported);
+    if (a.macro(site.range)) return fail("macro");
+    if (auto r = a.range(site.range); r && a.crosses(*r)) return fail("macro");
+    const auto* named = site.placeholder.getTypePtr()->getTemplateName().getAsTemplateDecl();
+    if (isa_and_nonnull<TypeAliasTemplateDecl>(named)) return ctadFail("alias template");
+    const auto* td = dyn_cast_or_null<ClassTemplateDecl>(named);
+    if (!td || td->getCanonicalDecl() != s->getSpecializedTemplate()->getCanonicalDecl()) return ctadFail("deduced template");
+    if (a.ctadUnaccounted.contains(s->getCanonicalDecl()) || a.ctadUnaccounted.contains(td->getCanonicalDecl()))
+      return ctadFail("unaccounted placeholder");
+    if (!inheritedGate(td,site)) return false;
+    if (site.braced) return std::nullopt;
+    const bool inherits = inheritsConstructors(td);
+    if (inherits && a.model.inheritedCtadGate == "formed by checking compiler") return std::nullopt;
+    const auto counts = site.arities();
+    const auto accepts = [&](const Arity& r) { return std::any_of(counts.begin(),counts.end(),[&](unsigned n) { return r.accepts(n); }); };
+    if (counts.contains(1)) return std::nullopt; // copy deduction candidate
+    const auto* definition = td->getTemplatedDecl()->getDefinition();
+    if (!definition) return std::nullopt;
+    bool declares = false;
+    for (const auto* member : definition->decls()) {
+      const auto* ctor = dyn_cast<CXXConstructorDecl>(member);
+      if (const auto* t = dyn_cast<FunctionTemplateDecl>(member)) ctor = dyn_cast<CXXConstructorDecl>(t->getTemplatedDecl());
+      if (!ctor || ctor->isImplicit()) continue;
+      declares = true;
+      if (accepts(arity(ctor))) return std::nullopt; // implicit guide of the primary
+    }
+    if (!declares && (!inherits || counts.contains(0))) return std::nullopt; // aggregate or hypothetical C()
+    std::vector<const CXXDeductionGuideDecl*> guides;
+    const auto name = a.ast.DeclarationNames.getCXXDeductionGuideName(const_cast<ClassTemplateDecl*>(td));
+    for (const auto* found : td->getDeclContext()->getRedeclContext()->lookup(name)) {
+      const auto* guide = dyn_cast<CXXDeductionGuideDecl>(found);
+      if (const auto* t = dyn_cast<FunctionTemplateDecl>(found)) guide = dyn_cast<CXXDeductionGuideDecl>(t->getTemplatedDecl());
+      if (!guide || guide->isImplicit() || !accepts(arity(guide))) continue;
+      if (!a.user(guide->getLocation())) return std::nullopt;
+      guides.push_back(guide);
+    }
+    if (guides.empty()) return std::nullopt;
+    const auto* params = td->getTemplateParameters();
+    const auto values = s->getTemplateArgs().asArray();
+    std::set<const Decl*> recorded;
+    const bool savedOpaque = opaque; opaque = true;
+    const auto result = [&]() -> std::optional<bool> {
+      for (const auto* guide : guides) {
+        if (a.macro(guide->getSourceRange())) return fail("macro");
+        if (auto r = a.range(guide->getSourceRange()); r && a.crosses(*r)) return fail("macro");
+        const auto loc = guide->getFunctionTypeLoc();
+        if (loc.isNull()) return std::nullopt;
+        const auto spec = loc.getReturnLoc().getAs<TemplateSpecializationTypeLoc>();
+        if (spec.isNull()) return std::nullopt;
+        const auto* returned = dyn_cast_or_null<ClassTemplateDecl>(spec.getTypePtr()->getTemplateName().getAsTemplateDecl());
+        if (!returned || returned->getCanonicalDecl() != td->getCanonicalDecl()) return std::nullopt;
+        for (unsigned i = 0; i < spec.getNumArgs(); ++i) if (spec.getArgLoc(i).getArgument().isPackExpansion()) return std::nullopt;
+        if (spec.getQualifierLoc() && !sourceQualifier(spec.getQualifierLoc())) return false;
+        const auto* own = guide->getDescribedFunctionTemplate();
+        for (const auto i : positions) {
+          if (i >= params->size() || i >= values.size()) return std::nullopt;
+          const TemplateArgumentLoc* argument = nullptr;
+          TemplateArgumentLoc writtenArgument;
+          bool fromDefault = false;
+          if (i < spec.getNumArgs()) { writtenArgument = spec.getArgLoc(i); argument = &writtenArgument; }
+          else {
+            const auto* p = params->getParam(i);
+            if (const auto* t = dyn_cast<TemplateTypeParmDecl>(p); t && t->hasDefaultArgument()) argument = &t->getDefaultArgument();
+            else if (const auto* n = dyn_cast<NonTypeTemplateParmDecl>(p); n && n->hasDefaultArgument()) argument = &n->getDefaultArgument();
+            if (!argument) return std::nullopt;
+            fromDefault = true;
+          }
+          const auto& value = values[i];
+          // A guide type parameter T taken by value from exactly one source.
+          const TemplateTypeParmType* parameter = nullptr;
+          if (!fromDefault && own && argument->getArgument().getKind() == TemplateArgument::Type)
+            parameter = dyn_cast<TemplateTypeParmType>(argument->getArgument().getAsType().getTypePtr());
+          if (parameter && parameter->getDepth() == own->getTemplateParameters()->getDepth()) {
+            std::optional<unsigned> index;
+            for (unsigned j = 0; j < guide->getNumParams(); ++j)
+              if (mentions(guide->getParamDecl(j)->getType(),parameter->getDepth(),parameter->getIndex())) {
+                if (index) return std::nullopt;
+                index = j;
+              }
+            if (!index || *index >= site.args.size()) return std::nullopt;
+            for (unsigned j = 0; j <= *index; ++j) if (guide->getParamDecl(j)->isParameterPack()) return std::nullopt;
+            const auto declared = guide->getParamDecl(*index)->getType().getCanonicalType().getUnqualifiedType();
+            if (declared != QualType(parameter,0).getCanonicalType()) return std::nullopt;
+            const auto* source = site.args[*index];
+            const auto certified = capture([&] { return deduction(source); });
+            if (!certified) return false;
+            recorded.insert(certified->begin(),certified->end());
+            QualType t = source->getType().getNonReferenceType();
+            if (t.isNull() || t->isDependentType() || t->isArrayType() || t->isFunctionType()) return std::nullopt;
+            if (value.getKind() != TemplateArgument::Type || !a.ast.hasSameType(value.getAsType(),t.getUnqualifiedType())) return std::nullopt;
+            continue;
+          }
+          // Otherwise the written argument (or the class default) must be
+          // closed and equal to S's argument.
+          const auto closed = capture([&] { return written(*argument); });
+          if (!closed) return false;
+          if (!closed->empty()) return std::nullopt;
+          const auto& spelled = argument->getArgument();
+          if (spelled.getKind() == TemplateArgument::Type) {
+            if (value.getKind() != TemplateArgument::Type || !a.ast.hasSameType(value.getAsType(),spelled.getAsType())) return std::nullopt;
+          } else if (value.getKind() == TemplateArgument::Integral) {
+            std::optional<llvm::APSInt> v;
+            if (spelled.getKind() == TemplateArgument::Integral) v = spelled.getAsIntegral();
+            else if (spelled.getKind() == TemplateArgument::Expression && !spelled.getAsExpr()->isValueDependent())
+              v = spelled.getAsExpr()->getIntegerConstantExpr(a.ast);
+            if (!v || !llvm::APSInt::isSameValue(*v,value.getAsIntegral())) return std::nullopt;
+          } else return std::nullopt;
+        }
+      }
+      return true;
+    }();
+    opaque = savedOpaque;
+    if (!result || !*result) return result;
+    bool fallback = false;
+    if (!contextsProvenance(site.contexts,recorded,s,&positions,&fallback)) return false;
+    if (fallback) return std::nullopt;
+    return true;
   }
   bool provenance(const Decl* d) {
     Budget budget(*this); if (!budget) return false;
@@ -2700,7 +3216,7 @@ void decide(Analysis& a) {
         if (!portable.expr(s->getCond())) reason = portable.reason;
         else {
           for (const auto& i : instances) if (i.value >= 0) {
-            Portable resolved(a); resolved.deferredMembers = portable.deferredMembers;
+            Portable resolved(a); resolved.deferredMembers = portable.deferredMembers; resolved.deferredPatterns = portable.deferredPatterns;
             if (!resolved.expr(i.stmt->getCond())) { reason = resolved.reason; break; }
             portable.parameters.insert(resolved.parameters.begin(),resolved.parameters.end());
             portable.categoryOnly &= resolved.categoryOnly;
@@ -2708,10 +3224,9 @@ void decide(Analysis& a) {
         }
         if (reason.empty() && !portable.parameters.empty()) {
           portable.category = portable.categoryOnly; portable.deferMembers = false;
-          for (const auto& i : instances) if (i.value >= 0) {
-            for (const auto* d : i.contexts) if (!portable.provenance(d)) { reason = portable.reason; break; }
-            if (!reason.empty()) break;
-          }
+          const auto needed = portable.parameters;
+          for (const auto& i : instances) if (i.value >= 0)
+            if (!portable.contextsProvenance(i.contexts,needed)) { reason = portable.reason; break; }
         }
       }
       if (reason.empty() && a.model.discardedArmsGate != "applied") reason = "gate";
@@ -3144,9 +3659,9 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
         for (auto* instance : instances) {
           Portable arguments(a); arguments.category = portable.categoryOnly;
           if (!portable.parameters.empty()) {
-            for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext()))
-              if (!arguments.provenance(r)) { operandReason = arguments.reason; dead = false; break; }
-            if (!dead) break;
+            std::vector<const Decl*> chain;
+            for (const auto* r = instance; r; r = dyn_cast<CXXRecordDecl>(r->getDeclContext())) chain.push_back(r);
+            if (!arguments.contextsProvenance(chain,portable.parameters)) { operandReason = arguments.reason; dead = false; break; }
           }
           if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(instance)) {
             if (!spec->getDefinition()) {
@@ -3168,7 +3683,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
             operandReason = "conjunct evaluation unavailable"; dead = false; break;
           }
           if (!converted || converted->isValueDependent()) { operandReason = "conjunct evaluation unavailable"; dead = false; break; }
-          Portable substituted(a); substituted.deferredMembers = portable.deferredMembers;
+          Portable substituted(a); substituted.deferredMembers = portable.deferredMembers; substituted.deferredPatterns = portable.deferredPatterns;
           if (!substituted.expr(converted)) { operandReason = substituted.reason; dead = false; break; }
           if (satisfaction.IsSatisfied) { operandReason = "conjunct satisfied in a specialization"; dead = false; break; }
         }

@@ -347,6 +347,41 @@ int main(int argc, char** argv) {
     test("system-s2","#include <system.hpp>\ntemplate<bool B>struct X{X(){} X(int)requires(B){} void dormant(){X<!B>*p=nullptr;(void)p;} template<class T>void hook(){}};X<false>x;int main(){library(x);}", "system instantiation via X::dormant");
     test("system-template-argument","#include <system.hpp>\ntemplate<template<bool>class T>struct Holder{};template<bool B>struct X{X(){} X(int)requires(B){} template<class T>void hook(){Holder<X>h;}};X<false>x;int main(){library(x);}", "system instantiation via X::hook");
     test("member-class-system-s3","#include <system.hpp>\ntemplate<bool B>struct X{struct Inner{Inner(){} Inner(int)requires(B){}};};Library<X> lib;X<false>::Inner x;int main(){}", "system instantiation via X");
+    // Per-member argument rule (§4.7, 2026-12-05): a library argument the
+    // conjunct does not read (Op = std::plus<>, also deduced by CTAD from
+    // std::plus<>{}) no longer taints it; every fallback keeps today's check.
+    {
+      const std::string head = "#include <type_traits>\n#include <concepts>\n#include <functional>\nstruct Split{};struct Value{};struct commutative_t{};";
+      const std::string pool = "template<class L,class Op,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T>;};";
+      const auto impl = [](const std::string& ctors) {
+        return "template<class L,class V,class Op,class T,class F>struct Impl{using pool_type=Pool<L,Op,T>;"
+          "static constexpr bool has_tags=pool_type::has_tags;static constexpr bool is_commutative=std::same_as<F,commutative_t>;"
+          "static constexpr bool op_void=std::is_void_v<Op>;static constexpr bool value_void=std::is_void_v<V>;Impl(){} Impl(V,Op){}" + ctors + "};"
+          "template<class V,class Op,class T=void,class F=void>struct Public:Impl<Split,V,Op,T,F>{using base=Impl<Split,V,Op,T,F>;using base::base;};";
+      };
+      const std::string guide = "template<class V,class Op>Public(V,Op)->Public<V,Op>;";
+      const std::string use = "Public x(Value{},std::plus<>{});int main(){}";
+      const std::string tags = "Impl(int)requires(has_tags){}";
+      inheritedGate = "absent on judge";
+      test("per-member: unread library argument",head+pool+impl(tags+"Impl(char)requires(is_commutative){} Impl(long)requires(value_void){}")+guide+use,"would-remove",3);
+      test("per-member: written library argument","#include <type_traits>\n#include <functional>\nstruct Split{};template<class L,class Op,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T>;};"
+        "template<class Op,class T>struct Impl{using pool_type=Pool<Split,Op,T>;static constexpr bool has_tags=pool_type::has_tags;Impl(){} Impl(double){} Impl(int)requires(has_tags){}};"
+        "Impl<std::plus<>,void> x;int main(){}","would-remove");
+      test("per-member: member reads the library argument",head+pool+impl("Impl(int)requires(op_void){}")+guide+use,"not portable");
+      test("per-member: explicit member specialization",head+pool+"template<>constexpr bool Pool<int,int,int>::has_tags=true;"+impl(tags)+guide+use,"not portable");
+      test("per-member: explicit specialization of another member",head+pool+impl(tags)+"template<>constexpr bool Impl<int,int,int,int,int>::is_commutative=true;"+guide+use,"not portable");
+      test("per-member: dependent member type of the class",head+"template<class L,class Op,class T=void>struct Pool{using flag_t=bool;static constexpr typename Pool::flag_t has_tags=!std::is_void_v<T>;};"+impl(tags)+guide+use,"not portable");
+      test("per-member: injected-class-name",head+"template<class L,class Op,class T=void>struct Pool{static constexpr bool has_tags=!std::is_void_v<T> && std::is_class_v<Pool>;};"+impl(tags)+guide+use,"not portable");
+      test("per-member: class completeness",head+"template<class L,class Op,class T=void>struct Pool{static constexpr bool has_tags=sizeof(Pool)==0;};"+impl(tags)+guide+use,"not portable");
+      test("per-member: dependent base",head+"template<class T>struct TagBase{static constexpr bool has_tags=!std::is_void_v<T>;};template<class L,class Op,class T=void>struct Pool:TagBase<T>{};"+impl(tags)+guide+use,"not portable");
+      test("per-member: out-of-class definition",head+pool+"template<class L,class Op,class T>constexpr bool Pool<L,Op,T>::has_tags;"+impl(tags)+guide+use,"not portable");
+      test("per-member: partial specialization",head+pool+"template<class L,class T>struct Pool<L,int,T>{static constexpr bool has_tags=true;};"+impl(tags)+guide+use,"not portable");
+      test("per-member: competing guide of the same arity",head+pool+impl(tags)+guide+"template<class V>Public(V,int)->Public<V,int,Value>;"+use,"not portable");
+      test("per-member: guide binds by reference",head+pool+impl(tags+"Impl(long)requires(value_void){}")+"template<class V,class Op>Public(const V&,Op)->Public<V,Op>;"+use,"each:would-remove|not portable",2);
+      inheritedGate = "formed by checking compiler";
+      test("per-member: inherited guides on the checking compiler fall back",head+pool+impl(tags)+guide+use,"not portable");
+      inheritedGate.clear();
+    }
     test("literal-copy-does-not-survive","template<bool B>struct X{X(){} constexpr X(const X&)=default;constexpr X(int)requires(B){}};X<false>x;int main(){}", "literal-type constexpr constructor");
 
   } catch (const Error& e) { ++failed; std::cerr << e.message << '\n'; }

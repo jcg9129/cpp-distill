@@ -2396,3 +2396,24 @@ to arguments, with fixtures for both directions. Codex's two cases and six
 own `adv-*` cases are worker fixtures (GCC judge oracle; the out-of-class
 member variable-template default is analysis-only, GCC 15.2 rejects the
 judge program). atl unchanged: 72,575 / 61,494 / 49,047.
+
+### Implementation notes (per-member argument rule, 2026-12-05)
+
+Design §4.7 *Per-member argument dependence*; proposal, Codex review and
+addendum in [`reviews/2026-12-05-per-member-portability.md`](reviews/2026-12-05-per-member-portability.md).
+The argument rule is checked per template parameter: static constexpr member
+qualifiers at `dep(M)`, enclosing contexts and written sites at the recorded
+positions, CTAD only when every same-arity user guide agrees; everything
+else falls back to the all-arguments check. Codex's two recording gaps are
+closed in the classifier (enclosing-template parameters of member
+types/enums/enumerators; template-template names). The `discarded_arms`
+provenance-chain fixtures now read the tainted parameter (they relied on the
+over-approximation). Local ARM64 runs (`~/.cache/distill-build/per-member`,
+deleted afterwards): `unit`(+`_jobs`, `_verify_final`), `discarded_arms`
+(378), `discarded_arms_pipeline`, `constrained_out` (206),
+`constrained_out_pipeline`, `uninstantiated_bodies`(+`_pipeline`),
+`arity_dead_guides`(+`_pipeline`), `member_pruning`,
+`prune_extract_models` pass. atl indicative: path-sum 49,047 → 48,610 (25
+arms), subtree-sum 53,573 → 53,323 (24 arms), GCC 15/Clang 22 ok; the 15
+`link_cut_tree_impl` constructors stay kept by D3h condition 4 (arity-4
+inherited guides). CI x86_64 sweep still to run.
