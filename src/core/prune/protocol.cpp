@@ -113,6 +113,10 @@ struct Archive {
     field("reason",x.reason); field("specializationCount",x.specializationCount);
     field("wouldRemove",x.wouldRemove); field("original",x.original);
   }
+  void field(ArityDeadGuide& x) {
+    field("declarations",x.declarations); field("className",x.className); field("reason",x.reason);
+    field("wouldRemove",x.wouldRemove); field("original",x.original);
+  }
   void field(ArmRestoration& x) {
     field("families",x.families); field("unions",x.unions);
     field("systemEntities",x.systemEntities); field("systemUses",x.systemUses);
@@ -135,6 +139,8 @@ struct Archive {
     field("libraryMemberNames",x.libraryMemberNames);
     field("assumeConstrainedOutMembers",x.assumeConstrainedOutMembers);
     field("constrainedConstructors",x.constrainedConstructors);
+    field("assumeArityDeadGuides",x.assumeArityDeadGuides);
+    field("arityDeadGuides",x.arityDeadGuides);
     field("assumeUninstantiatedBodies",x.assumeUninstantiatedBodies);
     field("uninstantiatedBodiesJudgeCplusplus",x.uninstantiatedBodiesJudgeCplusplus);
     field("uninstantiatedBodies",x.uninstantiatedBodies);
@@ -151,7 +157,7 @@ struct Archive {
 Result<std::string> serializePruningModel(const PruningModel& m) {
   auto v = validatePruningModel(m); if (!v.ok()) return v.error();
   try {
-    Archive a; a.stream << "DISTILL-PRUNE-20 "; auto copy = m; a.field(copy);
+    Archive a; a.stream << "DISTILL-PRUNE-21 "; auto copy = m; a.field(copy);
     auto s = a.stream.str(); if (s.size() > 256 * 1024 * 1024) return Error{"pruning protocol byte limit"};
     return s;
   } catch (const Error& e) { return e; }
@@ -160,7 +166,7 @@ Result<PruningModel> parsePruningModel(std::string_view text) {
   if (text.size() > 256 * 1024 * 1024) return Error{"pruning protocol byte limit at field model, line 1, byte 0"};
   try {
     Archive a; a.reading = true; a.input = text; a.stream.str(std::string(text)); std::string version; a.stream >> version;
-    if (version != "DISTILL-PRUNE-20") { a.path = "version"; a.fail("invalid pruning protocol version"); }
+    if (version != "DISTILL-PRUNE-21") { a.path = "version"; a.fail("invalid pruning protocol version"); }
     PruningModel m; a.field(m); a.stream >> std::ws;
     if (!a.stream.eof()) { a.path = "trailer"; a.fail("trailing pruning protocol bytes"); }
     std::string invalidField;

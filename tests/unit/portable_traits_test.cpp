@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-20 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-21 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -233,6 +233,27 @@ TEST(uninstantiated_bodies_protocol_options_and_validation) {
   CHECK(!parseDistillOptions({"--merge-only","--no-assume=uninstantiated-bodies","a.cpp"}).ok());
   CHECK(!parseDistillOptions({"--judge-probe","cses","--no-assume=uninstantiated-bodies"}).ok());
   CHECK_EQ(assumptionLabel("A19"),"A19 uninstantiated-bodies");
+  // D3j: policy switch, model validation and report lines.
+  const auto guideOptions = parseDistillOptions({"--no-assume=arity-dead-guides","a.cpp"});
+  CHECK(guideOptions.ok()); CHECK(!guideOptions.value().assumeArityDeadGuides); CHECK(guideOptions.value().assumeUninstantiatedBodies);
+  CHECK(!parseDistillOptions({"--merge-only","--no-assume=arity-dead-guides","a.cpp"}).ok());
+  CHECK_EQ(assumptionLabel("D3j"),"D3j arity-dead-guides");
+  {
+    auto g = m; g.uninstantiatedBodies.clear();
+    ArityDeadGuide guide; guide.declarations = {{0,1}}; guide.className = "C"; guide.reason = "arity-dead"; guide.wouldRemove = true;
+    g.arityDeadGuides.push_back(guide);
+    const auto encoded = serializePruningModel(g); CHECK(encoded.ok());
+    CHECK(parsePruningModel(encoded.value()).value().arityDeadGuides == g.arityDeadGuides);
+    auto invalid = g; invalid.arityDeadGuides[0].declarations.clear(); CHECK(!serializePruningModel(invalid).ok());
+    invalid = g; invalid.arityDeadGuides.push_back(guide); CHECK(!serializePruningModel(invalid).ok()); // duplicate
+    invalid = g; invalid.assumeArityDeadGuides = false; CHECK(!serializePruningModel(invalid).ok());
+    PruningResult gr; gr.removedGuides = {0};
+    const auto guideReport = renderPruningReport(g,gr).value();
+    CHECK(guideReport.find("arity-dead-guides: removed=1 bytes=1 kept=0") != guideReport.npos);
+    CHECK(guideReport.find("guide flat.cpp:0 C: removed (arity-dead)") != guideReport.npos);
+    g.assumeArityDeadGuides = false; g.arityDeadGuides.clear();
+    CHECK(renderPruningReport(g,PruningResult{}).value().find("pruning policy disabled: D3j arity-dead-guides (--no-assume=arity-dead-guides)") != std::string::npos);
+  }
   PruningResult r; r.stubbedBodies = {0};
   const auto report = renderPruningReport(m,r).value();
   CHECK(report.find("stubbed-bodies: stubbed=1 bytes=" + std::to_string(b.byteCount) + " stub-bytes=29 restored=0 kept=0") != report.npos);

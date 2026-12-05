@@ -268,6 +268,8 @@ struct Pipeline {
         m.assumeInstantiationEffects = options.assumeInstantiationEffects;
         m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
         m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16A18A19;
+        // The second rung also disables D3j, which has no tripwire.
+        m.assumeArityDeadGuides = options.assumeArityDeadGuides && !withoutA16A18A19;
         m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16A18A19;
         m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16A18A19;
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
@@ -320,9 +322,12 @@ struct Pipeline {
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
         result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
-        if (!withoutA16A18A19 && result.retention && (!result.retention->replacedArms.empty() || !result.retention->removedConstructors.empty() || !result.retention->stubbedBodies.empty())) {
-          result.diagnostic += std::string(!result.retention->stubbedBodies.empty() ? "stubbed-bodies" : result.retention->removedConstructors.empty() ? "discarded-arms" : "constrained-out") +
-              ": candidate failed (" + check + "), retried without A16, A18 and A19\n";
+        if (!withoutA16A18A19 && result.retention && (!result.retention->replacedArms.empty() || !result.retention->removedConstructors.empty() ||
+            !result.retention->stubbedBodies.empty() || !result.retention->removedGuides.empty())) {
+          const auto& r = *result.retention;
+          result.diagnostic += std::string(!r.stubbedBodies.empty() ? "stubbed-bodies" : !r.removedConstructors.empty() ? "constrained-out" :
+                                           !r.replacedArms.empty() ? "discarded-arms" : "arity-dead-guides") +
+              ": candidate failed (" + check + "), retried without A16, A18, A19 and D3j\n";
           withoutA16A18A19 = true;
           continue;
         }
@@ -438,6 +443,7 @@ struct Pipeline {
       input.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
       input.assumeInstantiationEffects = options.assumeInstantiationEffects;
       input.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies;
+      input.assumeArityDeadGuides = options.assumeArityDeadGuides;
       input.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
       input.assumeDiscardedArms = options.assumeDiscardedArms;
       input.assumeUnspelledFunctions = options.assumeUnspelledFunctions;

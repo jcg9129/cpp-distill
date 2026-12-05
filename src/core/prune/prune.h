@@ -17,6 +17,7 @@ inline std::string_view assumptionLabel(std::string_view id) {
   if (id == "A12") return "A12 library-spelled-members";
   if (id == "A14") return "A14 unobserved-guard-macros";
   if (id == "D3f") return "D3f unspelled-functions";
+  if (id == "D3j") return "D3j arity-dead-guides";
   return id;
 }
 struct EditRange {
@@ -119,6 +120,15 @@ struct ConstrainedConstructor {
   std::optional<SourceLocation> original;
   bool operator==(const ConstrainedConstructor&) const = default;
 };
+// D3j decisions in immutable flat coordinates: a user deduction guide that
+// no CTAD attempt in the TU could consider (argument count), removed as text.
+struct ArityDeadGuide {
+  std::vector<EditRange> declarations;
+  std::string className, reason;
+  bool wouldRemove = false;
+  std::optional<SourceLocation> original;
+  bool operator==(const ArityDeadGuide&) const = default;
+};
 // One alternate dependency extraction, with all non-saving edit groups restored.
 // Ownership and policy identity stay in the enclosing immutable model.
 struct ArmRestoration {
@@ -145,6 +155,9 @@ struct PruningModel {
   std::vector<UninstantiatedBody> uninstantiatedBodies;
   long uninstantiatedBodiesJudgeCplusplus = 0;
   std::vector<ConstrainedConstructor> constrainedConstructors;
+  // Policy D3j (no new assumption; relies on widened A6).
+  bool assumeArityDeadGuides = true;
+  std::vector<ArityDeadGuide> arityDeadGuides;
   std::optional<ArmRestoration> armRestoration;
   // Optional D3g diagnostics only; never read by retention or rendering.
   std::vector<std::string> discardedArmsTrace;
@@ -194,6 +207,7 @@ struct TrimmingStats {
 struct PruningResult {
   std::vector<std::size_t> removedConstructors, restoredConstructors;
   std::vector<std::size_t> stubbedBodies, restoredBodies;
+  std::vector<std::size_t> removedGuides;
   std::vector<std::size_t> replacedArms;
   std::size_t restoredArms = 0;
   TrimmingStats trimming;

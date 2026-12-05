@@ -9,6 +9,7 @@ Result<std::vector<RunSample>> collectRunSamples(const std::vector<std::string>&
 struct DistillOptions {
   bool noPrune = false, mergeOnly = false, stripComments = false;
   bool assumeUninstantiatedBodies = true;
+  bool assumeArityDeadGuides = true;
   bool assumeConstrainedOutMembers = true;
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;

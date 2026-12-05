@@ -217,6 +217,17 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
         (c.wouldRemove && (!c.deadConjunct || !c.specializationCount)))
       return invalid("invalid constructor decision",field+".wouldRemove");
   }
+  if (!m.assumeArityDeadGuides && !m.arityDeadGuides.empty())
+    return invalid("arity-dead-guide opt-out has decisions","model.arityDeadGuides");
+  std::set<std::size_t> guideLocations;
+  for (std::size_t i = 0; i < m.arityDeadGuides.size(); ++i) {
+    const auto& g = m.arityDeadGuides[i];
+    const auto field = "model.arityDeadGuides[" + std::to_string(i) + "]";
+    for (auto r : g.declarations) if (!valid(r)) return invalid("invalid guide range",field+".declarations");
+    if ((g.wouldRemove && g.declarations.empty()) || g.reason.empty() || g.className.empty() ||
+        (!g.declarations.empty() && !guideLocations.insert(g.declarations.front().begin).second))
+      return invalid("invalid guide decision",field+".wouldRemove");
+  }
   std::set<std::size_t> armLocations;
   std::vector<EditRange> decidedArms;
   for (std::size_t i = 0; i < m.constexprArms.size(); ++i) {
@@ -239,6 +250,11 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   auto edits = decidedArms;
   for (const auto& c : m.constrainedConstructors) if (c.wouldRemove)
     edits.insert(edits.end(),c.declarations.begin(),c.declarations.end());
+  for (const auto& g : m.arityDeadGuides) if (g.wouldRemove)
+    for (auto r : g.declarations) {
+      for (auto edit : edits) if (intersects(r,edit)) return invalid("overlapping guide removal","model.arityDeadGuides");
+      edits.push_back(r);
+    }
   for (const auto& b : m.uninstantiatedBodies) if (b.wouldStub) {
     for (auto body : b.bodies) for (auto edit : edits)
       if (intersects(body,edit)) return invalid("overlapping body replacement","model.uninstantiatedBodies");
@@ -636,6 +652,7 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
     if (m.assumeConstrainedOutMembers) out.assumptions.insert("A18");
     if (m.assumeUninstantiatedBodies) out.assumptions.insert("A19");
     if (m.assumeUnspelledFunctions) out.assumptions.insert("D3f");
+    if (m.assumeArityDeadGuides) out.assumptions.insert("D3j");
     if (m.assumeInstantiationEffects) out.assumptions.insert("A11");
     if (m.assumeUnobservedGuardMacros) out.assumptions.insert("A14");
     if (out.memberDisabledReasons.empty()) out.assumptions.insert("A12");
@@ -672,6 +689,8 @@ std::vector<std::size_t> bodyRestoreCandidates(const PruningModel& m) {
   return result;
 }
 bool prunedTextContains(const PruningModel& m, std::size_t offset) {
+  if (m.assumeArityDeadGuides) for (const auto& g : m.arityDeadGuides)
+    if (g.wouldRemove && std::any_of(g.declarations.begin(),g.declarations.end(),[&](auto r) { return contains(r,offset); })) return true;
   if (m.assumeUninstantiatedBodies) for (const auto& b : m.uninstantiatedBodies)
     if (b.wouldStub && std::any_of(b.bodies.begin(),b.bodies.end(),[&](auto r) { return contains(r,offset); })) return true;
   if (m.assumeConstrainedOutMembers) for (const auto& c : m.constrainedConstructors)
@@ -706,6 +725,11 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     std::erase_if(result.value().removedConstructors,[&](auto i) {
       return covered(m.constrainedConstructors[i].classDefinition);
     });
+    // A guide whose own family was removed is reported with that family.
+    std::erase_if(result.value().removedGuides,[&](auto i) {
+      const auto& ranges = m.arityDeadGuides[i].declarations;
+      return std::all_of(ranges.begin(),ranges.end(),covered);
+    });
     // Body stubs inside removed declarations or replaced arms emit nothing.
     std::erase_if(result.value().stubbedBodies,[&](auto i) {
       const auto& bodies = m.uninstantiatedBodies[i].bodies;
@@ -723,7 +747,10 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     // (user, 2026-12-05) excludes judge-only system code spelling a user
     // name, e.g. a CTAD attempt that the arity rule or CTAD provenance
     // cannot see.
-    if (!result.value().replacedArms.empty() || !result.value().removedConstructors.empty())
+    // D3j (arity-dead guides) likewise counts only parse-visible attempts;
+    // its R-reachability quarantine is sufficient only under widened A6.
+    if (!result.value().replacedArms.empty() || !result.value().removedConstructors.empty() ||
+        !result.value().removedGuides.empty())
       result.value().assumptions.insert("A6");
     return result;
   };
@@ -741,6 +768,9 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     if (m.constrainedConstructors[i].wouldRemove) result.value().removedConstructors.push_back(i);
   if (m.assumeUninstantiatedBodies) for (std::size_t i = 0; i < m.uninstantiatedBodies.size(); ++i)
     if (m.uninstantiatedBodies[i].wouldStub) result.value().stubbedBodies.push_back(i);
+  // D3j removals are never restoration candidates: they add no text.
+  if (m.assumeArityDeadGuides) for (std::size_t i = 0; i < m.arityDeadGuides.size(); ++i)
+    if (m.arityDeadGuides[i].wouldRemove) result.value().removedGuides.push_back(i);
   const auto bodies = bodyRestoreCandidates(m);
   const auto constructors = constructorRestoreCandidates(m);
   if ((candidates.empty() && constructors.empty() && bodies.empty()) || !m.armRestoration) return effective(std::move(result));
@@ -767,6 +797,7 @@ Result<PruningResult> computeRetention(const PruningModel& m) {
     retry.value().stubbedBodies = result.value().stubbedBodies;
     std::erase_if(retry.value().stubbedBodies,[&](auto i) { return std::find(bodies.begin(),bodies.end(),i) != bodies.end(); });
     retry.value().restoredBodies = bodies;
+    retry.value().removedGuides = result.value().removedGuides;
     return effective(std::move(retry));
   }
   return effective(std::move(result));

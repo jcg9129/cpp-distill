@@ -3,8 +3,8 @@
 
 Date: 2026-12-05 (written 2026-12-04). Design proposal and analysis only: no
 code changed. **Revised 2026-12-04 (§7):** user decision "All, staged";
-Stage 1 (Part A and the D3h arity rule) implemented, Part B (D3j) follows
-separately.
+Stage 1 (Part A and the D3h arity rule) implemented; **Stage 2 (Part B,
+policy D3j) implemented 2026-12-05 (§8).**
 Base: cpp-distill main `853d726` (v0.2.0 + #154–#156). atl-cpp `5f3ca87`
 (read-only), judge `cses` (GCC 13.3, `-std=c++23`, check compiler `g++-13`).
 Evidence: CI sweep decisions and breakdown for
@@ -780,3 +780,89 @@ now reported whenever an arm is replaced or a constructor removed, not only
 when a family is removed. The counterexample is the `constrained_out` fixture
 `a6-judge-only-system-ctad` (parse-visible program: removed, relying on
 widened A6). No other code change.
+
+## 8. Stage 2: arity-dead deduction guides (D3j, 2026-12-05)
+
+Implemented as policy D3j (design §4.7 *Arity-dead deduction guides*,
+§4.9 report lines, §4.6 ladder). No new assumption; the R-reachability
+quarantine relies on widened A6 (§7.7). Changes against §3.3:
+
+- *Every attempt is counted* reuses the D3h attempt accounting of Stage 1
+  (§7.4 item 4), so D3h and D3j cannot disagree about which attempts exist.
+  Range-for, class-type NTTPs, pack expansions, designated initializers,
+  array `new`, system-code attempts, unmatched placeholders and guide
+  specializations, template-template placeholders **and alias-template
+  attempts** keep all guides of the target (`unknown arity`). §3.3 counted
+  alias attempts by arity; Stage 1 already treats them as unknown, and D3j
+  keeps that (fail closed). Attempts on classes inheriting the target's
+  constructors count for its guides, transitively (P2582).
+- *R-reachability quarantine* (Codex finding 1, §7.1): a class template is
+  kept whole when it, an enclosing class, or a class inheriting its
+  constructors is reachable from what system code is passed. Revised after
+  Codex's review of `20793f2` (three P1 escapes: a template parameter
+  default `template<class T = H<int>> using value_type = T;`, an unused
+  partial specialization `API<T*>` naming `H<int>`, and a `void` callback
+  body passing `H<int>*`): the closure is now conservative by construction.
+  Every reachable declaration is traversed whole as written (template heads
+  and defaults, constraints, all members and specializations, every body,
+  default arguments and member initializers, friends, nested classes), every
+  user declaration, type and template it references becomes reachable to a
+  fixpoint, dependent names reach every same-named user declaration, and an
+  unresolvable name quarantines all guides. The category-trait exemption of R
+  is dropped for D3j (no tripwire). Fixtures `codex-template-default`,
+  `codex-unused-partial-specialization` and `codex-callback-body` compile the
+  original and pruned programs with GCC against Codex's judge-only headers
+  (original returns 1) and require equal results; the guide is kept.
+  Codex round 2 (on `c776ec0`/`e6b6502`) found the same family twice more:
+  the closure normalized an explicit function-template specialization
+  (`template<> auto hidden<API>(API) { return H<int>(0); }`) and a variable
+  template's explicit or partial specialization to the primary, never
+  traversing their own bodies, return types and initializers. Now every
+  reachable template (class, function, variable, member templates), member
+  function, static data member or member class brings all its partial and
+  explicit specializations, wherever declared in the TU, as independent
+  declarations; normalizing to a pattern only adds. Fixtures
+  `codex-function-explicit-specialization` and
+  `codex-variable-explicit-specialization` (same judge-header oracle), plus a
+  variable-template partial specialization and an explicit member
+  specialization. Codex round 3 (on `30ec11a`): a reachable class template's
+  own guide (`K(int) -> K<H<int>>`) and user specializations of system
+  templates reached by customization lookup (`std::tuple_element<0, API>`)
+  were outside the closure. Now reaching a class template brings its guides,
+  and every user specialization of a system template or member, and every
+  user declaration in a system namespace, is a root. Fixtures
+  `codex-guide-of-reachable-template`, `codex-system-template-specialization`
+  and `std-hash-specialization`, with the judge-header oracle. Codex round 4
+  (on `d21edef`): an instantiated local class normalized to its pattern lost
+  the enclosing specialization's arguments, and an out-of-class member
+  variable-template head with its own default was skipped. Rather than a
+  fifth patch, the traversal model changed: every reached declaration brings
+  all its redeclarations and its described template's, templates are
+  traversed with all instantiations as well as patterns, and nested
+  declarations bring their instantiated form and the template arguments of
+  every enclosing specialization (not the enclosing body: reaching `main`
+  through any lambda passed to `std::sort` removed every atl gain).
+  Fixtures: Codex's two cases plus six own adversarial cases of the same
+  family (`adv-*`: in-class friend template with a default, a default added
+  in a later function-template redeclaration, an out-of-class member class
+  template, a lambda in a default member initializer, a member template of
+  an explicitly-instantiation-declared base, a local class inside a lambda).
+- *Aggregate rule*: all of C's guides are kept unless the primary definition
+  declares or inherits a constructor (an undefined C keeps them). §3.3 kept
+  only the first guide; keeping all is simpler and only loses bytes on
+  aggregate templates.
+- *Spelling*: no macro, no source directive, no lambda-expression in the
+  guide; under `--no-assume=instantiation-effects` non-template guides and
+  guides naming non-dependent specializations are kept.
+- *Retention*: removal deletes the declaration through its `;`; the guide's
+  family stays united with C; dependency extraction and rule 2 skip the
+  removed text. Removals are never restoration candidates. Protocol 21.
+- *Ladder*: the second rung is "pruned without A16, A18, A19 and D3j".
+  `--no-assume=arity-dead-guides` gives byte-identical output to the policy
+  without D3j.
+
+Tests: `arity_dead_guides` (worker, 46 cases, one per keep rule) and
+`arity_dead_guides_pipeline` (GCC 15.2 and Clang 22.1.8, `-std=c++23`,
+runtime oracles, opt-out byte identity, shortening, a forged removal that
+fails the build and takes the second rung). Results and the indicative atl
+effect: progress.md "Implementation notes (CTAD Stage 2, 2026-12-05)".

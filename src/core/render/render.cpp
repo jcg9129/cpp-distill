@@ -49,6 +49,12 @@ struct Input {
       if (!m.assumeConstrainedOutMembers || !c.wouldRemove) throw Error{"uncertified constructor removal"};
       deletions.insert(deletions.end(),c.declarations.begin(),c.declarations.end());
     }
+    if (r) for (auto index : r->removedGuides) {
+      if (index >= m.arityDeadGuides.size()) throw Error{"invalid guide removal index"};
+      const auto& g = m.arityDeadGuides[index];
+      if (!m.assumeArityDeadGuides || !g.wouldRemove || g.declarations.empty()) throw Error{"uncertified guide removal"};
+      deletions.insert(deletions.end(),g.declarations.begin(),g.declarations.end());
+    }
     joinDeletions();
     if (r) for (auto index : r->removedConstructors) {
       const auto& c = m.constrainedConstructors[index];
@@ -659,6 +665,7 @@ Result<RenderedSource> renderSource(const PruningModel& m, const PruningResult* 
     p.keepOffsets.clear(); p.annotations.clear(); p.expansions.clear();
     p.armRestoration.reset();
     p.constrainedConstructors.clear();
+    p.arityDeadGuides.clear();
     p.constexprArms.clear(); // Analysis ranges belong to the immutable flat buffer.
     p.uninstantiatedBodies.clear();
     SourceLocation current{"",1};
