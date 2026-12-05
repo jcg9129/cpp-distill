@@ -163,14 +163,40 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
                  "-nostdinc++", "-nostdsysteminc", "-nobuiltininc", "-resource-dir", std::string(pruningResourceDirectory)};
   auto add = [&](std::string flag, std::string value) { m.parseArgv.push_back(std::move(flag)); m.parseArgv.push_back(std::move(value)); };
   bool resource = false;
+  // The compiler's own system directories, exactly as spelled in parseArgv:
+  // probe directories that no command -I/-isystem path names, and the Clang
+  // resource directory standing in for GCC's internal one (§4.7 target-equal
+  // facts and identity operands: standard-library declaration provenance).
+  const auto commandPaths = [&] {
+    auto paths = c.command.systemIncludePaths();
+    for (auto& p : c.command.userIncludePaths()) paths.push_back(std::move(p));
+    return paths;
+  }();
+  const auto commandNamed = [&](const std::filesystem::path& dir) {
+    for (const auto& p : commandPaths) {
+      std::error_code ec;
+      const auto a = c.command.cwd / dir, b = c.command.cwd / p.path;
+      if ((std::filesystem::equivalent(a,b,ec) && !ec) || a.lexically_normal() == b.lexically_normal()) return true;
+    }
+    return false;
+  };
+  m.compilerSystemDirectories.clear();
   for (const auto& d : c.probe.searchLists.directories) {
     if (d.gccInternal) {
-      if (!resource) add("-isystem",std::string(pruningResourceDirectory) + "/include");
+      if (!resource) {
+        add("-isystem",std::string(pruningResourceDirectory) + "/include");
+        m.compilerSystemDirectories.push_back(std::string(pruningResourceDirectory) + "/include");
+      }
       resource = true; continue;
     }
     add(d.framework ? "-iframework" : d.kind == IncludeKind::quote ? "-iquote" : "-isystem", pathToUtf8(c.command.cwd / d.path));
+    if (d.kind != IncludeKind::quote && !d.framework && !commandNamed(d.path))
+      m.compilerSystemDirectories.push_back(pathToUtf8(c.command.cwd / d.path));
   }
-  if (!resource) add("-isystem",std::string(pruningResourceDirectory) + "/include");
+  if (!resource) {
+    add("-isystem",std::string(pruningResourceDirectory) + "/include");
+    m.compilerSystemDirectories.push_back(std::string(pruningResourceDirectory) + "/include");
+  }
   // LLVM 23 cc1's CharIsSigned default is true even on unsigned-char
   // targets. Its driver supplies -fno-signed-char for those target defaults;
   // explicit signed char needs no option. Use the selected probe for defaults
@@ -261,7 +287,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
       return disabled("pruning worker failed or reached a limit" + context(&r));
     auto model = parsePruningModel(r.stdoutText);
     if (!model.ok()) return disabled("invalid pruning worker result: " + model.error().message + context(&r));
-    if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
+    if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
         model.value().sourceDirectives != in.sourceDirectives || model.value().includes != in.includes ||
         model.value().keepNames != in.keepNames || model.value().keepOffsets != in.keepOffsets || model.value().dialect != in.dialect ||
         model.value().unknownInUserCode != in.unknownInUserCode ||

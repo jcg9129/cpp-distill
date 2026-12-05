@@ -188,6 +188,9 @@ struct PruningModel {
   std::vector<SystemEntity> systemEntities;
   std::vector<SystemUse> systemUses;
   std::vector<std::string> includes, disabledReasons, untranslatedOptions, parseArgv;
+  // The compiler's own system include directories as spelled in parseArgv
+  // (no command -I/-isystem path); standard-library provenance for D3g.
+  std::vector<std::string> compilerSystemDirectories;
   MacroFacts judgeInitial; // Effective initial judge facts, not checking-compiler facts.
   std::optional<LiteralWidths> parseWidths; // Set by the worker from Clang's TargetInfo.
   bool judgeProfile = false, judgeComplete = false;

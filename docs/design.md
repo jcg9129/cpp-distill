@@ -2085,7 +2085,13 @@ Eligibility is decided from the AST before retention and does not depend on it:
   above apply. Under target-equal facts the library typedefs `int8_t`,
   `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`,
   `uint64_t`, `size_t`, `ptrdiff_t` and `intmax_t` declared at global scope or
-  in `std` are their builtin type, but only when it is exactly the type the
+  in `std` *by a standard header* (every redeclaration in a file beneath the
+  compiler's own system include directories, protocol 22's
+  `compilerSystemDirectories`, reached only through such files from an
+  `#include <H>` with H on the standard-header list; command `-isystem`
+  (vendor) headers and user redeclarations never qualify, Codex review of
+  `bfd8c31`; the same provenance gates `std::string` below and the existing
+  category relaxation for `intN_t`) are their builtin type, but only when it is exactly the type the
   parse's own predefine spells (`__UINT32_TYPE__` for `uint32_t`, …); the
   compared facts make that the judge's predefine. That the judge's
   `<cstdint>`/`<cstddef>` typedefs equal its compiler's predefines is an
@@ -2430,7 +2436,7 @@ traits, helper templates) can be removed too. Removals add no text and are
 never restoration candidates. The decision runs on the final AST before
 dependency extraction; it needs no constraint probe, so both D3h passes
 compute it identically. The setting is part of the serialized worker input
-(protocol 21). `--no-assume=arity-dead-guides` gives byte-identical output to
+(protocol 21; 22 adds the compiler system directories, §4.7 target-equal facts). `--no-assume=arity-dead-guides` gives byte-identical output to
 the policy without D3j. Enabled analyses report `D3j arity-dead-guides`
 among their policies, and `A6` whenever a guide is removed. The fallback
 ladder's second rung, "pruned without A16, A18, A19 and D3j", also disables

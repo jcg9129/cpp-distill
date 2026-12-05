@@ -2,6 +2,7 @@
 #include "clang/constexpr_arms.h"
 #include "core/prune/extract.h"
 #include "core/names/adl.h"
+#include "core/names/names.h"
 #include "core/names/portable_traits.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
@@ -15,6 +16,7 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/Template.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <compare>
@@ -287,6 +289,61 @@ struct Analysis {
   // (__UINT32_TYPE__ for uint32_t, ...) spells in this parse (§4.7
   // target-equal facts). A library typedef resolves only to this type.
   std::map<std::string,QualType,std::less<>> predefinedIntegers;
+  mutable std::map<const Decl*,bool> standardLibraryDecls;
+  // A file beneath one of the compiler's own system include directories
+  // (model.compilerSystemDirectories, spelled as in parseArgv; command
+  // -I/-isystem directories are not among them).
+  bool compilerFile(FileID file) const {
+    const auto ref = sm.getFileEntryRefForID(file);
+    if (!ref) return false;
+    llvm::SmallString<256> name(ref->getName());
+    llvm::sys::path::remove_dots(name,true);
+    for (const auto& directory : model.compilerSystemDirectories) {
+      llvm::SmallString<256> dir(directory);
+      llvm::sys::path::remove_dots(dir,true);
+      if (name.size() > dir.size() && name.starts_with(dir) && llvm::sys::path::is_separator(name[dir.size()])) return true;
+    }
+    return false;
+  }
+  // Standard-library declaration provenance (§4.7, Codex review of bfd8c31):
+  // every redeclaration lies in a compiler system header, reached only
+  // through compiler system headers from an `#include <H>` in the TU with H
+  // on the standard-header list. User code, command -isystem (vendor)
+  // headers and anything else make a declaration non-standard.
+  bool standardLibrary(const Decl* d) const {
+    if (!d) return false;
+    if (const auto found = standardLibraryDecls.find(d->getCanonicalDecl()); found != standardLibraryDecls.end()) return found->second;
+    bool ok = true;
+    for (const Decl* r : d->redecls()) {
+      const auto loc = sm.getExpansionLoc(r->getLocation());
+      if (loc.isInvalid() || user(loc)) { ok = false; break; }
+      FileID file = sm.getFileID(loc);
+      for (unsigned depth = 0; ok; ++depth) {
+        if (depth > 256 || !compilerFile(file)) { ok = false; break; }
+        const auto include = sm.getExpansionLoc(sm.getIncludeLoc(file));
+        if (include.isInvalid()) { ok = false; break; }
+        const FileID parent = sm.getFileID(include);
+        if (parent != sm.getMainFileID()) { file = parent; continue; }
+        const auto buffer = sm.getBufferData(parent);
+        const auto offset = sm.getFileOffset(include);
+        const auto begin = buffer.rfind('\n',offset == 0 ? 0 : offset - 1);
+        auto line = buffer.substr(begin == llvm::StringRef::npos ? 0 : begin + 1);
+        line = line.substr(0,line.find('\n')).trim();
+        if (!line.consume_front("#")) { ok = false; break; }
+        line = line.ltrim();
+        if (!line.consume_front("include")) { ok = false; break; }
+        line = line.ltrim();
+        if (!line.consume_front("<")) { ok = false; break; }
+        const auto close = line.find('>');
+        if (close == llvm::StringRef::npos || !line.substr(close + 1).trim().empty() ||
+            !isStandardHeader(std::string_view(line.data(),close))) ok = false;
+        break;
+      }
+      if (!ok) break;
+    }
+    standardLibraryDecls.emplace(d->getCanonicalDecl(),ok);
+    return ok;
+  }
   // Diagnostic state is deliberately separate from every discovery set/cache.
   struct TraceOrigin {
     const Decl* declaration = nullptr;
@@ -1854,16 +1911,17 @@ struct Portable {
   }
   // std::string: basic_string<char, char_traits<char>, allocator<char>>,
   // each a class template of namespace std ([string.syn]).
-  static bool standardSpecialization(QualType t, llvm::StringRef name, unsigned arity) {
+  bool standardSpecialization(QualType t, llvm::StringRef name, unsigned arity) {
     const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(t.isNull() ? nullptr : t.getCanonicalType()->getAsCXXRecordDecl());
-    if (!spec || spec->getName() != name || !standardNamespace(spec->getSpecializedTemplate()->getDeclContext())) return false;
+    if (!spec || spec->getName() != name || !standardNamespace(spec->getSpecializedTemplate()->getDeclContext()) ||
+        !a.standardLibrary(spec->getSpecializedTemplate())) return false;
     const auto& args = spec->getTemplateArgs();
     if (args.size() != arity) return false;
     for (unsigned i = 0; i < arity; ++i) if (args[i].getKind() != TemplateArgument::Type) return false;
     const auto* c = args[0].getAsType().getCanonicalType()->getAs<BuiltinType>();
     return c && (c->getKind() == BuiltinType::Char_S || c->getKind() == BuiltinType::Char_U) && !args[0].getAsType().getCanonicalType().hasQualifiers();
   }
-  static bool standardString(QualType t) {
+  bool standardString(QualType t) {
     if (t.isNull() || !standardSpecialization(t,"basic_string",3)) return false;
     const auto& args = cast<ClassTemplateSpecializationDecl>(t.getCanonicalType()->getAsCXXRecordDecl())->getTemplateArgs();
     return standardSpecialization(args[1].getAsType(),"char_traits",1) && standardSpecialization(args[2].getAsType(),"allocator",1);
@@ -1991,15 +2049,16 @@ struct Portable {
         // global scope or in std, and exactly the builtin type this parse's
         // own predefine spells, which target-equal facts compare with the
         // judge's. Any other library typedef stays tainted.
-        if (a.model.discardedArmsTargetEqual && standardScope(decl))
+        const bool standard = a.standardLibrary(decl);
+        if (a.model.discardedArmsTargetEqual && standard && standardScope(decl))
           if (const auto found = a.predefinedIntegers.find(name); found != a.predefinedIntegers.end()) {
             const auto canonical = decl->getUnderlyingType().getCanonicalType();
             if (!a.ast.hasSameType(canonical,found->second)) return fail("library typedef " + name);
             return integer(canonical);
           }
-        if (identity && name == "string" && standardNamespace(decl->getDeclContext()) &&
+        if (identity && standard && name == "string" && standardNamespace(decl->getDeclContext()) &&
             standardString(decl->getUnderlyingType())) return true;
-        if (category && (name == "int8_t" || name == "uint8_t" || name == "int16_t" || name == "uint16_t" ||
+        if (category && standard && (name == "int8_t" || name == "uint8_t" || name == "int16_t" || name == "uint16_t" ||
                          name == "int32_t" || name == "uint32_t" || name == "int64_t" || name == "uint64_t"))
           return type(decl->getUnderlyingType().getCanonicalType());
         return fail("library typedef " + name);

@@ -546,6 +546,14 @@ int main(int argc, char** argv) {
       "#include <type_traits>\nint main(){if constexpr(std::is_same_v<lib::uint32_t,unsigned>)return 0;else return 1;}","library typedef uint32_t");
     systemTypedef("identity: global typedef not the predefined type","typedef unsigned long uint16_t;\n",
       "#include <type_traits>\nint main(){if constexpr(std::is_same_v<uint16_t,unsigned long>)return 0;else return 1;}","library typedef uint16_t");
+    // Codex review of bfd8c31: a vendor -isystem header defining a global
+    // uint32_t per compiler is not the standard typedef.
+    systemTypedef("identity: vendor uint32_t per compiler","#ifdef __clang__\nusing uint32_t = unsigned int;\n#else\nusing uint32_t = unsigned long;\n#endif\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<uint32_t,unsigned int>)return 1;else return 0;}","library typedef uint32_t");
+    systemTypedef("identity: vendor std uint32_t","namespace std{using uint32_t = unsigned int;}\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_same_v<std::uint32_t,unsigned int>)return 1;else return 0;}","library typedef uint32_t");
+    systemTypedef("identity: vendor uint8_t category","typedef unsigned char uint8_t;\n",
+      "#include <type_traits>\nint main(){if constexpr(std::is_signed_v<uint8_t>)return 1;else return 0;}","library typedef uint8_t");
     systemTypedef("identity: string typedef outside std","#include <string>\nnamespace lib{typedef std::string string;}\n",
       "#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,lib::string>)return 0;else return 1;}int main(){return f<M>()!=1;}","library typedef string");
     test("identity: wchar_t operand","#include <type_traits>\nstruct M{};template<class T>int f(){if constexpr(std::is_same_v<T,wchar_t>)return 0;else return 1;}int main(){return f<M>()!=1;}","extended or character type");

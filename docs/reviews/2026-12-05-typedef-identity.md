@@ -380,3 +380,26 @@ typedef type`). `dynamic-tree-*` is blocked by `atl::signed_integral` (d).
 All eight outputs build with GCC 15.2 and Clang 22.1.8 and reproduce `.out`.
 Not verifiable locally: the x86_64 cses result (expected like the local
 target-equal one), MinGW (codeforces) typedef identities.
+
+**Codex diff review, round 1 (on `afc2439`).** An explicitly specialized
+member variable template (`template<> template<class U> … A<X>::flag`) was
+certified through the primary's initializer, because the loop followed
+`getInstantiatedFromMemberTemplate()` before checking for member
+specializations. Fixed in `bfd8c31`: every level is checked (member
+specialization on every redeclaration, partial and explicit specializations,
+constraints, member-specialized enclosing classes, specialization selection)
+before its link is followed. Codex's program is a fixture (arm kept).
+
+**Codex diff review, round 2 (on `bfd8c31`).** The typedef shortcut trusted
+any global or `std` alias *named* `uint32_t`, including one from a vendor
+`-isystem` header defined per compiler (`#ifdef __clang__`). Fixed by
+standard-library declaration provenance: every redeclaration must lie beneath
+the compiler's own system include directories (new model field
+`compilerSystemDirectories`, protocol 22: probe directories not named by any
+command `-I`/`-isystem`, plus the Clang resource directory standing in for
+GCC's internal one), reached only through such files from an `#include <H>`
+in the TU with H on the standard-header list. It gates (a), the `std::string`
+rule (typedef and the `basic_string`/`char_traits`/`allocator` templates) and
+the pre-existing category relaxation for `intN_t`. Codex's vendor program and
+two variants are fixtures (arms kept); all 13 suites pass (`discarded_arms`
+425).
