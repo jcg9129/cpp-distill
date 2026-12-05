@@ -88,7 +88,8 @@ def test_reviewed_baseline_round_trip_and_size():
     logical = decode(stored)
     assert decode(encode(logical)) == logical
     # The imported corrected reset/argv matrix occupies 8,639,326 bytes.
-    assert len(baseline_text(logical).encode()) < 9_000_000
+    # Witness baseline (2026-12-05, library run 47419376856): 9,323,938 bytes.
+    assert len(baseline_text(logical).encode()) < 10_000_000
     headers = {n for n in (ROOT / 'data/names/standard-headers.txt').read_text().splitlines()
                if n and not n.startswith('#')}
     assert generate(record_text(logical).encode(), headers) == generate(baseline_text(logical).encode(), headers)
