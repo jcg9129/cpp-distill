@@ -60,49 +60,51 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 
-## Current state (2026-12-04)
+## Current state (2026-12-06)
 
-main is at 84aec45 (#150) plus docs and the `discarded_arms` timeout fix
-(#152). v0.2.0 (2026-12-04) is the first release with D3f, A16, A18, A19 and
-the speed and shortening options; release dry run 47366233704 green on all five
-platforms.
+main is at 5d74223 (#162). v0.3.0 (2026-12-06) is the first release with the
+changes below; v0.2.0 (2026-12-04) shipped D3f, A16, A18, A19 and the speed
+and shortening options.
 
-Merged since the previous state: D3f unspelled-functions (#125), pruned
-preprocessor trimming and A14 guard removal (#129), opt-in readable
-`--shorten-names` (#130), `--merge-only`, `--verify=final` and `--jobs`
-(#136, #137), the option reference (#135), and three tripwire-based pruning
-policies, each with its own assumption and `--no-assume` opt-out:
+Merged since v0.2.0 (each through Codex soundness review; reviews under
+`docs/reviews/`):
 
-- A16 `discarded-arms` (D3g): see the A16 section below and design §4.7.
-- A18 constrained-out constructors (D3h): proposal
-  [`reviews/2026-12-03-constrained-out-members.md`](reviews/2026-12-03-constrained-out-members.md).
-  Member functions stay out of scope (decltype/deduction findings).
-- A19 never-instantiated bodies (D3i): proposal
-  [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
-  Short bodies are restore candidates, as for D3g arms.
-
-Merged: CTAD Stage 1 (#158: CTAD argument provenance, D3h arity rule,
-widened A6). In review (branch `ctad-stage2`): CTAD Stage 2, policy D3j
-`arity-dead-guides` (user deduction guides that no CTAD attempt can consider,
-removed without a tripwire; no new assumption, relies on widened A6;
-`--no-assume=arity-dead-guides`). See the CTAD implementation notes at the end.
+- #156: qualified dependent names `C<args>::name` resolve only to `C`'s
+  members (friend `operator>>`/`<<` over-reach in atl).
+- #157: L1c form A witness paths for positive library macro facts (GCC 13
+  `<chrono>`/`<format>` → `__cpp_lib_to_chars`); A9 gains the token-pasting
+  sentence; regenerated `library.json` (only unknown→known facts).
+- #158: CTAD Stage 1, CTAD argument provenance and the D3h argument-count
+  rule; A6 widened (library never spells a user name).
+- #159: CTAD Stage 2, policy D3j `arity-dead-guides`
+  (`--no-assume=arity-dead-guides`).
+- #160: per-member portability of user class template specializations.
+- #161: standard integer typedefs, `char` and `std::string` identity in
+  portable conditions (positive option allowlist, standard-library
+  provenance); closes a constrained-template soundness gap.
+- #162: A20 `requirement-bounded-operations` recorded as shelved (sound
+  version gains 0 B on atl; code on branch `a20-requirement-bounded`).
+- Also #152 (test timeout), #154/#155 (drift: per-profile reproduction,
+  Codeforces mpfr re-lock).
 
 The fallback ladder is: pruned → pruned without A16, A18, A19 and D3j → flat.
 
-Measured on atl `d1c53c3` (CSES, x86_64, `short`, all runs ok), top-tree
-examples, bytes before A18 / with A18 / with A18 and A19: basic 74,292 /
-65,308 / 58,908; subtree 68,129 / 63,939 / 55,016; path 61,907 / 57,324 /
-53,903; diameter 60,525 / 54,915 / 50,057. A19 on atl `3247925`:
-discrete-log −5,952 B, convolution −586, delaunay −550; the remaining
-nt/poly candidates are held by user-class system-use seeds (`mod_int`), which
-only an atl API change would release.
+Baseline (atl main 7439159, CSES, x86_64, `short`, all 155 examples pruned
+and run ok; table `~/.persist/handoff/atl-main-7439159/summary.tsv`): total
+4,331,807 B; the 23 realistic problems total 1,294,109 B, 5 under 49,152
+(largest: composition-of-formal-power-series 72,084,
+dynamic-tree-vertex-set-path-composite 71,376, down from 84,670 at v0.2.0).
+The atl library is shrunk by a separate session; sweeps use atl main and
+temporary `sweep/*` branches deleted after each run.
 
-The atl library itself is being shrunk by a separate session (goal: every
-example under 48 KiB `short` on CSES) using the atl-sweep workflow; sweep
-branches are temporary and deleted after each run.
+Parked: `std::same_as` on stable arguments as portable (<2 KB on atl);
+statement macros in D3i bodies (≤0.25 KB); `is_ready_made` specializations
+(<1 KB); constrained-template portability when its own constraints are
+portable (atl side resolved it in #49).
 
-Open items: the Codeforces MSYS2 profile CI failure. PR #132 (large-example
-analysis) is merged as a record.
+Open items: 18 drift issues (#71–#79, #114–#122) are verified green by drift
+runs 47401604977 and 47460735776 and need closing by the user (the repo token
+cannot write issues).
 
 ## D1 findings (2026-11-15)
 
