@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Policy D3e-1: GCC function code-generation attributes name no declaration;
+# unused attributed functions are removed, used ones keep their attribute.
+removed unused_noinline | outside the retention closure
+removed unused_gnu_noinline | outside the retention closure
+removed unused_cold | outside the retention closure
+removed unused_gnu_cold | outside the retention closure
+removed unused_flatten | outside the retention closure
+removed unused_gnu_flatten | outside the retention closure
+removed unused_malloc | outside the retention closure
+removed unused_gnu_malloc | outside the retention closure
+removed unused_combined | outside the retention closure
+kept used_noinline |
+kept used_cold |
+kept used_flatten |
+kept used_malloc |
+kept Pool |
+kept Pool::grow |
+kept Pool::fresh |
+removed Pool::dormant |
+removed Pool::idle |
+kept main | root: main
+output | [[gnu::noinline]] int used_noinline(int x)
+output | __attribute__((cold)) int used_cold(int x)
+output | [[gnu::flatten]] int used_flatten(int x)
+output | __attribute__((malloc)) int* used_malloc()
+output-count [[gnu::noinline, gnu::cold]] | 1
+output-absent | idle
+output | [[gnu::noinline, gnu::malloc]]
+output-absent | unused_
+output-absent | dormant

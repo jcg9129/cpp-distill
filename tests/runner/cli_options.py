@@ -205,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
             report = (root / 'report.txt').read_text()
             check(('void dormant' in result.stdout) == bool(flags), result.stdout)
             check(('pruning assumption: A11 instantiation-effects\n' in report) == (not flags), report)
-            check(('policy: D3e, without instantiation-effects\n' in report) == bool(flags), report)
+            check(('policy: D3e-1, without instantiation-effects\n' in report) == bool(flags), report)
             if flags:
                 check('pruning assumption disabled: A11 instantiation-effects (--no-assume=instantiation-effects)' in report, report)
         (root / 'main.cpp').write_bytes(saved)

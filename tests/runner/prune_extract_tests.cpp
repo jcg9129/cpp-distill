@@ -879,6 +879,62 @@ int main(int argc, char** argv) {
               out.provenance.text.find("int unused(){return 9;}") != out.provenance.text.npos,"fallback lost source text");
       });
     }
+    // Policy D3e-1: function code-generation attributes on declarations.
+    for (const auto& [name,attribute] : std::vector<std::pair<const char*,const char*>>{
+        {"gnu::noinline","[[gnu::noinline]]"},{"GNU noinline","__attribute__((noinline))"},
+        {"GNU __noinline__","__attribute__((__noinline__))"},
+        {"gnu::cold","[[gnu::cold]]"},{"GNU cold","__attribute__((cold))"},
+        {"gnu::flatten","[[gnu::flatten]]"},{"GNU flatten","__attribute__((flatten))"},
+        {"gnu::malloc","[[gnu::malloc]]"},{"GNU malloc","__attribute__((malloc))"},
+        {"GNU __malloc__","__attribute__((__malloc__))"},
+        {"combined","[[gnu::noinline, gnu::cold]]"},{"using gnu","[[using gnu: noinline, malloc]]"}}) {
+      run((std::string("codegen attribute ") + name).c_str(), [&] {
+        const std::string a = attribute;
+        m = extract("static char storage[8];\n" + a + " char* dead(){return storage;}\n" +
+                    a + " char* live(){return storage;}\n"
+                    "template<class T> struct Pool {\n#if defined(__GNUC__)\n  " + a + "\n#endif\n"
+                    "  char* fresh(){return storage;}\n#if defined(__GNUC__)\n  " + a + "\n#endif\n"
+                    "  char* idle(){return storage;}\n};\n"
+                    "int main(){Pool<int> p; return live() != p.fresh();}\n",o);
+        r = take(computeRetention(m));
+        check(r.disabledReasons.empty(),"codegen attribute disabled pruning");
+        check(kept("live") && kept("Pool") && kept("Pool::fresh") && kept("main"),"used declaration removed");
+        // Member removal needs A12, which this synthetic model leaves off; the
+        // codegen_attributes corpus case covers attributed member functions.
+        check(!kept("dead"),"unused attributed declaration kept");
+        const auto out = take(renderSource(m,&r));
+        take(renderingInvariant(m,&r,out.provenance.text));
+        take(staticNameInvariant(m,r,out.provenance.text));
+        check(out.provenance.text.find(a + " char* live()") != out.provenance.text.npos,"kept attribute spelling changed");
+        check(out.provenance.text.find("dead") == out.provenance.text.npos,"unused attributed text retained");
+        check(out.provenance.text.find("  " + a + "\n#endif\n") != out.provenance.text.npos &&
+              out.provenance.text.find("  char* fresh(){return storage;}") != out.provenance.text.npos,"member attribute changed");
+      });
+    }
+    for (const auto& [name,text] : std::vector<std::pair<const char*,const char*>>{
+        {"GNU malloc deallocator","void release(void*); __attribute__((malloc(release))) void* get();"},
+        {"GNU malloc deallocator index","void release(int,void*); __attribute__((malloc(release, 2))) void* get();"},
+        {"gnu::malloc deallocator","void release(void*); [[gnu::malloc(release)]] void* get();"},
+        {"__malloc__ deallocator","void release(void*); __attribute__((__malloc__(release))) void* get();"},
+        {"gnu::__malloc__ deallocator","void release(void*); [[gnu::__malloc__(release)]] void* get();"},
+        {"using gnu malloc deallocator","void release(void*); [[using gnu: malloc(release)]] void* get();"},
+        {"malloc empty arguments","__attribute__((malloc())) void* get();"},
+        {"malloc deallocator on non-pointer","void release(void*); __attribute__((malloc(release))) int get();"},
+        {"macro malloc deallocator","void release(void*);\n#define DEALLOC(f) __attribute__((malloc(f)))\nDEALLOC(release) void* get();"},
+        {"member malloc deallocator","void release(void*); template<class T> struct P {\n#if defined(__GNUC__)\n"
+                                     "[[gnu::noinline]] __attribute__((malloc(release)))\n#endif\nvoid* get(); };"},
+        {"statement clang::noinline","int g(); int f(){ [[clang::noinline]] return g(); }"},
+        {"hot","[[gnu::hot]] int f();"}}) {
+      run((std::string("codegen attribute rejects ") + name).c_str(), [&] {
+        m = extract(std::string(text) + "\nint unused(){return 9;} int main(){}\n",o);
+        r = take(computeRetention(m));
+        check(std::any_of(r.disabledReasons.begin(),r.disabledReasons.end(),[](const auto& why) {
+          return why.starts_with("unsupported attribute:");
+        }),"missing unsupported attribute refusal");
+        check(r.removedBytes == 0,"unsupported attribute permitted removal");
+        for (const auto& f : r.families) check(f.kept,"disabled extraction removed a family");
+      });
+    }
     run("attribute roots", [&] {
       m = extract("__attribute__((constructor(200))) void startup(){}\n"
                   "__attribute__((destructor(200))) void shutdown(){}\n"

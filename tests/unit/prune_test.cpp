@@ -58,7 +58,7 @@ TEST(prune_a7_a11_apply_even_without_family_deletion) {
   const auto r = b.run(); CHECK(r.families[0].kept); CHECK_EQ(r.removedBytes,0u);
   CHECK(r.assumptions.contains("A7")); CHECK(r.assumptions.contains("A11"));
   CHECK(!r.assumptions.contains("A6"));
-  CHECK(b.run().policy == "D3e");
+  CHECK(b.run().policy == "D3e-1");
 }
 TEST(prune_without_instantiation_effects_identity_and_report) {
   Model b; b.add("main","int main(){}"); b.add("dead","int dead(){return 0;}");
@@ -76,7 +76,7 @@ TEST(prune_without_instantiation_effects_identity_and_report) {
   }
   const auto r = b.run(); CHECK(r.disabledReasons.empty()); CHECK(!r.families[1].kept);
   CHECK(r.assumptions.contains("A7")); CHECK(!r.assumptions.contains("A11"));
-  CHECK_EQ(r.policy,"D3e, without instantiation-effects");
+  CHECK_EQ(r.policy,"D3e-1, without instantiation-effects");
   const auto report = renderPruningReport(b.m,r).value();
   CHECK(report.find("pruning assumption: A11") == std::string::npos);
   CHECK(report.find("pruning assumption disabled: A11 instantiation-effects (--no-assume=instantiation-effects)") != std::string::npos);

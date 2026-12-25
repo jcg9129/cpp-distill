@@ -59,6 +59,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
 | CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
+| GCC code-generation attributes (policy D3e-1) | implemented on branch `gnu-codegen-attributes` (2026-12-25): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable |
 
 ## Current state (2026-12-06)
 
