@@ -895,6 +895,9 @@ Because Clang can discard an attribute after a warning, `Macros::auditAttribute`
 also disables on any expanded `malloc`/`__malloc__` attribute name followed by
 `(` (`unsupported attribute: malloc with arguments at ...`). Statement uses,
 including Clang's statement `[[clang::noinline]]`, and `hot` still disable.
+Any attribute construct nested inside another one's tokens (`__attribute__`,
+`__declspec`, or two consecutive `[` tokens) disables with
+`unsupported attribute: nested attribute at ...`, since nested names are not audited.
 
 Policy D3d-3 adds the narrow constexpr storage-root exemption reviewed in
 `docs/reviews/2026-11-18-constexpr-inert-roots.md` under A7: builtin arithmetic

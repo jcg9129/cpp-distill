@@ -605,6 +605,14 @@ class Macros final : public PPCallbacks {
   void attributeToken(const clang::Token& token) {
     if (attributeSyntax != AttributeSyntax::none) {
       attributeTokens.push_back(token);
+      // Only outer attribute names are audited, so refuse any attribute
+      // construct nested in one (e.g. in a lambda inside aligned(sizeof(...))).
+      // Nested means a __attribute__/__declspec keyword, or two consecutive
+      // '[' tokens: [dcl.attr.grammar] reserves that pair for attribute
+      // specifiers, while subscripts such as a[b[0]] never form it.
+      if (token.isOneOf(tok::kw___attribute,tok::kw___declspec) ||
+          (token.is(tok::l_square) && attributeTokens.size() >= 2 && attributeTokens[attributeTokens.size()-2].is(tok::l_square)))
+        e.disable("unsupported attribute: nested attribute at " + token.getLocation().printToString(e.sm));
       const bool standard = attributeSyntax == AttributeSyntax::standard;
       if (awaitingParen) {
         awaitingParen = false;

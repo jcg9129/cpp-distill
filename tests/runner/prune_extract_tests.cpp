@@ -879,6 +879,19 @@ int main(int argc, char** argv) {
               out.provenance.text.find("int unused(){return 9;}") != out.provenance.text.npos,"fallback lost source text");
       });
     }
+    // Policy D3e-1 nesting rule: subscripts in an attribute argument never
+    // form two consecutive '[' tokens and are not refused.
+    for (const auto& [name,attribute] : std::vector<std::pair<const char*,const char*>>{
+        {"GNU","__attribute__((aligned(sizeof(arr[0]) * 4)))"},
+        {"standard","[[gnu::aligned(sizeof(arr[idx[0]]) * 4)]]"}}) {
+      run((std::string("attribute argument subscripts are not nested attributes: ") + name).c_str(), [&] {
+        m = extract(std::string("constexpr int idx[1] = {0}; int arr[4];\n") + attribute + " char live;\n"
+                    "int unused(){return 9;} int main(){return live;}\n",o);
+        r = take(computeRetention(m));
+        check(r.disabledReasons.empty(),"subscript refused as a nested attribute");
+        check(kept("live") && kept("arr") && !kept("unused"),"unexpected retention");
+      });
+    }
     // Policy D3e-1: function code-generation attributes on declarations.
     for (const auto& [name,attribute] : std::vector<std::pair<const char*,const char*>>{
         {"gnu::noinline","[[gnu::noinline]]"},{"GNU noinline","__attribute__((noinline))"},
@@ -924,7 +937,18 @@ int main(int argc, char** argv) {
         {"member malloc deallocator","void release(void*); template<class T> struct P {\n#if defined(__GNUC__)\n"
                                      "[[gnu::noinline]] __attribute__((malloc(release)))\n#endif\nvoid* get(); };"},
         {"statement clang::noinline","int g(); int f(){ [[clang::noinline]] return g(); }"},
-        {"hot","[[gnu::hot]] int f();"}}) {
+        {"hot","[[gnu::hot]] int f();"},
+        // An attribute nested in another attribute's argument is not audited
+        // by name, so every nested construct is refused (here malloc(release)
+        // on a non-pointer lambda, which Clang discards with a warning).
+        {"nested GNU attribute","void release(void*) {}\n__attribute__((aligned(sizeof(\n"
+                                "  []() __attribute__((malloc(release))) -> int { return 0; }\n)))) char live;"},
+        {"nested standard attribute","void release(void*) {}\n[[gnu::aligned(sizeof(\n"
+                                     "  []() [[gnu::malloc(release)]] -> int { return 0; }\n))]] char live;"},
+        {"nested standard in GNU attribute","__attribute__((aligned(sizeof([]() [[gnu::cold]] -> int { return 0; })))) char live;"},
+        // __declspec is a keyword only with -fdeclspec/-fms-extensions, which
+        // extraction never passes; without them it is a parse error.
+        {"nested GNU in standard attribute","[[gnu::aligned(sizeof([]() __attribute__((cold)) -> int { return 0; }))]] char live;"}}) {
       run((std::string("codegen attribute rejects ") + name).c_str(), [&] {
         m = extract(std::string(text) + "\nint unused(){return 9;} int main(){}\n",o);
         r = take(computeRetention(m));

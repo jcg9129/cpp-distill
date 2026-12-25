@@ -2695,7 +2695,12 @@ Clarifications from D3a (implementation, reviewed):
   `unsupported attribute`: in LLVM 23 it is a `RestrictAttr` with a
   deallocator, but Clang discards some forms after a warning (empty `()`, a
   non-pointer return type), so the expanded-token audit also refuses any
-  parenthesized `malloc`/`__malloc__` attribute spelling. `hot` is not audited and still disables.
+  parenthesized `malloc`/`__malloc__` attribute spelling. Only outer attribute
+  names are audited, so an attribute construct nested inside another
+  attribute's tokens (a `__attribute__` or `__declspec` keyword, or two
+  consecutive `[` tokens, which C++ reserves for attribute specifiers;
+  subscripts never form them) disables pruning for every attribute. `hot` is
+  not audited and still disables.
 - **Paste provenance** may be over-approximated by the whole enclosing macro
   invocation; uncertainty disables pruning.
 - **Inertness:** the whitelist is an upper bound; the implementation

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Clang discards the nested malloc(release) (non-pointer return); a nested
+# attribute is never audited by name, so it must disable pruning.
+disabled | unsupported attribute: nested attribute
