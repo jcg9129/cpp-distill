@@ -54,9 +54,14 @@ vax
 # GCC builtin roots and ordinary library forms (conservative superset).
 # https://gcc.gnu.org/onlinedocs/gcc/Library-Builtins.html
 # https://github.com/gcc-mirror/gcc/blob/releases/gcc-15/gcc/builtins.def
+# GCC 10.3 audit 2026-12-26: ordinary forms (including expanded FloatN
+# families) are covered after adding _exit from builtins.def:944.
+# https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/gcc/builtins.def#L944
+# _Exit and double-underscore builtin/trait spellings are reserved separately.
 FILE
 FUNCTION
 LINE
+_exit
 abort
 abs
 acos

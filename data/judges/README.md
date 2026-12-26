@@ -154,6 +154,14 @@ with provenance. `activeSpecialBuiltin()` identifies an active binding, so
 `-U__has_include` removes it; `-D__has_include(x)=0` supplies an ordinary macro.
 A3 checks the effective states, so a final `-U` cancels a prior definition.
 
+GCC 10.3 has an upstream [15-name special-builtin audit](../builtins/README.md),
+independent of judge profiles. For `std = "c++20"` or `"gnu++20"`, its snapshot
+must contain the actual `__cplusplus = 201709L`, while the profile's nominal
+edition stays C++20. `202002L` and `201703L` are rejected for that mode; strict
+and GNU modes must also agree with `__STRICT_ANSI__`. No UOJ profile or snapshot
+is bundled yet. Other GCC 10 minors and GCC 11/12 remain unregistered, and
+the GCC 13–16 approximate identity/integer-constant audits remain unchanged.
+
 ## Snapshot format version 1
 
 UTF-8, LF (CRLF accepted), one record per line. No arbitrary comment/directive

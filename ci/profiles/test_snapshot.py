@@ -17,6 +17,76 @@ LIBRARY_CHECKER_IMAGE = 'docker.io/library/gcc@sha256:3ae15afe768b06d0c0fe088d82
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_gcc103_audited_registry_and_unsupported_releases(self):
+        expected = {'_Pragma', '__BASE_FILE__', '__COUNTER__', '__DATE__', '__FILE__',
+                    '__INCLUDE_LEVEL__', '__LINE__', '__STDC__', '__TIMESTAMP__', '__TIME__',
+                    '__has_attribute', '__has_builtin', '__has_cpp_attribute', '__has_include',
+                    '__has_include_next'}
+        names = data('builtins', 'gcc-10.3')
+        self.assertEqual(len(names), 15)
+        self.assertEqual(names, sorted(expected))
+        self.assertEqual(set(data('builtins', 'gcc-13.2')), expected | {'__FILE_NAME__', '__has_c_attribute'})
+        for major in (10, 11, 12):
+            for minor in range(10):
+                if (major, minor) != (10, 3):
+                    self.assertEqual(data('builtins', f'gcc-{major}.{minor}'), [])
+        self.assertEqual(data('native', 'gcc-10.3-x86'), [])
+
+    def test_gcc103_synthetic_capture_modes_and_builtin_overrides(self):
+        names = data('builtins', 'gcc-10.3')
+        for mode in ('c++20', 'gnu++20'):
+            for operation in (None, '-U__has_include', '-D__has_include(x)=0'):
+                with self.subTest(mode=mode, operation=operation), tempfile.TemporaryDirectory(dir='.') as temp:
+                    path = Path(temp) / 'fixture.toml'
+                    flags = [] if operation is None else [operation]
+                    path.write_text('compiler = { family = "gcc", version = "10.3.0" }\n'
+                                    'triple = "x86_64-linux-gnu"\n'
+                                    f'std = "{mode}"\nflags = {flags!r}\n'
+                                    'predefined = "synthetic.txt"\n')
+
+                    def compiler_run(compiler, *args):
+                        if args[0] == '-dumpfullversion':
+                            return '10.3.0'
+                        if args[0] == '-dumpmachine':
+                            return 'x86_64-linux-gnu'
+                        if args[0] == '--version':
+                            return 'synthetic GCC 10.3.0'
+                        self.assertEqual(args[:3 + len(flags)], ('-x', 'c++', '-std=' + mode, *flags))
+                        if args[-1].endswith('probe.cpp'):
+                            source = Path(args[-1]).read_text()
+                            self.assertEqual(source, ''.join(f'#ifdef {name}\nDISTILL_PROBE_{i} 1\n#else\n'
+                                                            f'DISTILL_PROBE_{i} 0\n#endif\n'
+                                                            for i, name in enumerate(names)))
+                            return ''.join(f'DISTILL_PROBE_{i} {int(name != "__has_include" or operation != "-U__has_include")}\n'
+                                           for i, name in enumerate(names))
+                        output = ('#define __GNUC__ 10\n#define __GNUC_MINOR__ 3\n'
+                                  '#define __GNUC_PATCHLEVEL__ 0\n#define __cplusplus 201709L\n'
+                                  '#define __STDC__ 1\n')
+                        if mode == 'c++20':
+                            output += '#define __STRICT_ANSI__ 1\n'
+                        if operation == '-D__has_include(x)=0':
+                            output += '#define __has_include(x) 0\n'
+                        return output
+
+                    with patch('snapshot.shutil.which', return_value='/synthetic/g++-10'), \
+                            patch('snapshot.run', side_effect=compiler_run), \
+                            patch('snapshot.cpu_values', side_effect=AssertionError('unexpected CPU sweep')):
+                        output = capture(path, 'g++-10').read_text()
+                    self.assertIn('# builtin-registry: gcc-10.3\n# native-model: none', output)
+                    self.assertIn('# build: none\n# reproduced: no', output)
+                    self.assertIn('#define __cplusplus 201709L', output)
+                    self.assertIn('#define __STDC__ 1', output)
+                    self.assertEqual(output.count('# probe '), 15)
+                    if operation is None:
+                        self.assertIn('# state __has_include defined-unknown special-builtin', output)
+                    elif operation.startswith('-U'):
+                        self.assertIn('# state __has_include undefined command-operation', output)
+                        self.assertIn('# probe __has_include undefined', output)
+                    else:
+                        self.assertIn('# command-operation #define __has_include(x) 0', output)
+                    self.assertNotIn('__FILE_NAME__', output)
+                    self.assertNotIn('__has_c_attribute', output)
+
     def profile(self, directory):
         path = Path(directory) / 'fixture.toml'
         path.write_text('''name = "fixture"

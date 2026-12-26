@@ -44,6 +44,11 @@ drives bounded compiler invocations for search, triple, macros, special builtins
 and startup-header provenance. Search entries retain order, kind,
 framework status and a GCC-internal flag; none are removed. Macro replacement
 text retains every byte after the single separating whitespace character.
+For audited GCC 10.3, the observed C++20 macro remains `201709L`; inferred
+language identity and `c++2a`/`gnu++2a` aliases select nominal C++20. The profile
+loader checks that compiler value separately from the nominal edition.
+The [source audit](../../data/builtins/README.md) registers 15 special builtins;
+it adds no judge profile and leaves unaudited fact and semantic gates unchanged.
 Probes forward every effective compile option (including `-O` and `-pthread`),
 optionally replace local macros, and pass only `-m32`/`-m64` to `-dumpmachine`.
 The search-list invocation excludes user include paths, which `buildIncludeSearch`
