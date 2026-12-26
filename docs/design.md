@@ -569,6 +569,23 @@ varies; it never supplies states (fixed 2026-11-17 after the AtCoder
 probe found `__SHSTK__` defined on a runner while the sweep-based snapshot
 recorded it as undefined).
 
+**GCC 10.3 language identity** (2026-12-26): the complete upstream
+special-builtin registry has 15 names, audited from
+[`releases/gcc-10.3.0/libcpp/init.c:394–416,478–502`](https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/libcpp/init.c#L394-L502),
+including conditional `__STDC__`. Ordinary definitions and ordered command
+operations still win. The source's lines 537–547 establish C++20's actual
+`__cplusplus = 201709L`; a profile retains nominal C++20 (`202002`) separately.
+The loader requires the actual value in both strict and GNU C++20. Probes
+recognize that draft value for GCC 10.3 when inferring a dialect, and normalize
+its `c++2a`/`gnu++2a` spellings to C++20 while retaining the original argv.
+Unknown aliases and other compiler releases retain existing handling.
+The source independently establishes GNU C++14 as GCC 10.3's default; no
+command default changes. See [`data/builtins/README.md`](../data/builtins/README.md)
+for the audit scope. Other 10.x minors and GCC 11/12 remain unregistered.
+This foundation adds no judge profile or library/extension data and does not
+extend the approximate identity/integer-constant, character-type or CWG2518
+audits. A16/A19 stay closed for GCC 10; A18 remains a separate capability.
+
 **Facts** a profile supplies, each with its provenance recorded:
 
 - reproduced build: every name as the snapshot, the special-builtin probes and

@@ -2,7 +2,10 @@
 #include "support.h"
 #include "core/probe/probe.h"
 #include "core/process/process.h"
+#include "core/profile/profile.h"
+#include <algorithm>
 #include <future>
+#include <sstream>
 
 using namespace distill;
 TEST(probe_search_local_gcc_fixture) {
@@ -108,6 +111,75 @@ TEST(probe_effective_dialects) {
     CHECK_EQ(effectiveDialect("gnu++2b", macros).name, "gnu++2b");
     CHECK(effectiveDialect("gnu++2b", macros).gnu);
     CHECK(!effectiveDialect("c++23", macros).gnu);
+  }
+}
+TEST(probe_gcc103_draft_dialect_defaults_and_aliases) {
+  for (const bool gnu : {false, true}) {
+    auto macros = parseMacros("#define __GNUC__ 10\n#define __GNUC_MINOR__ 3\n#define __cplusplus 201709L\n").value();
+    if (!gnu) macros["__STRICT_ANSI__"] = Macro{false, {}, false, "1"};
+    const std::string mode = gnu ? "gnu++20" : "c++20";
+    auto inferred = effectiveDialect(std::nullopt, macros);
+    CHECK_EQ(inferred.name, mode); CHECK_EQ(inferred.gnu, gnu); CHECK_EQ(inferred.cplusplus, 201709);
+    for (const auto& flag : {mode, std::string(gnu ? "gnu++2a" : "c++2a")}) {
+      auto command = parseCompileCommand({"g++", "-std=" + flag, "a.cpp"}, std::filesystem::current_path()).value();
+      CHECK_EQ(command.dialect(), std::optional{flag}); // argv is preserved
+      auto explicitMode = effectiveDialect(command.dialect(), macros);
+      CHECK_EQ(explicitMode.name, mode); CHECK_EQ(explicitMode.gnu, gnu); CHECK_EQ(explicitMode.cplusplus, 201709);
+      CHECK_EQ(effectiveDialect("-std=" + flag, macros).name, mode);
+    }
+    CHECK_EQ(effectiveDialect("gnu++unknown", macros).name, "gnu++unknown");
+    CHECK_EQ(effectiveDialect("c++17", macros).name, "c++17"); // explicit flag wins
+    macros["__cplusplus"].replacement = "201703L";
+    CHECK_EQ(effectiveDialect(std::nullopt, macros).name, gnu ? "gnu++17" : "c++17");
+    macros["__cplusplus"].replacement = "201402L";
+    CHECK_EQ(effectiveDialect(std::nullopt, macros).name, gnu ? "gnu++14" : "c++14");
+  }
+  // The new audit is exact to 10.3. Other identities retain existing behavior.
+  for (int major : {10, 11, 12, 13, 14, 15, 16}) {
+    auto macros = parseMacros("#define __GNUC__ " + std::to_string(major) +
+        "\n#define __GNUC_MINOR__ 2\n#define __cplusplus 201709L\n").value();
+    CHECK_EQ(effectiveDialect(std::nullopt, macros).name, "gnu++17");
+    CHECK_EQ(effectiveDialect("gnu++2a", macros).name, "gnu++2a");
+    const Dialect nominal{"c++20", false, 202002};
+    CHECK_EQ(expectedCplusplus(identifyCompiler(macros), nominal), 202002);
+  }
+  CHECK_EQ(effectiveDialect(std::nullopt, parseMacros("#define __cplusplus 201709L\n").value()).name, "gnu++17");
+}
+TEST(probe_gcc103_special_availability_uses_ifdef_only) {
+  test::TempDirectory temp;
+  const auto names = specialBuiltins({CompilerFamily::gcc, 10, 3, 0});
+  for (const bool gnu : {false, true}) {
+    const auto command = parseCompileCommand({"g++", gnu ? "-std=gnu++20" : "-std=c++20", "a.cpp"}, temp.path).value();
+    ProbeOptions options; options.temporaryRoot = temp.path;
+    int calls = 0;
+    options.runner = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+      ++calls;
+      ProcessResult result; result.exitCode = 0;
+      const auto has = [&](const char* flag) { return std::find(spec.argv.begin(), spec.argv.end(), flag) != spec.argv.end(); };
+      if (has("-dumpmachine")) result.stdoutText = "x86_64-linux-gnu\n";
+      else if (has("-v")) result.stderrText = "#include \"...\" search starts here:\n#include <...> search starts here:\nEnd of search list.\n";
+      else if (has("-dM")) result.stdoutText = "#define __GNUC__ 10\n#define __GNUC_MINOR__ 3\n#define __cplusplus 201709L\n" +
+          std::string(gnu ? "" : "#define __STRICT_ANSI__ 1\n");
+      else if (has("-P")) {
+        const auto input = std::find(spec.argv.begin(), spec.argv.end(), "-P") + 1;
+        const auto source = test::read(pathFromUtf8(*input));
+        CHECK(source.find("#ifdef __has_embed\n") != source.npos); // union probe is safe on old GCC
+        CHECK(source.find('(') == source.npos); // never invoke newer operators
+        std::istringstream lines(source); std::string line, name;
+        while (std::getline(lines, line)) {
+          if (line.starts_with("#ifdef ")) name = line.substr(7);
+          else if (line.starts_with("DISTILL_PRESENT_") && names.contains(name)) result.stdoutText += line + '\n';
+        }
+      } else CHECK(has("-dD"));
+      return result;
+    };
+    auto result = probeCompiler("/synthetic/g++-10", command, options);
+    CHECK(result.ok()); if (!result.ok()) continue;
+    CHECK_EQ(calls, 5);
+    CHECK_EQ(result.value().dialect.name, gnu ? "gnu++20" : "c++20");
+    for (const auto& name : names) CHECK(result.value().special.at(name));
+    for (const auto* name : {"__FILE_NAME__", "__has_c_attribute", "__has_embed", "__has_feature", "__has_extension"})
+      CHECK(!result.value().special.at(name));
   }
 }
 TEST(probe_real_local_gpp) {
