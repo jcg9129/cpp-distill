@@ -56,6 +56,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_OS bash ci/llvm/linux-cleanup.sh --host
+      - name: Cache compiler objects
+        uses: ./.github/actions/build-cache
+        with:
+          variant: official-audit-${{ matrix.platform }}-Release-${{ inputs.llvm_version }}
+          compiler: ${{ runner.os == 'Windows' && 'cl' || runner.os == 'macOS' && 'clang++' || 'g++' }}
+          container: ${{ matrix.container }}
       - name: Audit inside manylinux 2.28
         if: runner.os == 'Linux'
         shell: bash
