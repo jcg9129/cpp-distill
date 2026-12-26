@@ -452,6 +452,12 @@ def test_workflow_wiring_and_actions_pinned():
         for job in workflow['jobs'].values():
             for step in job.get('steps', []):
                 if 'uses' in step:
+                    if step['uses'].startswith('./'):
+                        # In-repo composite action: its own external uses must be pinned.
+                        local = yaml.safe_load((ROOT / step['uses'] / 'action.yml').read_text())
+                        inner = [s['uses'] for s in local['runs']['steps'] if 'uses' in s]
+                        assert inner and all('@' in u and len(u.split('@')[1]) == 40 for u in inner), step['uses']
+                        continue
                     assert '@' in step['uses'] and len(step['uses'].split('@')[1]) == 40
     for job in ['snapshot', 'snapshot-container']:
         upload = next(s for s in workflows['profiles']['jobs'][job]['steps'] if s.get('with', {}).get('name', '').endswith('${{ matrix.profile }}'))
