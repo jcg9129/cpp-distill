@@ -11,6 +11,9 @@ from provenance import identity
 # Official Docker Hub tag API, checked 2026-11-17 (multi-platform index):
 # https://hub.docker.com/v2/repositories/library/ubuntu/tags/26.04
 UBUNTU_26_04 = 'ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db'
+# Official Docker Hub tag API, checked 2026-12-26 (multi-platform index):
+# https://hub.docker.com/v2/repositories/library/ubuntu/tags/26.10
+UBUNTU_26_10 = 'ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd'
 
 
 def matrix(selection='all'):
@@ -37,7 +40,7 @@ def matrix(selection='all'):
             acquisition = 'image'
         elif compiler.startswith('homebrew='):
             acquisition = 'homebrew'
-        elif re.match(r'package=ubuntu-(24\.04|26\.04):g\+\+-', compiler):
+        elif re.match(r'package=ubuntu-(24\.04|26\.04|26\.10):g\+\+-', compiler):
             acquisition = 'ubuntu'
         elif compiler == 'recipe=https://img.atcoder.jp/file/language-update/2025-10/017-23_gcc_14-2-0.toml':
             acquisition = 'atcoder'
@@ -47,6 +50,9 @@ def matrix(selection='all'):
                          build='' if build == 'none' else build, compiler=compiler, acquisition=acquisition))
         if compiler.startswith('package=ubuntu-26.04:'):
             rows[-1]['container'] = UBUNTU_26_04
+        elif compiler.startswith('package=ubuntu-26.10:'):
+            rows[-1]['container'] = UBUNTU_26_10
+            rows[-1]['cxx'] = 'g++-' + version.split('.')[0]
         elif acquisition == 'image':
             rows[-1]['container'] = compiler.removeprefix('image=')
             # Use the profile's preferred executable: docker-library GCC has

@@ -27,3 +27,11 @@ class UbuntuTests(unittest.TestCase):
                 lock.write_text(text)
                 with self.assertRaises(ValueError):
                     ubuntu.snapshot('24.04', lock)
+
+    def test_spoj_stonking_snapshot_and_universe_compiler(self):
+        self.assertEqual(ubuntu.parse('package=ubuntu-26.10:g++-16=16.2.0-3ubuntu1'),
+                         ('26.10', '16', '16.2.0-3ubuntu1'))
+        self.assertEqual(ubuntu.snapshot('26.10'), ('stonking', '20261226T000000Z'))
+        self.assertEqual(ubuntu.components('stonking'), ('main', 'universe'))
+        self.assertEqual(ubuntu.components('resolute'), ('main',))
+        self.assertEqual(len(set(ubuntu.packages('16'))), 9)

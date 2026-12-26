@@ -61,7 +61,7 @@ def plan(selected):
                 add(name, compiler, winlibs.URL, 'winlibs')
             else:
                 raise ValueError('unsupported acquisition: ' + compiler)
-    # QOJ's compiler packages also rely on this digest-pinned acquisition base.
+    # Ubuntu compiler packages also rely on this digest-pinned acquisition base.
     # Include it even though it is not the compiler identity in the TOML.
     from matrix import matrix
     for row in matrix(','.join(selected))['include']:
@@ -105,21 +105,23 @@ def ubuntu_index(base, codename, cache):
         for suite in (codename, codename + '-updates', codename + '-security'):
             release, _ = fetch(base + 'dists/' + suite + '/Release')
             sections = list(deb822(release))
-            hashes = sections[0]['SHA256'].splitlines()
-            path = 'main/binary-amd64/Packages.xz'
-            matches = [line.split() for line in hashes if line.split() and line.split()[-1] == path]
-            if len(matches) != 1:
-                raise ValueError('Release needs one SHA256 package index entry')
-            digest, size, _ = matches[0]
-            data, _ = fetch(base + 'dists/' + suite + '/' + path)
-            verify_stream(io.BytesIO(data), 'sha256:' + digest, size=int(size))
-            # Main indexes are small; bound decompression to avoid accepting a
-            # metadata compression bomb. Packages themselves are streamed.
-            unpacker = lzma.LZMADecompressor()
-            unpacked = unpacker.decompress(data, max_length=128 * 1024 * 1024)
-            if not unpacker.eof:
-                raise ValueError('package index exceeds decompression budget')
-            records.extend(deb822(unpacked))
+            algorithm = 'SHA512' if 'SHA512' in sections[0] else 'SHA256'
+            hashes = sections[0][algorithm].splitlines()
+            for component in ubuntu.components(codename):
+                path = component + '/binary-amd64/Packages.xz'
+                matches = [line.split() for line in hashes if line.split() and line.split()[-1] == path]
+                if len(matches) != 1:
+                    raise ValueError('Release needs one ' + algorithm + ' package index entry')
+                digest, size, _ = matches[0]
+                data, _ = fetch(base + 'dists/' + suite + '/' + path)
+                verify_stream(io.BytesIO(data), algorithm.lower() + ':' + digest, size=int(size))
+                # Bound decompression for both main and universe. Packages
+                # themselves are streamed; metadata remains bounded too.
+                unpacker = lzma.LZMADecompressor()
+                unpacked = unpacker.decompress(data, max_length=128 * 1024 * 1024)
+                if not unpacker.eof:
+                    raise ValueError('package index exceeds decompression budget')
+                records.extend(deb822(unpacked))
         cache[key] = records
     return cache[key]
 
@@ -127,11 +129,11 @@ def ubuntu_index(base, codename, cache):
 def ubuntu_package(task, cache):
     candidates = [p for p in ubuntu_index(task['url'], task['codename'], cache)
                   if p.get('Package') == task['package'] and p.get('Version') == task['revision'] and p.get('Architecture') in ('amd64', 'all')]
-    unique = {(p['Filename'], p['SHA256'], p['Size']) for p in candidates}
+    unique = {(p['Filename'], 'sha512:' + p['SHA512'] if 'SHA512' in p else 'sha256:' + p['SHA256'], p['Size']) for p in candidates}
     if len(unique) != 1:
         raise ValueError('exact Ubuntu package absent or ambiguous at recorded snapshot')
     path, digest, size = unique.pop()
-    download(task['url'] + quote(relative(path), safe='/+~'), 'sha256:' + digest, size=int(size))
+    download(task['url'] + quote(relative(path), safe='/+~'), digest, size=int(size))
 
 
 def image(task):

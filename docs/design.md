@@ -505,6 +505,13 @@ URLs. CI hashes the downloaded bytes before extraction. Like `homebrew`, it is
 forbidden in `build`, records `reproduced: no`, and does not identify the judge's
 compiler revision. Timus uses this form for an approximate WinLibs snapshot.
 
+SPOJ uses `snapshot_compiler = { package = "ubuntu-26.10:g++-16=16.2.0-3ubuntu1" }`
+in a digest-pinned Ubuntu 26.10 (Stonking) container, extending QOJ's package
+acquisition. Official Ubuntu compiler/glibc versions fit the user observation;
+judge build identity remains unknown. Boost on the default include path is an
+external system-header dependency, not an installed-package schema field:
+`libraries` selects only the existing libstdc++/glibc A1 inventories.
+
 **Snapshot** (P2-3): the macro state at the first token of an empty source
 under `-x c++ -std=<std> <flags>` (macro operations included, in order),
 recorded per name with its provenance: compiler builtin, startup header
@@ -613,6 +620,8 @@ identifier within each origin. An alias equal to its own profile name is allowed
 and claims that identifier only once. Aliases point at the judge's newest GCC
 option (user: "most recent compiler, most features"). The QOJ profile also serves
 Universal Cup (`ucup`), which uses the same QOJ software and environment.
+SPOJ's `spoj` alias selects `spoj-gcc16-gnupp23`: the observed C++23 label
+uses GNU mode (`__STRICT_ANSI__` undefined), rather than ISO `c++23`.
 Aliases move between releases; full names are the way to pin.
 Every run prints `judge: <selector> -> <resolved name>` on stderr, the report
 records it, and release notes list alias moves. Resolution is deterministic:
@@ -719,6 +728,15 @@ failure (login/challenge page with HTTP 200); evidence unavailable (403,
 timeout, rate limit). Only "same facts" counts as a pass. A source unavailable
 for four consecutive weekly windows becomes a manual-review issue with a
 deadline; it is never silently green.
+
+An observation-only source without an authentic fetched page baseline uses
+the `manual_observation` extractor (SPOJ, 2026-12-26). It performs no fetch
+and always returns `evidence unavailable`, entering the same four-window
+manual-review path and 14-day deadline. Its excerpt is attributed to the user,
+and empty compile arguments mean the command was not observed, not an empty
+judge command. No synthetic page fixtures or successful matches are invented.
+Replace this sentinel with a page parser only after reviewing authentic source
+text and fixtures; a runner's potential HTTP 200 alone cannot establish facts.
 
 **Availability.** Every pinned artifact is fully downloaded (registry index,
 selected child manifest and blobs for images) and its digest verified; Ubuntu
@@ -3279,7 +3297,7 @@ rendezvous-timeout tests retain their intentional waits.
 | D3 | Pruning: data model, keep rules, ADL registry, rendering, static and rendering invariants, report; the D3 pruning cases and checker-limit tests of §6, with execution comparisons in the test runner (D3-2-6); corpus measurement of kept bytes per rule |
 | D4 | `--verify-run` in the CLI, the remaining checker tests, caide case port, compatibility matrix |
 | D5 | Fixes from the corpus; release workflow, README, licenses, first tagged release |
-| D6 | §4.3.1: profile names and aliases, judge probe and check; new profiles for Library Checker, yukicoder, Luogu, Kattis, CSES, QOJ and Timus |
+| D6 | §4.3.1: profile names and aliases, judge probe and check; new profiles for Library Checker, yukicoder, Luogu, Kattis, CSES, QOJ, SPOJ and Timus |
 | later | Repair loop; macro pruning; record member pruning; finer name matching; removing more operator families once a rule is proven |
 
 ## 8. Carried over and rejected

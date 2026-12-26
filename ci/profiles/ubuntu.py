@@ -7,6 +7,12 @@ import re
 LOCK = Path(__file__).with_name('ubuntu-snapshots.txt')
 
 
+def components(codename):
+    # Stonking's GCC 16 frontends/development packages live in universe;
+    # gcc-16-base is in main. Older profile compilers are entirely in main.
+    return ('main', 'universe') if codename == 'stonking' else ('main',)
+
+
 def snapshot(release, lock=LOCK):
     rows = [line.split() for line in lock.read_text().splitlines()
             if line.strip() and not line.startswith('#')]

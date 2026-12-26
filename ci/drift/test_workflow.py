@@ -97,7 +97,7 @@ class PlanningTests(unittest.TestCase):
         code = '\n'.join(line[10:] for line in code.splitlines())
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             output = Path(directory) / 'output'
-            for selection in ('cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'all'):
+            for selection in ('cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
                 with self.subTest(selection=selection):
                     output.write_text('')
                     env = dict(os.environ, PROFILES=selection, GITHUB_OUTPUT=str(output))
@@ -110,7 +110,12 @@ class PlanningTests(unittest.TestCase):
                         self.assertEqual(json.loads(rows['has_' + kind]), bool(matrix))
                         matrices.extend(matrix)
                     self.assertEqual({row['profile'] for row in matrices}, set(profiles(selection)))
-                    if selection != 'cses-gcc13-cpp23':
+                    if selection in ('timus-gcc13-cpp23', 'all'):
                         timus = next(row for row in matrices if row['profile'] == 'timus-gcc13-cpp23')
                         self.assertEqual(timus['acquisition'], 'winlibs')
                         self.assertEqual(timus['runner'], 'windows-2025')
+                    if selection in ('spoj-gcc16-gnupp23', 'all'):
+                        spoj = next(row for row in matrices if row['profile'] == 'spoj-gcc16-gnupp23')
+                        self.assertEqual(spoj['acquisition'], 'ubuntu')
+                        self.assertEqual(spoj['cxx'], 'g++-16')
+                        self.assertTrue(spoj['container'].startswith('ubuntu:26.10@sha256:'))

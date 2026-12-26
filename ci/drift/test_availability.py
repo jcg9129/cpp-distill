@@ -97,6 +97,35 @@ class AvailabilityTests(unittest.TestCase):
         with network, self.assertRaisesRegex(ValueError, 'absent'):
             availability.ubuntu_package(dict(task, revision='wrong'), {})
 
+    def test_stonking_universe_and_sha512_only_indexes_and_packages(self):
+        # Synthetic APT metadata, matching the reviewed Stonking format:
+        # main + universe, with SHA512 rather than SHA256 fields.
+        base = 'https://snapshot.test/ubuntu/time/'
+        data = b'synthetic GCC 16 deb'
+        digest = hashlib.sha512(data).hexdigest()
+        record = ('Package: g++-16\nVersion: 16.2.0-3ubuntu1\nArchitecture: amd64\n'
+                  'Filename: pool/universe/g/gcc-16/example.deb\nSHA512: ' + digest + '\nSize: ' + str(len(data)) + '\n').encode()
+        indexes = {'main': lzma.compress(b''), 'universe': lzma.compress(record)}
+        release = 'SHA512:\n' + ''.join(' ' + hashlib.sha512(payload).hexdigest() + ' ' + str(len(payload)) +
+                                       ' ' + component + '/binary-amd64/Packages.xz\n'
+                                       for component, payload in indexes.items())
+        mapping = {base + 'pool/universe/g/gcc-16/example.deb': data}
+        for suite in ('stonking', 'stonking-updates', 'stonking-security'):
+            mapping[base + 'dists/' + suite + '/Release'] = release.encode()
+            for component, payload in indexes.items():
+                mapping[base + 'dists/' + suite + '/' + component + '/binary-amd64/Packages.xz'] = payload
+        task = dict(url=base, codename='stonking', package='g++-16', revision='16.2.0-3ubuntu1')
+        seen, network = self.router(mapping)
+        with network:
+            availability.ubuntu_package(task, {})
+        self.assertEqual(set(seen), mapping.keys())
+        for url in (base + 'pool/universe/g/gcc-16/example.deb',
+                    base + 'dists/stonking/universe/binary-amd64/Packages.xz'):
+            broken = {**mapping, url: mapping[url] + b'X'}
+            _, network = self.router(broken)
+            with self.subTest(url=url), network, self.assertRaises(IntegrityError):
+                availability.ubuntu_package(task, {})
+
     def test_msys2_acquisition_streams_signed_package(self):
         fixture = json.loads((FIXTURES / 'signed-sha512.json').read_text())
         payload = base64.b64decode(fixture['payload'])
@@ -168,7 +197,12 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual({t['profile'] for t in tasks}, set(names))
         locked = {l for l in (availability.ROOT / 'ci/profiles/mingw-packages.txt').read_text().splitlines() if l and not l.startswith('#')}
         self.assertEqual({t['source'] for t in tasks if t['method'] == 'msys2'}, locked)
-        self.assertEqual(sum(t['method'] == 'ubuntu' for t in tasks), 18)
+        self.assertEqual(sum(t['method'] == 'ubuntu' for t in tasks), 27)
+        spoj = [t for t in tasks if t['profile'] == 'spoj-gcc16-gnupp23']
+        self.assertEqual(sum(t['method'] == 'ubuntu' for t in spoj), 9)
+        self.assertEqual(sum(t['method'] == 'image' for t in spoj), 1)
+        self.assertTrue(all(t['codename'] == 'stonking' and t['revision'] == '16.2.0-3ubuntu1'
+                            for t in spoj if t['method'] == 'ubuntu'))
 
     def test_shared_artifacts_download_once_and_integrity_classification(self):
         names = ['yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23']

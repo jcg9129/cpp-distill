@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# User-observed 2026-12-26 on spoj.com via compilation-error discovery.
+# Label: "C++23 (gcc 16.2 c++23)". Despite the label, __cplusplus=202302L
+# and undefined __STRICT_ANSI__ establish GNU mode: std is gnu++23.
+# __VERSION__=16.2.0, _GLIBCXX_RELEASE=16, __GLIBCXX__=20260918,
+# glibc 2.44, x86_64 Linux, LP64, __int128; ONLINE_JUDGE defined,
+# __OPTIMIZE__ defined, NDEBUG undefined. No AVX2/AVX-512 observed;
+# no -march=native is modelled. Observations never become reserved facts.
+# _FORTIFY_SOURCE=3 and __PIE__=2 were implicit. UNVERIFIED: an Ubuntu
+# packaged compiler/Ubuntu 26.10 deployment (consistent with glibc 2.44).
+# Boost is on the default include path; no AC Library. Boost headers are
+# external system headers, not an A1 inventory selected by libraries.
+# No published/visible compile command. UNVERIFIED: -O2 specifically;
+# -O1 through -O3 all define __OPTIMIZE__. Do not invent further flags.
+name = "spoj-gcc16-gnupp23"
+alias = "spoj"
+description = "SPOJ C++23 (GCC 16.2.0, GNU mode), approximate Ubuntu 26.10 snapshot"
+# UNVERIFIED exact vendor spelling; CI records actual -dumpmachine.
+triple = "x86_64-linux-gnu"
+compiler = { family = "gcc", version = "16.2.0" }
+std = "gnu++23"
+flags = ["-O2", "-DONLINE_JUDGE"]
+link = []
+# APPROXIMATE, no build: exact judge build and Boost version are unknown.
+# Official Ubuntu sources checked 2026-12-26: Stonking Stingray is 26.10
+# (Questing is 25.10); g++-16=16.2.0-3ubuntu1, libc6=2.44-1ubuntu2.
+# All nine GCC packages exist in the recorded 20261226T000000Z snapshot.
+# Package/version similarity does not establish judge build identity.
+snapshot_compiler = { package = "ubuntu-26.10:g++-16=16.2.0-3ubuntu1" }
+libraries = ["libstdc++", "glibc"]
+# Produced only by profiles.yml, together with -probe-expected.txt.
+predefined = "spoj-gcc16-gnupp23-predefined.txt"
+check = ["g++-16", "g++"]
+# UNVERIFIED source/output limits and custom-test protocol availability:
+# retain the 60000-byte defaults. Compilation-error discovery is not a
+# --judge-check runtime protocol match; do not record one as such.
+updated = "2026-12-26"
+# SPOJ pages return 403 here; these are context URLs, not fetched evidence.
+sources = [
+  "https://www.spoj.com/info/",
+  "https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedSources&source_name=gcc-16&exact_match=true&status=Published",
+  "https://api.launchpad.net/1.0/ubuntu/stonking",
+  "https://packages.ubuntu.com/stonking/g++-16",
+  "https://packages.ubuntu.com/stonking/libc6",
+]

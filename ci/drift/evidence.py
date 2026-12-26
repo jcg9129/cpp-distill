@@ -74,7 +74,12 @@ def expected(selected):
 
 def inspect(source, fetcher=fetch, loader=importlib.import_module):
     try:
-        payload, metadata = fetcher(source['url'], limit=4 * 1024 * 1024, timeout=30)
+        if source['extractor'] == 'manual_observation':
+            # No authentic page/fixture exists to validate a future HTTP 200.
+            # Keep the ordinary unavailable-window state, without a fetch.
+            payload, metadata = b'', {}
+        else:
+            payload, metadata = fetcher(source['url'], limit=4 * 1024 * 1024, timeout=30)
     except Exception as error:
         return 'evidence unavailable', str(error)
     try:

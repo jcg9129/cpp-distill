@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       profiles:
-        description: all, or comma-separated full names (codeforces-gcc14-cpp23, atcoder-gcc15-gnupp23, cses-gcc13-cpp23, qoj-gcc15-cpp23, kattis-gcc15-gnupp23, library-checker-gcc15-cpp23, timus-gcc13-cpp23, yukicoder-gcc16-cpp23, yukicoder-gcc16-gnupp23)
+        description: all, or comma-separated full names (codeforces-gcc14-cpp23, atcoder-gcc15-gnupp23, cses-gcc13-cpp23, qoj-gcc15-cpp23, kattis-gcc15-gnupp23, library-checker-gcc15-cpp23, spoj-gcc16-gnupp23, timus-gcc13-cpp23, yukicoder-gcc16-cpp23, yukicoder-gcc16-gnupp23)
         default: all
         required: true
 permissions:
@@ -257,7 +257,7 @@ jobs:
           TIMEFORMAT='container tools: %R seconds'
           # Run 44474492375 timed out here, before checkout or the audit.
           # Bound slow mirrors, and time update/install separately. The exact
-          # GCC 15 install below also supplies g++; avoid a second toolchain.
+          # GCC install below also supplies g++; avoid a second toolchain.
           time apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
           time apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ca-certificates git python3 cmake ninja-build
       # Do not replace the image's compiler with an archive package. Start with
@@ -282,15 +282,16 @@ jobs:
           apt-get install -y --no-upgrade --no-install-recommends git python3 cmake ninja-build
           test "$("$snapshot_cxx" -dumpfullversion)" = "$SNAPSHOT_VERSION"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Install exact Ubuntu compiler for QOJ
+      - name: Install exact Ubuntu compiler for QOJ or SPOJ
         if: matrix.acquisition == 'ubuntu'
         run: |
-          TIMEFORMAT='QOJ compiler install: %R seconds'
+          TIMEFORMAT='Ubuntu compiler install: %R seconds'
           time bash ci/profiles/install-ubuntu.sh "$COMPILER_PROVENANCE"
       - name: Build diagnostic distill
         run: |
           set -euo pipefail
           if [[ "$COMPILER_PROVENANCE" == image=* ]]; then export CXX="$SNAPSHOT_CXX"; fi
+          if [[ "$COMPILER_PROVENANCE" == package=ubuntu-* && -n "$SNAPSHOT_CXX" ]]; then export CXX="/usr/bin/$SNAPSHOT_CXX"; fi
           if [[ "$PROFILE" == qoj-* ]]; then export CXX=/usr/bin/g++-15; fi
           TIMEFORMAT='diagnostic build/check: %R seconds'
           time {
@@ -298,18 +299,18 @@ jobs:
             cmake --build out/profile-probe --target distill --parallel 2
             python3 ci/profiles/test_probe_cli.py out/profile-probe/distill tests/unit/fixtures/profile
           }
-      - name: Snapshot QOJ effective command (approximate)
+      - name: Snapshot Ubuntu effective command (approximate)
         if: matrix.acquisition == 'ubuntu'
         run: |
           set -euo pipefail
-          TIMEFORMAT='QOJ snapshot (including library capture): %R seconds'
-          time python3 ci/profiles/snapshot.py "data/judges/$PROFILE.toml" --compiler /usr/bin/g++-15
-      - name: Produce QOJ expected diagnostic output
+          TIMEFORMAT='Ubuntu snapshot (including library capture): %R seconds'
+          time python3 ci/profiles/snapshot.py "data/judges/$PROFILE.toml" --compiler "/usr/bin/${SNAPSHOT_CXX:-g++-15}"
+      - name: Produce Ubuntu expected diagnostic output
         if: matrix.acquisition == 'ubuntu'
         run: |
           set -euo pipefail
-          TIMEFORMAT='QOJ diagnostic output: %R seconds'
-          time python3 ci/profiles/probe.py "data/judges/$PROFILE.toml" --compiler /usr/bin/g++-15 --distill out/profile-probe/distill
+          TIMEFORMAT='Ubuntu diagnostic output: %R seconds'
+          time python3 ci/profiles/probe.py "data/judges/$PROFILE.toml" --compiler "/usr/bin/${SNAPSHOT_CXX:-g++-15}" --distill out/profile-probe/distill
       - name: Record native container CPU
         if: matrix.acquisition == 'image' && matrix.native
         run: |

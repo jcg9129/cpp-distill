@@ -233,6 +233,7 @@ check can reject that candidate. See [report details](docs/design.md#49-report).
 | `kattis-gcc15-gnupp23` | `kattis` | Kattis | GCC 15.2.0 | `gnu++23` | Approximate |
 | `library-checker-gcc15-cpp23` | `library-checker` | Library Checker | GCC 15.2.0 | `c++23` | Approximate |
 | `qoj-gcc15-cpp23` | `qoj`, `ucup` | QOJ / Universal Cup | GCC 15.2.0 | `c++23` | Approximate |
+| `spoj-gcc16-gnupp23` | `spoj` | SPOJ | GCC 16.2.0 | `gnu++23` | Approximate |
 | `timus-gcc13-cpp23` | `timus` | Timus | GCC 13.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-cpp23` | `yukicoder` | yukicoder | GCC 16.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-gnupp23` | — | yukicoder | GCC 16.2.0 | `gnu++23` | Approximate |
@@ -278,7 +279,8 @@ distill --judge-probe codeforces --part 1/8 > probe.cpp
 distill --judge-check codeforces part*.txt --record observations
 ```
 
-All nine bundled profiles ship `<name>-probe-expected.txt`. `--judge-check` validates
+Bundled profiles use `<name>-probe-expected.txt`. SPOJ's initial CI capture is
+pending; import its snapshot and expectation before release. `--judge-check` validates
 complete part manifests, headers, counts and checksums, then reports matches, mismatches,
 missing, extra and unsupported facts with checked/skipped counts. It exits 0 only when
 nothing failed. Missing expectations (e.g. in a user profile) explicitly fail.

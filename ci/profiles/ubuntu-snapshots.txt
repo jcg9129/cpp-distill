@@ -2,3 +2,4 @@
 # release codename timestamp (UTC). See ubuntu-snapshots.md for index evidence.
 24.04 noble 20261117T000000Z
 26.04 resolute 20261117T000000Z
+26.10 stonking 20261226T000000Z

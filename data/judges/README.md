@@ -19,7 +19,7 @@ Aliases track the newest supported GCC option. D6c adds `cses-gcc13-cpp23` (alia
 `qoj-gcc15-cpp23` (aliases `qoj`, `ucup`), `kattis-gcc15-gnupp23` (alias `kattis`),
 `yukicoder-gcc16-cpp23` (alias `yukicoder`), `yukicoder-gcc16-gnupp23`
 (no alias), `library-checker-gcc15-cpp23` (alias `library-checker`) and
-`timus-gcc13-cpp23` (alias `timus`).
+`timus-gcc13-cpp23` (alias `timus`) and `spoj-gcc16-gnupp23` (alias `spoj`).
 Universal Cup (https://contest.ucup.ac/) runs QOJ 4.5.52 (footer checked
 2026-12-26). Its operator's [QOJ environment post](https://contest.ucup.ac/blog/221)
 redirects to `/blog/qingyu/blog/221` and matches https://qoj.ac/blog/221:
@@ -259,7 +259,7 @@ other host-dependent targets are rejected rather than sampled on this host.
 
 ## Research and CI
 
-All nine bundled profiles now ship a snapshot and
+The previous nine bundled profiles ship a snapshot and
 `<name>-probe-expected.txt`. Codeforces, CSES, QOJ, Kattis, both yukicoder
 dialects, Library Checker and Timus are approximate; AtCoder has a reproduced
 build. The per-judge provenance and caveats below are the maintainer record
@@ -267,6 +267,77 @@ for the user README's profile table. A snapshot compiler's package, container,
 bottle or archive identity does not by itself identify the deployed judge build.
 The initial branch-capture status is historical; adding or replacing artifacts
 still requires the branch CI review described under **Adding a profile** below.
+
+SPOJ (`spoj-gcc16-gnupp23`, alias `spoj`, reviewed 2026-12-26) adds a tenth
+profile, **approximate**, with its first CI capture pending. The user observed
+the label **C++23 (gcc 16.2 c++23)** through a compile-error discovery program:
+`__VERSION__=16.2.0`, `__cplusplus=202302L`, `__STRICT_ANSI__` undefined.
+Thus the profile uses **gnu++23** despite the label. Observed libstdc++ 16
+(`__GLIBCXX__=20260918`), glibc 2.44, x86_64 Linux, LP64 and `__int128`;
+`ONLINE_JUDGE` and `__OPTIMIZE__` defined, `NDEBUG` undefined; implicit
+`_FORTIFY_SOURCE=3` and `__PIE__=2`; no AVX2/AVX-512 observed. These observations
+do not grant extra reserved macro facts. The unpublished/not visible compile
+command is approximated by `-O2 -DONLINE_JUDGE`: **-O2 is UNVERIFIED**, since
+`-O1` through `-O3` expose the same optimization macro. No native flags or
+unobserved link flags are added.
+
+Official Ubuntu metadata checked 2026-12-26 establishes
+[Stonking Stingray as Ubuntu 26.10](https://api.launchpad.net/1.0/ubuntu/stonking)
+([Questing is 25.10](https://api.launchpad.net/1.0/ubuntu/questing)),
+[g++-16 16.2.0-3ubuntu1](https://packages.ubuntu.com/stonking/g++-16), and
+[libc6 2.44-1ubuntu2](https://packages.ubuntu.com/stonking/libc6).
+The [Launchpad published-source API](https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedSources&source_name=gcc-16&exact_match=true&status=Published)
+agrees. The snapshot compiler is
+`ubuntu-26.10:g++-16=16.2.0-3ubuntu1`, installed in the digest-pinned official
+26.10 container by the existing QOJ package mechanism. All nine GCC packages
+were found at `20261226T000000Z`; see
+[recorded index evidence](../../ci/profiles/ubuntu-snapshots.md).
+**UNVERIFIED**: the judge actually uses Ubuntu 26.10 or this package build;
+matching glibc/compiler versions and hardening macros do not establish identity.
+No `build` is claimed. The exact judge build and Boost version are unknown.
+
+Boost is on SPOJ's default include path; AC Library is absent. `libraries`
+selects A1 extension inventories, not installed packages or include paths.
+As with AtCoder/yukicoder and Library Checker's external AC Library, Boost
+remains an external system-header dependency; no schema field or invented
+Boost inventory is added. Only `libstdc++` and `glibc` are selected. Probe
+budgets retain the 60000-byte defaults because limits/custom-test protocol
+availability are unverified. A compile-error discovery log is not a runtime
+`--judge-check` match.
+
+The supplied observation summary is retained in
+[observations/spoj-observed-2026-12-26.md](observations/spoj-observed-2026-12-26.md).
+The referenced original `.txt` was absent from the supplied worktree, so it
+could not be copied. Research notes use Markdown, outside the embedded
+digest-bound `.txt` observation protocol described below; no match is fabricated.
+SPOJ pages reportedly return 403 here; none were fetched for this addition.
+Whether GitHub runners can reach a language page is unknown. The watch uses
+`manual_observation`, which performs no fetch and always reports **evidence
+unavailable**. No official page HTML, full command, numeric language ID or
+successful extraction is invented. This extends the evidence runner's existing
+unavailable result path for observation-only sources, retaining its four-week
+manual-review window and 14-day deadline. Replace it with a real extractor
+only after obtaining authentic page evidence and fixtures.
+
+Before release, dispatch **profiles.yml** with
+`profiles = spoj-gcc16-gnupp23`. Review artifact
+`snapshot-spoj-gcc16-gnupp23` and import
+`spoj-gcc16-gnupp23-predefined.txt` and `spoj-gcc16-gnupp23-probe-expected.txt`
+byte for byte into this directory. The same run produces
+`spoj-gcc16-gnupp23-library.json` (capture evidence, not a committed baseline)
+and a regeneration marker. No generated files or placeholders are created
+locally. Until import, bundled catalog/lookups and their unit/CLI tests fail
+with the missing snapshot, and the all-profile drift reproduction test cannot
+read the shipped pair. Finalize the TOML before capture: its comments bind the
+probe digest too.
+
+L1c automatically requires `profile-spoj-gcc16-gnupp23` through the profiles
+matrix; `.github/workflows/library.yml` already calls `profiles: all` and the
+merger requires every profile build. Dispatch **library.yml** with no inputs,
+review `library-generated/library.json` and `library-evidence.json`, and import
+only `library.json` byte for byte to `data/library/library.json`. Do not edit
+that baseline locally. The generation job's `--check` should report a diff
+until the new complete baseline is imported.
 
 Codeforces publishes its [command and compiler label](https://codeforces.com/blog/entry/133046?mobile=false),
 "GNU G++23 14.2 (64 bit, msys2)", but no MSYS2 package revision. PBOX's
@@ -712,7 +783,7 @@ comparisons are skipped when target binaries cannot run here.
 
 The optional strict-schema TOML integer keys `probe_source_bytes` and
 `probe_output_bytes` each accept 1024 through 16777216 inclusive. Both default
-to **60000 bytes**. Codeforces, AtCoder, QOJ, Kattis and Timus currently use this conservative
+to **60000 bytes**. Codeforces, AtCoder, QOJ, Kattis, SPOJ and Timus currently use this conservative
 fallback: no published source/output limit has been established here, and these
 values are not claims about those judges' limits. An override must cite the
 judge's published limit in a comment. Probe output has a conservative static
@@ -830,11 +901,12 @@ their name and digest match.
 The serialized [profile maintenance workflow](../../.github/workflows/drift.yml)
 checks evidence and complete artifact downloads weekly, and regenerates profiles
 from a cold start monthly. Dispatch can select claims and full profile names.
-All nine shipped profiles, including Timus, participate in availability,
+All ten profile definitions, including SPOJ, participate in availability,
 reproduction and evidence checks. Timus availability downloads the complete
 pinned WinLibs zip and verifies its SHA-256 without extraction or compiler
 execution. Monthly reproduction compares both Timus outputs byte for byte,
 and its evidence watch compares the published Russian C/C++ help page.
+SPOJ uses the explicit observation-only unavailable watch described above.
 Issues named `drift: <profile>: evidence|availability|reproduction` describe
 separate claims: deployment/listing facts, obtainability with digest verification,
 and byte equality with both shipped snapshot and probe output. Shared host
