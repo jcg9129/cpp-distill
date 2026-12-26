@@ -44,7 +44,7 @@ def attribute(file, platform, search):
     return None
 
 
-def scan(platform, compiler, output_dir, headers_version, label=None):
+def scan(platform, compiler, output_dir, headers_version, label=None, library=True):
     output_dir.mkdir(parents=True, exist_ok=True)
     compiler = str(Path(shutil.which(compiler) or compiler).resolve())
     version = run([compiler, '--version']).stdout.splitlines()[0]
@@ -55,7 +55,7 @@ def scan(platform, compiler, output_dir, headers_version, label=None):
     reached = reachable(search)
     libraries = {'linux': ('glibc', 'libstdc++'), 'mingw': ('mingw-w64', 'libstdc++'), 'macos': ('macos-libc',)}[platform]
     provenance = [f'{version}; {triple}; {headers_version}']
-    if platform != 'macos':
+    if platform != 'macos' and library:
         sys.path.insert(0, str(ROOT / 'ci/library'))
         from capture import capture
         major = int(run([compiler, '-dumpfullversion', '-dumpversion']).stdout.split('.')[0])
@@ -84,10 +84,12 @@ if __name__ == '__main__':
     parser.add_argument('--platform', choices=('linux', 'mingw', 'macos'), required=True)
     parser.add_argument('--compiler', default='g++')
     parser.add_argument('--label')
+    parser.add_argument('--no-library', action='store_true',
+                        help='A1/A2 only: do not emit an L1c capture')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--headers-version', required=True)
     args = parser.parse_args()
     try:
-        scan(args.platform, args.compiler, args.output_dir, args.headers_version, args.label)
+        scan(args.platform, args.compiler, args.output_dir, args.headers_version, args.label, library=not args.no_library)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'header scan failed: {error}\n')

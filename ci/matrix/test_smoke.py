@@ -157,5 +157,45 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(rows[0]['passed'], 'False')
 
 
+class Gcc10CapabilityTests(unittest.TestCase):
+    def test_four_editions_two_aliases_and_explicit_unsupported_rows(self):
+        from types import SimpleNamespace
+        from smoke import DIALECTS, GCC10_DIALECTS, dialect_supported
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
+            smoke = Smoke.__new__(Smoke)
+            smoke.args = SimpleNamespace(std='gnu++20', cross=False, parse_only=True, smoke_only=False,
+                                         platform='linux-x86_64')
+            smoke.output = Path(temp)
+            smoke.version = '10.3.0'
+            smoke.triple = 'x86_64-linux-gnu'
+            smoke.gcc = '/usr/bin/g++-10'
+            smoke.rows = []
+            with patch.object(smoke, 'cli_case', return_value=('pruned', 'checked')) as checked:
+                self.assertEqual(smoke.execute(), 0)
+            self.assertEqual([call.args[2] for call in checked.call_args_list], list(GCC10_DIALECTS))
+            unsupported = [row for row in smoke.rows if row['result'] == 'unsupported']
+            self.assertEqual([row['dialect'] for row in unsupported], ['c++23', 'gnu++23'])
+            self.assertTrue(all(row['passed'] is None for row in unsupported))
+            # A real failure in a supported mode is still a failing job.
+            smoke.rows = []
+            with patch.object(smoke, 'cli_case', side_effect=AssertionError('worker failed')):
+                self.assertEqual(smoke.execute(), 1)
+            for version in ('8.5.0', '13.3.0', '14.2.0', '15.2.0', '16.2.0'):
+                self.assertTrue(all(dialect_supported(version, d) for d in DIALECTS))
+
+    def test_summary_displays_unsupported_without_claiming_a_pass(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
+            root = Path(temp)
+            row = dict(platform='linux-x86_64', gcc='g++-10 10.3.0', dialect='c++23',
+                       check='c++23', result='unsupported', reason='no C++23 mode', passed=None)
+            (root / 'rows.json').write_text(json.dumps([row]))
+            subprocess.run([sys.executable, str(Path(__file__).with_name('summary.py')), root],
+                           check=True, capture_output=True, timeout=30)
+            self.assertIn('unsupported', (root / 'compatibility.md').read_text())
+            with (root / 'compatibility.tsv').open() as stream:
+                displayed, = list(csv.DictReader(stream, delimiter='\t'))
+            self.assertEqual(displayed['passed'], '')
+
+
 if __name__ == '__main__':
     unittest.main()

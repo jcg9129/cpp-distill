@@ -10,6 +10,17 @@ import subprocess
 import tempfile
 
 
+# Narrowly audited GCC 10.3 capabilities (gcc/c-family/c.opt at the release
+# tag). Existing compiler rows retain their six checks. Aliases are extra
+# observations, never a successful substitute for unsupported C++23.
+DIALECTS = ('c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++23', 'gnu++23')
+GCC10_DIALECTS = ('c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++2a', 'gnu++2a')
+
+
+def dialect_supported(version, dialect):
+    return version != '10.3.0' or dialect in GCC10_DIALECTS
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -95,6 +106,14 @@ class Smoke:
             print(f"FAIL {name}: {error}", flush=True)
         finally:
             (self.output / "rows.json").write_text(json.dumps(self.rows, indent=2) + "\n", encoding="utf-8")
+
+    def unsupported(self, dialect):
+        self.rows.append(dict(platform=self.args.platform,
+                              gcc=f"{self.gcc} {self.version} ({self.triple})",
+                              dialect=dialect, check=dialect, result="unsupported",
+                              reason="GCC 10.3.0 has no C++23 mode", passed=None))
+        (self.output / "rows.json").write_text(json.dumps(self.rows, indent=2) + "\n", encoding="utf-8")
+        print(f"UNSUPPORTED {dialect}: GCC 10.3.0 has no C++23 mode", flush=True)
 
     def cli_case(self, name, fixture, dialect, options=(), expected=None, sample=False, strip=False):
         sample_file = self.work / "sample.in"
@@ -235,10 +254,15 @@ class Smoke:
                     if self.args.apple_default:
                         self.observe("apple-default", "default", self.apple)
                 if not self.args.smoke_only:
-                    for dialect in ("c++17", "gnu++17", "c++20", "gnu++20", "c++23", "gnu++23"):
+                    dialects = DIALECTS + (('c++2a', 'gnu++2a') if self.version == '10.3.0' else ())
+                    for dialect in dialects:
+                        if not dialect_supported(self.version, dialect):
+                            self.unsupported(dialect)
+                            continue
                         self.observe(dialect, dialect, lambda d=dialect: self.cli_case(
                             d, "stl_preprocess", d))
-        return 0 if all(row["passed"] for row in self.rows) else 1
+        return 0 if all(row["passed"] is True or (row["result"] == "unsupported" and row["passed"] is None)
+                        for row in self.rows) else 1
 
 
 if __name__ == "__main__":
