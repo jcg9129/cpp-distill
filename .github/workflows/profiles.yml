@@ -73,6 +73,12 @@ jobs:
         uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c # v1.13.0
         with:
           arch: x64
+      - name: Cache compiler objects and SDK downloads
+        if: inputs.cold_start != true
+        uses: ./.github/actions/build-cache
+        with:
+          variant: profile-only-Release-${{ matrix.profile }}
+          compiler: ${{ runner.os == 'Windows' && 'cl' || 'g++' }}
       # The diagnostic CLI is built with the platform's normal toolchain (as in
       # ci.yml); the judge compiler only compiles and runs the probe.
       - name: Build diagnostic distill (Linux)
@@ -287,6 +293,12 @@ jobs:
         run: |
           TIMEFORMAT='Ubuntu compiler install: %R seconds'
           time bash ci/profiles/install-ubuntu.sh "$COMPILER_PROVENANCE"
+      - name: Cache compiler objects and SDK downloads
+        if: inputs.cold_start != true
+        uses: ./.github/actions/build-cache
+        with:
+          variant: profile-only-container-Release-${{ matrix.profile }}-${{ matrix.version }}
+          compiler: ${{ matrix.cxx || 'g++-15' }}
       - name: Build diagnostic distill
         run: |
           set -euo pipefail

@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Distill build caches
+description: Cache compiler objects and verified release SDK downloads, never build trees or evidence
+inputs:
+  variant:
+    description: Build configuration (including compiler, SDK source/revision and flags)
+    required: true
+  compiler:
+    description: Native C++ compiler (ignored for manylinux)
+    default: g++
+  container:
+    description: Manylinux image, if the build uses docker run
+    default: ''
+  sdk:
+    description: Release SDK version-revision-platform, or none
+    default: none
+runs:
+  using: composite
+  steps:
+    - name: Identify compiler and build environment
+      id: identity
+      shell: bash
+      env:
+        CACHE_COMPILER: ${{ inputs.compiler }}
+        CACHE_CONTAINER: ${{ inputs.container }}
+        CACHE_VARIANT: ${{ inputs.variant }}
+      run: python3 ci/cache/identity.py
+    - name: Restore verified SDK download cache
+      if: inputs.sdk != 'none'
+      id: sdk
+      continue-on-error: true
+      uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: .ci-cache/sdk
+        key: sdk-download-v1-${{ inputs.sdk }}-${{ hashFiles('ci/llvm/acquire.py', 'ci/llvm/common.py') }}
+    - name: Install compiler cache
+      id: install
+      continue-on-error: true
+      uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      with:
+        version: v0.10.0
+    - name: Restore compiler objects
+      id: objects
+      if: steps.install.outcome == 'success'
+      continue-on-error: true
+      uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: .ci-cache/compiler
+        key: sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**', 'ci/**', '.github/workflows/**', '.github/actions/**') }}-${{ github.sha }}
+        restore-keys: |
+          sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**', 'ci/**', '.github/workflows/**', '.github/actions/**') }}-
+    - name: Enable caches (or use a clean compiler on setup failure)
+      shell: bash
+      env:
+        CACHE_INSTALLED: ${{ steps.install.outcome }}
+        CACHE_RESTORED: ${{ steps.objects.outcome }}
+        CACHE_SDK: ${{ inputs.sdk }}
+      run: python3 ci/cache/enable.py
