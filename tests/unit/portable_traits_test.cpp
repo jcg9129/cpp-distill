@@ -66,6 +66,17 @@ TEST(discarded_arms_judge_and_checking_compiler_gate) {
   auto prepare = [&](const Profile* p) { return preparePruning(c,{},ResolveResult{},p).value(); };
   CHECK_EQ(prepare(&judge).discardedArmsGate,"applied");
   CHECK_EQ(prepare(nullptr).discardedArmsGate,"unverified");
+  judge.compiler = {CompilerFamily::gcc,10,3,0}; judge.dialect = {"c++20",false,202002};
+  for (const char* name : {"__CHAR16_TYPE__", "__CHAR32_TYPE__"})
+    judge.snapshotFacts[name] = {MacroState::known, Macro{false,{},false,"unsigned int"}, {FactOrigin::compilerBuiltin}};
+  auto oldJudge = prepare(&judge);
+  CHECK_EQ(oldJudge.discardedArmsGate,"not listed"); // shared A16/A19 CWG2518 gate
+  CHECK(!oldJudge.discardedArmsCharacterTypes);
+  CHECK_EQ(oldJudge.inheritedCtadGate,"absent on judge");
+  c.probe.identity = {CompilerFamily::gcc,10,3,0};
+  judge.compiler = {CompilerFamily::gcc,15,2,0};
+  CHECK_EQ(prepare(&judge).discardedArmsGate,"not listed");
+  c.probe.identity = {CompilerFamily::clang,22,1,8};
   judge.compiler.major = 12; CHECK_EQ(prepare(&judge).discardedArmsGate,"not listed");
   judge.compiler = {CompilerFamily::clang,16,0,0}; CHECK_EQ(prepare(&judge).discardedArmsGate,"not listed");
   judge.compiler.major = 17; CHECK_EQ(prepare(&judge).discardedArmsGate,"applied");

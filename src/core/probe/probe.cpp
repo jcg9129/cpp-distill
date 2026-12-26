@@ -294,14 +294,31 @@ CompilerIdentity identifyCompiler(const MacroTable& macros) {
   }
   return result;
 }
+long expectedCplusplus(const CompilerIdentity& compiler, const Dialect& dialect) {
+  if (compiler.family == CompilerFamily::gcc) {
+    // releases/gcc-10.3.0/libcpp/init.c:537-547 (cpp_init_builtins).
+    // https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/libcpp/init.c#L537-L547
+    if (compiler.major == 10 && compiler.minor == 3 && dialect.name.ends_with("++20")) return 201709;
+    // Preserve the GCC 13 C++23 draft-value audit.
+    // https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.3.0/libcpp/init.cc
+    if (compiler.major == 13 && dialect.name.ends_with("++23")) return 202100;
+  }
+  return dialect.cplusplus;
+}
 Dialect effectiveDialect(std::optional<std::string> stdFlag, const MacroTable& macros) {
   const auto cpp = number(macros, "__cplusplus");
+  const auto compiler = identifyCompiler(macros);
+  const bool gcc103 = compiler.family == CompilerFamily::gcc && compiler.major == 10 && compiler.minor == 3;
   const bool gnu = stdFlag ? stdFlag->starts_with("gnu++") : !macros.contains("__STRICT_ANSI__");
   if (stdFlag) {
     if (stdFlag->starts_with("-std=")) *stdFlag = stdFlag->substr(5);
+    // GCC 10.3 c-family/c.opt:2076-2082,2154-2160: 20 and 2a
+    // select the same mode. Retain the command's original argv spelling.
+    if (gcc103 && (*stdFlag == "c++2a" || *stdFlag == "gnu++2a")) stdFlag->replace(stdFlag->size() - 2, 2, "20");
     return {*stdFlag, stdFlag->starts_with("gnu++"), cpp};
   }
   const auto version = cpp > 202302 ? "26" : cpp > 202002 ? "23" : cpp >= 202002 ? "20" :
+                       gcc103 && cpp == 201709 ? "20" :
                        cpp >= 201703 ? "17" : cpp >= 201402 ? "14" : cpp >= 201103 ? "11" : cpp >= 199711 ? "98" : "unknown";
   return {std::string(gnu ? "gnu++" : "c++") + version, gnu, cpp};
 }

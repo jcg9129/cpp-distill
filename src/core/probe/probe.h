@@ -27,6 +27,8 @@ struct CompilerIdentity {
   int major = 0, minor = 0, patch = 0;
 };
 struct Dialect { std::string name; bool gnu; long cplusplus; };
+// Expected compiler macro, separate from a profile's nominal edition value.
+long expectedCplusplus(const CompilerIdentity& compiler, const Dialect& dialect);
 struct ProbeOptions {
   bool keepLocalMacros = true;
   std::vector<std::string> defines;

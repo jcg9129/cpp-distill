@@ -214,8 +214,9 @@ TEST(profile_approximate_derivation_requires_builtin_prerequisites_and_shape) {
     p = loaded.value(); p.snapshotFacts.at("__UINTMAX_TYPE__").definition->replacement = type;
     CHECK_EQ(p.initialState("__UINTMAX_C").state, MacroState::unknown);
   }
-  for (int major : {12, 17}) {
+  for (int major : {10, 11, 12, 17}) {
     p = loaded.value(); p.compiler.major = major;
+    if (major == 10) p.compiler.minor = 3;
     CHECK_EQ(p.initialState("_MSC_VER").state, MacroState::unknown);
     CHECK_EQ(p.initialState("__UINT64_C").state, MacroState::unknown);
   }
@@ -373,6 +374,104 @@ TEST(profile_snapshot_compiler_is_approximate_and_cannot_claim_reproduction) {
   CHECK(!synthetic(text, replace(snapshot, "gcc=14.2.0-3", "gcc=14.2.0-2")).ok());
   for (const auto* value : {"{}", "{package=''}", "{package='gcc'}", "{package='gcc=1 2'}", "{recipe='not-url'}", "{typo='x'}", "{package='gcc=1',recipe='https://x'}", "[]"})
     badProfile(allowProfile() + "\nsnapshot_compiler = " + value, "snapshot_compiler:");
+}
+TEST(profile_gcc103_registry_exact_set_and_audit_boundaries) {
+  const std::set<std::string, std::less<>> expected{
+      "_Pragma", "__BASE_FILE__", "__COUNTER__", "__DATE__", "__FILE__", "__INCLUDE_LEVEL__",
+      "__LINE__", "__STDC__", "__TIMESTAMP__", "__TIME__", "__has_attribute", "__has_builtin",
+      "__has_cpp_attribute", "__has_include", "__has_include_next"};
+  CHECK_EQ(expected.size(), 15u);
+  CHECK_EQ(specialBuiltins({CompilerFamily::gcc, 10, 3, 0}), expected);
+  CHECK_EQ(specialBuiltins({CompilerFamily::gcc, 10, 3, 1}), expected); // major.minor key
+  auto newer = expected;
+  newer.insert("__FILE_NAME__"); newer.insert("__has_c_attribute");
+  CHECK_EQ(specialBuiltins({CompilerFamily::gcc, 13, 2, 0}), newer);
+  for (int major : {10, 11, 12}) for (int minor = 0; minor <= 9; ++minor) {
+    if (major == 10 && minor == 3) continue;
+    CHECK(specialBuiltins({CompilerFamily::gcc, major, minor, 0}).empty());
+  }
+  CHECK(specialBuiltins({CompilerFamily::clang, 10, 3, 0}).empty());
+  CHECK(nativeDependencies({CompilerFamily::gcc, 10, 3, 0}).empty());
+}
+TEST(profile_gcc103_nominal_edition_and_actual_macro_snapshot) {
+  // Synthetic protocol fixtures only; no bundled profile or captured judge data.
+  for (const bool gnu : {false, true}) for (const bool cpp20 : {false, true}) {
+    const std::string std = std::string(gnu ? "gnu++" : "c++") + (cpp20 ? "20" : "17");
+    const std::string name = std::string("fixture-gcc10-") + (gnu ? "gnupp" : "cpp") + (cpp20 ? "20" : "17");
+    const std::string text = "name = '" + name + "'\ndescription = 'Synthetic GCC 10.3'\n"
+        "compiler = { family = 'gcc', version = '10.3.0' }\ntriple = 'x86_64-linux-gnu'\n"
+        "std = '" + std + "'\nflags = []\nlibraries = ['libstdc++', 'glibc']\ncheck = []\n"
+        "predefined = 'synthetic.txt'\nupdated = '2026-12-26'\nsources = ['https://gcc.gnu.org/']\n";
+    std::string snapshot = "# distill-snapshot: 1\n# compiler-path: /synthetic/g++-10\n"
+        "# compiler-version: synthetic GCC 10.3.0\n# gcc-version: 10.3.0\n"
+        "# dumpmachine: x86_64-linux-gnu\n# profile-triple: x86_64-linux-gnu\n"
+        "# build: none\n# reproduced: no\n# std: " + std +
+        "\n# builtin-registry: gcc-10.3\n# native-model: none\n# end-header\n"
+        "#define __GNUC__ 10\n#define __GNUC_MINOR__ 3\n#define __GNUC_PATCHLEVEL__ 0\n"
+        "#define __x86_64__ 1\n#define __linux__ 1\n#define __cplusplus " + (cpp20 ? "201709L\n" : "201703L\n");
+    if (!gnu) snapshot += "#define __STRICT_ANSI__ 1\n";
+    for (const auto& n : specialBuiltins({CompilerFamily::gcc, 10, 3, 0})) {
+      // __STDC__ normally comes from the ordinary dump; it still has a probe.
+      snapshot += n == "__STDC__" ? "#define __STDC__ 1\n" : "# state " + n + " defined-unknown special-builtin\n";
+      snapshot += "# probe " + n + " defined\n";
+    }
+    auto load = [&](const std::string& bytes, const std::string& declaration) {
+      return parseProfile(declaration, name + ".toml", [&](const auto&) -> Result<std::string> { return bytes; });
+    };
+    auto valid = load(snapshot, text); CHECK(valid.ok()); if (!valid.ok()) continue;
+    const auto& p = valid.value();
+    CHECK(!p.reproduced); CHECK(!p.build);
+    CHECK_EQ(p.dialect.name, std); CHECK_EQ(p.dialect.gnu, gnu);
+    CHECK_EQ(p.dialect.cplusplus, cpp20 ? 202002 : 201703);
+    CHECK_EQ(p.initialState("__cplusplus").definition->replacement, cpp20 ? "201709L" : "201703L");
+    CHECK(p.initialState("__has_include").activeSpecialBuiltin());
+    CHECK_EQ(p.snapshotFacts.at("__STDC__").state, MacroState::known);
+    CHECK_EQ(p.snapshotFacts.at("__STDC__").provenance, (std::vector{FactOrigin::compilerBuiltin}));
+    CHECK_EQ(p.initialState("__STDC__").state, MacroState::unknown); // outside the approximate allowlist
+    for (const auto* n : {"__FILE_NAME__", "__has_c_attribute", "__has_embed", "__has_feature",
+                          "__has_extension", "_MSC_VER", "__clang__", "__INT64_C", "__UINT64_C"})
+      CHECK_EQ(p.initialState(n).state, MacroState::unknown);
+    for (const auto* wrong : {"201703L", "201709L", "202002L"}) {
+      const auto actual = cpp20 ? "201709L" : "201703L";
+      if (std::string_view(wrong) != actual) CHECK(!load(replace(snapshot, actual, wrong), text).ok());
+    }
+    CHECK(!load(gnu ? snapshot + "#define __STRICT_ANSI__ 1\n" : replace(snapshot, "#define __STRICT_ANSI__ 1\n", ""), text).ok());
+    for (const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{
+         {"# probe __has_include defined\n", ""},
+         {"# probe __has_include defined", "# probe __has_include undefined"},
+         {"# state __has_include defined-unknown special-builtin\n", ""},
+         {"# builtin-registry: gcc-10.3", "# builtin-registry: none"},
+         {"# reproduced: no", "# reproduced: yes"}})
+      CHECK(!load(replace(snapshot, before, after), text).ok());
+    CHECK(!load(snapshot + "# probe __has_embed undefined\n", text).ok());
+    const auto state = "# state __has_include defined-unknown special-builtin";
+    // Both special availability states are valid; ordinary definitions and
+    // ordered -D/-U operations supersede special handling.
+    auto absent = replace(snapshot, state, "# state __has_include undefined special-builtin");
+    absent = replace(absent, "# probe __has_include defined", "# probe __has_include undefined");
+    auto no = load(absent, text); CHECK(no.ok());
+    if (no.ok()) CHECK_EQ(no.value().initialState("__has_include").state, MacroState::undefined);
+    auto ordinary = load(replace(snapshot, state, "#define __has_include(x) 0"), text);
+    CHECK(ordinary.ok());
+    if (ordinary.ok()) {
+      CHECK(!ordinary.value().initialState("__has_include").activeSpecialBuiltin());
+      CHECK_EQ(ordinary.value().initialState("__has_include").definition->replacement, "0");
+    }
+    for (bool define : {false, true}) {
+      auto commandText = replace(text, "flags = []", define ? "flags = ['-U__has_include', '-D__has_include(x)=0']" :
+                                                              "flags = ['-D__has_include(x)=0', '-U__has_include']");
+      auto bytes = replace(define ? snapshot : absent, define ? state : "# state __has_include undefined special-builtin",
+          define ? "# command-operation #define __has_include(x) 0" : "# state __has_include undefined command-operation");
+      bytes = replace(bytes, "# end-header", define ?
+          "# flag: -U__has_include\n# flag: -D__has_include(x)=0\n# end-header" :
+          "# flag: -D__has_include(x)=0\n# flag: -U__has_include\n# end-header");
+      auto op = load(bytes, commandText); CHECK(op.ok());
+      if (op.ok()) {
+        CHECK_EQ(op.value().initialState("__has_include").state, define ? MacroState::known : MacroState::undefined);
+        CHECK_EQ(op.value().initialState("__has_include").provenance, (std::vector{FactOrigin::commandOperation}));
+      }
+    }
+  }
 }
 TEST(profile_gcc13_cpp23_draft_cplusplus_value) {
   auto text = test::read(profileFixture("mingw-gcc14-cpp23.toml"));

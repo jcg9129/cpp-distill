@@ -110,10 +110,12 @@ TEST(shortenNames_compiler_protocol_and_generated_names) {
       "std","tuple_size","tuple_element","value","type","get","begin","end","size",
       "strong_ordering","weak_ordering","partial_ordering","initializer_list",
       "linux","unix","i386","i686","sun","sparc","mips","vax","BSD","M68020",
-      "alloca","printf","strlen","ffs"}) CHECK(names.contains(name));
+      "alloca","printf","strlen","ffs","_exit"}) CHECK(names.contains(name));
   std::string text;
   for (const auto& name : names) text += "int " + name + ";";
   const auto out = take(shortenNamesSource(text,m)); CHECK(out.renames.empty());
+  const auto historical = take(shortenNamesSource("int _exit; int __is_literal_type; int __has_trivial_copy; int __builtin_thread_pointer;",m));
+  CHECK(historical.renames.empty());
   // These blocked candidates are absent from the source itself.
   m.judgeInitial["mgnt"] = {MacroState::known,Macro{false,{},false,"1"},{}};
   CHECK_EQ(take(shortenNamesSource("int magnitude;",m)).renames.at("magnitude"),"magni");

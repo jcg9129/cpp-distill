@@ -68,10 +68,7 @@ struct Schema {
     expected("__GNUC__", p.compiler.major, true);
     expected("__GNUC_MINOR__", p.compiler.minor, true);
     if (p.patchSpecified) expected("__GNUC_PATCHLEVEL__", p.compiler.patch, true);
-    // GCC 13.3 libcpp/init.cc (cpp_init_builtins) still uses the C++23 draft
-    // value: https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.3.0/libcpp/init.cc
-    const auto cplusplus = p.compiler.major == 13 && p.dialect.name.ends_with("++23") ? 202100 : p.dialect.cplusplus;
-    expected("__cplusplus", cplusplus, true);
+    expected("__cplusplus", expectedCplusplus(p.compiler, p.dialect), true);
     if (p.predefined.contains("__clang__")) fail(key, "Clang snapshot supplied for GCC");
     if (p.dialect.gnu) {
       if (p.predefined.contains("__STRICT_ANSI__")) fail(key, "__STRICT_ANSI__ disagrees with GNU dialect");
