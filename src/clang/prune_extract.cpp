@@ -502,6 +502,18 @@ struct Extraction {
 
 bool supportedAttribute(const Attr* a, const Decl* declaration, Extraction& e) {
   if (isa<OverrideAttr,FinalAttr>(a)) return true;
+  // Policy D3e-1: function code-generation hints. They name no declaration,
+  // root nothing and are kept/removed with their function. Declarations only:
+  // GCC has no statement form, so Clang's statement [[clang::noinline]] stays
+  // unsupported. RestrictAttr is GCC's malloc only without the deallocator
+  // argument form, which names another function; Macros::auditAttribute also
+  // refuses any parenthesized malloc spelling that Clang may have discarded.
+  if (isa<NoInlineAttr,ColdAttr,FlattenAttr>(a)) return isa_and_nonnull<FunctionDecl>(declaration);
+  if (const auto* gccMalloc = dyn_cast<RestrictAttr>(a))
+    return isa_and_nonnull<FunctionDecl>(declaration) && !gccMalloc->getDeallocator() &&
+           !gccMalloc->getDeallocatorPtrArgIndex().isValid() &&
+           (gccMalloc->getSemanticSpelling() == RestrictAttr::GNU_malloc ||
+            gccMalloc->getSemanticSpelling() == RestrictAttr::CXX11_gnu_malloc);
   if (!isa<NoUniqueAddressAttr>(a)) return supportedAttribute(a);
   const auto* field = dyn_cast_or_null<FieldDecl>(declaration);
   if (!field || field->isBitField() || field->getLexicalDeclContext() != field->getParent()) return false;
@@ -571,6 +583,12 @@ class Macros final : public PPCallbacks {
                                  attributeSyntax == AttributeSyntax::gnu ? 2 : 1;
       if (parens != nameDepth || !token.is(tok::identifier)) continue;
       const auto name = token.getIdentifierInfo()->getName();
+      // D3e-1: GCC's malloc(deallocator[, index]) names another function.
+      // Refuse every parenthesized spelling here, also when Clang discards it.
+      if ((name == "malloc" || name == "__malloc__") && i+1 < attributeTokens.size() && attributeTokens[i+1].is(tok::l_paren)) {
+        e.disable("unsupported attribute: " + name.str() + " with arguments at " + token.getLocation().printToString(e.sm));
+        continue;
+      }
       if (name != "no_unique_address" && name != "__no_unique_address__") continue;
       // Do not infer spelling or argument validity from the AST: Clang can
       // diagnose and discard an attribute (including an unknown vendor form).
@@ -587,6 +605,14 @@ class Macros final : public PPCallbacks {
   void attributeToken(const clang::Token& token) {
     if (attributeSyntax != AttributeSyntax::none) {
       attributeTokens.push_back(token);
+      // Only outer attribute names are audited, so refuse any attribute
+      // construct nested in one (e.g. in a lambda inside aligned(sizeof(...))).
+      // Nested means a __attribute__/__declspec keyword, or two consecutive
+      // '[' tokens: [dcl.attr.grammar] reserves that pair for attribute
+      // specifiers, while subscripts such as a[b[0]] never form it.
+      if (token.isOneOf(tok::kw___attribute,tok::kw___declspec) ||
+          (token.is(tok::l_square) && attributeTokens.size() >= 2 && attributeTokens[attributeTokens.size()-2].is(tok::l_square)))
+        e.disable("unsupported attribute: nested attribute at " + token.getLocation().printToString(e.sm));
       const bool standard = attributeSyntax == AttributeSyntax::standard;
       if (awaitingParen) {
         awaitingParen = false;

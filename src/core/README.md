@@ -885,6 +885,20 @@ Inherited/implicit attributes do not expand physical ownership into an earlier
 declaration; macro prefixes remain pinned. All other declaration and statement
 attributes still disable unless covered by the D3d roots below.
 
+Policy D3e-1 also accepts the function code-generation attributes
+`NoInlineAttr` (`noinline`), `ColdAttr` (`cold`), `FlattenAttr` (`flatten`)
+and `RestrictAttr` (GCC `malloc`) on a `FunctionDecl` only, in GNU and
+standard-scoped spellings. They name no other declaration, add no roots and
+are owned with their declaration. `RestrictAttr` must have no deallocator
+expression or index and the GNU/`gnu::` spelling (not `__declspec(restrict)`).
+Because Clang can discard an attribute after a warning, `Macros::auditAttribute`
+also disables on any expanded `malloc`/`__malloc__` attribute name followed by
+`(` (`unsupported attribute: malloc with arguments at ...`). Statement uses,
+including Clang's statement `[[clang::noinline]]`, and `hot` still disable.
+Any attribute construct nested inside another one's tokens (`__attribute__`,
+`__declspec`, or two consecutive `[` tokens) disables with
+`unsupported attribute: nested attribute at ...`, since nested names are not audited.
+
 Policy D3d-3 adds the narrow constexpr storage-root exemption reviewed in
 `docs/reviews/2026-11-18-constexpr-inert-roots.md` under A7: builtin arithmetic
 as written, or structurally empty non-template user tags with empty list
@@ -914,7 +928,7 @@ Other names (including assumption IDs) are usage errors (exit 1) listing all
 six names. For A11, A12, D3f and the trimming settings, `CliOptions` → `DistillOptions` → `PruningModel` carries the setting to
 the worker. Pruning protocol **10** serializes the A11, A12, D3f and both trimming flags, and the parent rejects a worker
 response that changes it. No pruning-result cache exists; serialized model
-identity and `D3e, without instantiation-effects` distinguish the two modes.
+identity and `D3e-1, without instantiation-effects` distinguish the two modes.
 Both report formats print the readable A11 name; the flag mode lists it as
 disabled by the flag, never as a relied-on assumption.
 

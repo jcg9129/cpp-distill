@@ -7,7 +7,7 @@
 namespace distill {
 using FamilyId = std::size_t;
 inline constexpr FamilyId noFamily = std::numeric_limits<FamilyId>::max();
-inline constexpr std::string_view pruningPolicyVersion = "D3e";
+inline constexpr std::string_view pruningPolicyVersion = "D3e-1";
 inline std::string_view assumptionLabel(std::string_view id) {
   if (id == "A19") return "A19 uninstantiated-bodies";
   if (id == "A18") return "A18 constrained-out-members";

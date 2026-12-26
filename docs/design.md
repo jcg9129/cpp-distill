@@ -2617,7 +2617,7 @@ are conservatively retained as sources; the optional dynamic-initialization
 proof is not used. Rule-1 exemptions, forward/reverse closure, attribute/symbol
 sources and refusal gates still apply. This mode needs A1–A7 and A9 where
 applicable, plus A12 when member pruning is enabled, but does not need A11. Reports say
-`policy: D3e, without instantiation-effects`, explicitly record that the flag
+`policy: D3e-1, without instantiation-effects`, explicitly record that the flag
 disabled `A11 instantiation-effects`, and omit it from relied-on assumptions.
 The setting is part of serialized worker protocol version 13 and checked as
 immutable input on return. There is no pruning-result cache; the serialized
@@ -2682,6 +2682,25 @@ Clarifications from D3a (implementation, reviewed):
   from preserving layout-relevant declarations and their dependency closure,
   without assuming equal Clang/GCC layouts or selecting a particular
   `sizeof`/trait branch. Removable nonvirtual function members cannot affect layout.
+- **Function code-generation attributes (policy D3e-1, 2026-12-25):**
+  `noinline` (`NoInlineAttr`), `cold` (`ColdAttr`), `flatten` (`FlattenAttr`)
+  and GCC's argument-free `malloc` (`RestrictAttr`, GNU or `gnu::` spelling),
+  in every `[[gnu::...]]`/`__attribute__((...))` spelling, on a function
+  declaration. They affect only code generation of the declaration they are
+  attached to: they reference no other declaration, root and retain nothing,
+  and are kept or removed together with their declaration. Statement contexts
+  stay unsupported (GCC has no statement form; Clang's statement
+  `[[clang::noinline]]` disables). GCC's `malloc(deallocator[, index])` names
+  another function, which pruning could remove, so it disables pruning with
+  `unsupported attribute`: in LLVM 23 it is a `RestrictAttr` with a
+  deallocator, but Clang discards some forms after a warning (empty `()`, a
+  non-pointer return type), so the expanded-token audit also refuses any
+  parenthesized `malloc`/`__malloc__` attribute spelling. Only outer attribute
+  names are audited, so an attribute construct nested inside another
+  attribute's tokens (a `__attribute__` or `__declspec` keyword, or two
+  consecutive `[` tokens, which C++ reserves for attribute specifiers;
+  subscripts never form them) disables pruning for every attribute. `hot` is
+  not audited and still disables.
 - **Paste provenance** may be over-approximated by the whole enclosing macro
   invocation; uncertainty disables pruning.
 - **Inertness:** the whitelist is an upper bound; the implementation
