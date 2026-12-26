@@ -104,8 +104,16 @@ struct Schema {
     if (!matches(p.name, "[a-z0-9]+(-[a-z0-9]+)*-gcc[1-9][0-9]*-(cpp|gnupp)[0-9]{2}(-[a-z0-9]+)*") || pathToUtf8(path.filename()) != p.name + ".toml")
       fail("name", "must have shape <judge>-gcc<major>-<cppNN|gnuppNN>[-<variant>], use [a-z0-9-], and match the .toml file name");
     if (doc.contains("alias")) {
-      p.alias = string("alias");
-      if (!matches(*p.alias, "[a-z0-9-]+")) fail("alias", "must use [a-z0-9-]+");
+      if (const auto* alias = std::get_if<std::string>(&doc.at("alias").value))
+        p.aliases.push_back(*alias);
+      else
+        p.aliases = get<std::vector<std::string>>("alias");
+      if (p.aliases.empty()) fail("alias", "expected a non-empty array");
+      std::set<std::string> seen;
+      for (const auto& alias : p.aliases) {
+        if (!matches(alias, "[a-z0-9-]+")) fail("alias", "must use [a-z0-9-]+");
+        if (!seen.insert(alias).second) fail("alias", "duplicate alias '" + alias + "'");
+      }
     }
     p.description = get<std::string>("description");
     if (p.description.empty()) fail("description", "must not be empty");
@@ -300,7 +308,7 @@ Result<ProfileCatalog> listProfiles(const ProfileLookup& lookup, const ProfileFi
     std::map<std::string, std::size_t, std::less<>> userIdentifiers;
     auto identify = [](const Profile& p) {
       std::vector<std::string> ids{p.name};
-      if (p.alias && *p.alias != p.name) ids.push_back(*p.alias);
+      for (const auto& alias : p.aliases) if (alias != p.name) ids.push_back(alias);
       return ids;
     };
     for (std::size_t i = 0; i < users.size(); ++i) for (const auto& id : identify(users[i])) {
@@ -339,7 +347,13 @@ Result<ProfileCatalog> listProfiles(const ProfileLookup& lookup, const ProfileFi
 std::string renderProfileList(const ProfileCatalog& catalog) {
   std::ostringstream out;
   for (const auto& p : catalog.profiles) {
-    out << p.name << '\t' << p.alias.value_or("-") << '\t' << p.provenance.origin;
+    out << p.name << '\t';
+    if (p.aliases.empty()) out << '-';
+    for (std::size_t i = 0; i < p.aliases.size(); ++i) {
+      if (i) out << ',';
+      out << p.aliases[i];
+    }
+    out << '\t' << p.provenance.origin;
     if (p.provenance.origin == "user") out << ' ' << std::quoted(pathToUtf8(p.provenance.file));
     std::string description;
     for (const auto ch : p.description) {
@@ -377,7 +391,7 @@ Result<Profile> lookupProfile(std::string_view nameOrFile, const ProfileLookup& 
     auto catalog = listProfiles(lookup, embedded);
     if (!catalog.ok()) return catalog.error();
     Profile* selected = nullptr;
-    for (auto& p : catalog.value().profiles) if (p.name == nameOrFile || (p.alias && *p.alias == nameOrFile)) {
+    for (auto& p : catalog.value().profiles) if (p.name == nameOrFile || std::find(p.aliases.begin(), p.aliases.end(), nameOrFile) != p.aliases.end()) {
       if (!selected || p.provenance.origin == "user") selected = &p;
     }
     if (!selected) return Error{std::string(nameOrFile) + ":1: judge profile not found"};

@@ -540,7 +540,7 @@ TEST(profile_timus_synthetic_native_snapshot_has_no_host_cpu_facts) {
   const auto loaded = load(snapshot);
   CHECK(loaded.ok()); if (!loaded.ok()) return;
   const auto& p = loaded.value();
-  CHECK_EQ(p.alias, (std::optional<std::string>{"timus"}));
+  CHECK_EQ(p.aliases, (std::vector<std::string>{"timus"}));
   CHECK(!p.build); CHECK(!p.reproduced); CHECK(!p.snapshotMetadata.reproduced);
   CHECK_EQ(p.snapshotMetadata.snapshotCompiler, "winlibs=" + archive);
   CHECK_EQ(p.dialect.name, "c++23"); CHECK(!p.dialect.gnu);
@@ -601,7 +601,7 @@ TEST(profile_yukicoder_gcc16_synthetic_snapshots_and_dialects) {
     CHECK(loaded.ok()); if (!loaded.ok()) continue;
     const auto& p = loaded.value();
     CHECK_EQ(p.name, name); CHECK_EQ(p.compilerVersion, "16.2.0");
-    CHECK_EQ(p.alias, gnu ? std::optional<std::string>{} : std::optional<std::string>{"yukicoder"});
+    CHECK_EQ(p.aliases, gnu ? std::vector<std::string>{} : std::vector<std::string>{"yukicoder"});
     CHECK(!p.build); CHECK(!p.reproduced); CHECK(!p.snapshotMetadata.reproduced);
     CHECK_EQ(p.snapshotMetadata.snapshotCompiler, "homebrew=" + bottle);
     CHECK_EQ(p.dialect.name, std); CHECK_EQ(p.dialect.gnu, gnu);
@@ -800,30 +800,41 @@ TEST(profile_names_and_optional_alias_schema) {
   }
   CHECK(parseProfile(replace(text, "mingw-gcc14-cpp23", "mingw-gcc14-cpp23-32bit"), "mingw-gcc14-cpp23-32bit.toml").ok());
   CHECK(!parseProfile(text, "different-gcc14-cpp23.toml").ok());
-  for (const auto* alias : {"''", "'Upper'", "'bad_alias'", "'bad/alias'", "'c++23'", "true", "[]"})
+  for (const auto* alias : {"''", "'Upper'", "'bad_alias'", "'bad/alias'", "'c++23'", "true", "[]",
+                           "['judge', 'judge']", "['judge', '']", "['judge', 'Upper']",
+                           "['judge', 'bad_alias']", "['judge', 'bad/alias']", "['judge', 'c++23']"})
     badProfile(text + "\nalias = " + alias, "alias:");
-  auto valid = synthetic(text + "\nalias = 'mingw'");
-  CHECK(valid.ok()); if (valid.ok()) CHECK_EQ(valid.value().alias.value(), "mingw");
+  CHECK(synthetic(text).value().aliases.empty());
+  for (const auto* alias : {"'mingw'", "['mingw']"}) {
+    auto valid = synthetic(text + "\nalias = " + alias);
+    CHECK(valid.ok()); if (valid.ok()) CHECK_EQ(valid.value().aliases, (std::vector<std::string>{"mingw"}));
+  }
+  auto multiple = synthetic(text + "\nalias = ['mingw', 'judge-2']");
+  CHECK(multiple.ok()); if (multiple.ok()) CHECK_EQ(multiple.value().aliases, (std::vector<std::string>{"mingw", "judge-2"}));
+  badProfile(text + "\nalias = ['judge', 'judge']", "duplicate alias 'judge'");
 }
 TEST(profile_full_names_aliases_and_selection_line) {
-  for (const auto& [alias, name] : {std::pair{"codeforces", "codeforces-gcc14-cpp23"}, {"atcoder", "atcoder-gcc15-gnupp23"}}) {
+  for (const auto& [alias, name] : {std::pair{"codeforces", "codeforces-gcc14-cpp23"}, {"atcoder", "atcoder-gcc15-gnupp23"},
+                                  {"qoj", "qoj-gcc15-cpp23"}, {"ucup", "qoj-gcc15-cpp23"}}) {
     auto shortName = lookupProfile(alias), fullName = lookupProfile(name);
     CHECK(shortName.ok()); CHECK(fullName.ok()); if (!shortName.ok() || !fullName.ok()) continue;
     CHECK_EQ(shortName.value().name, name);
-    CHECK_EQ(fullName.value().alias.value(), alias);
+    CHECK(std::find(fullName.value().aliases.begin(), fullName.value().aliases.end(), alias) != fullName.value().aliases.end());
     CHECK_EQ(shortName.value().provenance.origin, "bundled");
     CHECK_EQ(shortName.value().provenance.selector, alias);
     CHECK_EQ(shortName.value().provenance.contentDigest, fullName.value().provenance.contentDigest);
     CHECK_EQ(profileSelectionLine(shortName.value()), "judge: " + std::string(alias) + " -> " + name + "\n");
     CHECK_EQ(profileSelectionLine(fullName.value()), "judge: " + std::string(name) + " -> " + name + "\n");
+    const auto report = renderReport(PipelineResult{}, CompileCommand{}, &shortName.value());
+    CHECK(report.find("judge selector: \"" + std::string(alias) + "\"\n") != std::string::npos);
   }
 }
 TEST(profile_alias_shadowing_and_user_identifier_collisions) {
   test::TempDirectory temp;
   ProfileLookup lookup; lookup.userDirectory = temp.path;
   const auto text = allowProfile();
-  const ProfileFiles bundled{{"mingw-gcc14-cpp23.toml", text + "\nalias = 'judge'"}};
-  auto userText = replace(text, "mingw-gcc14-cpp23", "custom-gcc14-cpp23") + "\nalias = 'judge'";
+  const ProfileFiles bundled{{"mingw-gcc14-cpp23.toml", text + "\nalias = ['bundled', 'judge']"}};
+  auto userText = replace(text, "mingw-gcc14-cpp23", "custom-gcc14-cpp23") + "\nalias = ['custom', 'judge']";
   temp.write("custom-gcc14-cpp23.toml", userText);
   for (int run = 0; run < 2; ++run) {
     auto p = lookupProfile("judge", lookup, bundled);
@@ -835,6 +846,8 @@ TEST(profile_alias_shadowing_and_user_identifier_collisions) {
   }
   auto pinned = lookupProfile("mingw-gcc14-cpp23", lookup, bundled);
   CHECK(pinned.ok()); if (pinned.ok()) CHECK_EQ(pinned.value().provenance.origin, "bundled");
+  auto remaining = lookupProfile("bundled", lookup, bundled);
+  CHECK(remaining.ok()); if (remaining.ok()) CHECK_EQ(remaining.value().provenance.origin, "bundled");
   // A user filename also shadows a bundled full name.
   temp.write("mingw-gcc14-cpp23.toml", text);
   auto overridden = lookupProfile("mingw-gcc14-cpp23", lookup, bundled);
@@ -845,8 +858,8 @@ TEST(profile_alias_shadowing_and_user_identifier_collisions) {
   // Duplicate aliases, and a user name claimed by another user's alias, fail
   // regardless of which identifier was requested (including list).
   for (const auto* alias : {"judge", "mingw-gcc14-cpp23"}) {
-    temp.write("custom-gcc14-cpp23.toml", replace(userText, "alias = 'judge'", "alias = '" + std::string(alias) + "'"));
-    if (std::string_view(alias) == "judge") temp.write("mingw-gcc14-cpp23.toml", text + "\nalias = 'judge'");
+    temp.write("custom-gcc14-cpp23.toml", replace(userText, "alias = ['custom', 'judge']", "alias = ['custom', '" + std::string(alias) + "']"));
+    if (std::string_view(alias) == "judge") temp.write("mingw-gcc14-cpp23.toml", text + "\nalias = ['other', 'judge']");
     else temp.write("mingw-gcc14-cpp23.toml", text);
     auto result = lookupProfile("mingw-gcc14-cpp23", lookup, bundled);
     CHECK(!result.ok()); if (!result.ok()) {
@@ -856,6 +869,27 @@ TEST(profile_alias_shadowing_and_user_identifier_collisions) {
     }
     CHECK(!listProfiles(lookup, bundled).ok());
   }
+}
+TEST(profile_bundled_second_alias_collisions) {
+  const auto text = allowProfile();
+  for (const auto* id : {"judge", "mingw-gcc14-cpp23"}) {
+    const ProfileFiles bundled{
+      {"mingw-gcc14-cpp23.toml", text + "\nalias = 'judge'"},
+      {"other-gcc14-cpp23.toml", replace(text, "mingw-gcc14-cpp23", "other-gcc14-cpp23") +
+        "\nalias = ['other', '" + id + "']"}};
+    auto catalog = listProfiles({}, bundled);
+    CHECK(!catalog.ok()); if (!catalog.ok())
+      CHECK(catalog.error().message.find("bundled profile identifier collision '" + std::string(id) + "'") != std::string::npos);
+    CHECK(!lookupProfile("other", {}, bundled).ok());
+  }
+}
+TEST(profile_list_all_aliases) {
+  auto catalog = listProfiles();
+  CHECK(catalog.ok()); if (!catalog.ok()) return;
+  const auto listing = renderProfileList(catalog.value());
+  CHECK(listing.find("qoj-gcc15-cpp23\tqoj,ucup\tbundled\t") != listing.npos);
+  CHECK(listing.find("codeforces-gcc14-cpp23\tcodeforces\tbundled\t") != listing.npos);
+  CHECK(listing.find("yukicoder-gcc16-gnupp23\t-\tbundled\t") != listing.npos);
 }
 TEST(profile_cses_bundled_approximate_snapshot) {
   CHECK(embeddedProfileFiles().contains("cses-gcc13-cpp23.toml"));
@@ -922,7 +956,7 @@ TEST(profile_list_columns_and_order) {
   CHECK(list.starts_with("atcoder-gcc15-gnupp23\tatcoder\tbundled\treproduced\t2026-11-15\t\"AtCoder"));
   CHECK(list.find("codeforces-gcc14-cpp23\tcodeforces\tbundled\tapproximate\t2026-11-15\t\"Codeforces") != std::string::npos);
   CHECK(list.find("mingw-gcc14-cpp23\t-\tuser " + quotedPath(temp.path / "mingw-gcc14-cpp23.toml") + "\tapproximate\t2026-11-15\t\"Synthetic MinGW fixture\"\t-\n") != std::string::npos);
-  CHECK(list.find("qoj-gcc15-cpp23\tqoj\tbundled\tapproximate\t2026-11-17\t\"QOJ") != std::string::npos);
+  CHECK(list.find("qoj-gcc15-cpp23\tqoj,ucup\tbundled\tapproximate\t2026-11-17\t\"QOJ") != std::string::npos);
   CHECK(list.find("kattis-gcc15-gnupp23\tkattis\tbundled\tapproximate\t2026-11-17\t\"Kattis") != std::string::npos);
   CHECK(list.find("library-checker-gcc15-cpp23\tlibrary-checker\tbundled\tapproximate\t2026-11-17\t\"Library Checker") != std::string::npos);
   CHECK(list.find("timus-gcc13-cpp23\ttimus\tbundled\tapproximate\t2026-11-17\t\"Timus") != std::string::npos);

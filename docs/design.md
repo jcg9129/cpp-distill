@@ -603,16 +603,26 @@ never change meaning; a judge change that alters a profile's facts beyond a
 re-research of the same option gets a new name. Clang and MSVC options are out
 of scope (the checks need GCC).
 
-**Aliases** (J1-13). Optional `alias = "<judge>"`, at most one profile per
-alias, pointing at the judge's newest GCC option (user: "most recent compiler,
-most features"). Aliases move between releases; full names are the way to pin.
+**Aliases** (J1-13). Optional `alias = "<judge>"` or a nonempty string array,
+for example `alias = ["qoj", "ucup"]`. The existing TOML subset supports string
+arrays, so extending `alias` keeps existing profiles valid without adding a
+second key for the same concept. Internally both forms become an ordered list.
+Each alias must match `[a-z0-9-]+`; duplicates within a profile are errors.
+Names and every alias share one namespace, with at most one profile per
+identifier within each origin. An alias equal to its own profile name is allowed
+and claims that identifier only once. Aliases point at the judge's newest GCC
+option (user: "most recent compiler, most features"). The QOJ profile also serves
+Universal Cup (`ucup`), which uses the same QOJ software and environment.
+Aliases move between releases; full names are the way to pin.
 Every run prints `judge: <selector> -> <resolved name>` on stderr, the report
 records it, and release notes list alias moves. Resolution is deterministic:
-a user profile whose file name or alias equals a bundled identifier shadows
+a user profile whose file name or any alias equals a bundled identifier shadows
 the bundled one, with a warning on every run; two user profiles claiming one
 alias, or a name equal to another profile's alias, is an error. The report
 records selector, resolved name, origin (bundled, or user with path) and the
-profile content digest (J1-15). `--judge list` prints names, aliases,
+profile content digest (J1-15). The selector actually used is preserved even
+when multiple aliases resolve to one profile. `--judge list` prints names,
+all aliases in declaration order (comma-separated in one column, `-` if absent),
 descriptions, `updated`, reproduced/approximate and the latest stored
 observation. The shipped `codeforces` and `atcoder` profiles are renamed with
 those aliases, so `--judge codeforces` keeps working.

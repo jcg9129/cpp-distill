@@ -13,8 +13,10 @@
 # QOJ offers C++26, but distill's audited A6 ADL registry ends at C++23;
 # defer the cpp26 profile and its alias until that inventory is supported.
 # UNVERIFIED: the exact submission-form option label was not inspected.
+# Verified 2026-12-26: Universal Cup (contest.ucup.ac) runs QOJ 4.5.52;
+# its operator blog 221 publishes the same QOJ environment and C++ flags.
 name = "qoj-gcc15-cpp23"
-alias = "qoj"
+alias = ["qoj", "ucup"]
 description = "QOJ C++23 (GCC 15.2.0), approximate Ubuntu 26.04 snapshot"
 # UNVERIFIED: judge triple is inferred from the published OS and x86_64 CPU;
 # CI records the snapshot compiler's actual -dumpmachine separately.
@@ -41,4 +43,4 @@ check = ["g++-15", "g++"]
 # UNVERIFIED: custom-test availability, behavior and output retrieval were not
 # confirmed; the probe has not been run on the judge.
 updated = "2026-11-17"
-sources = ["https://pjudge.ac/blog/221", "https://qoj.ac/blog/221", "https://packages.ubuntu.com/resolute/g++-15"]
+sources = ["https://pjudge.ac/blog/221", "https://qoj.ac/blog/221", "https://contest.ucup.ac/blog/221", "https://packages.ubuntu.com/resolute/g++-15"]
