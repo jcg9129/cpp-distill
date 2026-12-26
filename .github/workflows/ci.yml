@@ -122,12 +122,14 @@ jobs:
         # Suites use private fixture directories; overlap compiler startup/linker
         # latency while keeping the runner's build and test parallelism bounded.
         run: ctest --test-dir build --output-on-failure --timeout 120 -j2
-  resolver:
+  resolver-build:
     needs: changes
-    if: ${{ !cancelled() }}
-    name: resolver (linux, clang)
+    if: needs.changes.outputs.build == 'true'
+    name: resolver build (linux, clang)
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    outputs:
+      image: ${{ steps.image.outputs.image }}
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -153,13 +155,68 @@ jobs:
       - name: Check published SDK (authenticated)
         if: needs.changes.outputs.build == 'true'
         run: gh release view llvm-23.1.5-1 --repo "$GITHUB_REPOSITORY" >/dev/null
-      - name: Test resolver, CLI runtime, pruning and 81 caide assertions in manylinux 2.28
+      - name: Record the exact pullable build image for test jobs
+        id: image
+        run: |
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' "$DISTILL_BUILD_IMAGE")
+          [[ "$image" == *@sha256:* ]] || exit 1
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Build resolver and package the complete CTest inventory
         if: needs.changes.outputs.build == 'true'
-        run: bash ci/llvm/in-container.sh quay.io/pypa/manylinux_2_28_x86_64 bash ci/llvm/linux-resolver.sh
+        run: bash ci/llvm/in-container.sh quay.io/pypa/manylinux_2_28_x86_64 bash ci/llvm/linux-resolver.sh build
+      - name: Upload resolver build for this run
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: resolver-build
+          path: resolver-build.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  resolver-tests:
+    needs: [changes, resolver-build]
+    if: needs.changes.outputs.build == 'true'
+    name: resolver tests (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, caide-arms, cli, pipeline, pruning, measurements]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: resolver-build
+      - name: Test resolver group with the original commands and deadlines
+        env:
+          IMAGE: ${{ needs.resolver-build.outputs.image }}
+          GROUP: ${{ matrix.group }}
+        run: bash ci/llvm/in-container.sh "$IMAGE" bash ci/llvm/linux-resolver.sh test "$GROUP"
       - name: Upload pruning measurements
-        if: ${{ needs.changes.outputs.build == 'true' && (always()) }}
+        if: ${{ always() && matrix.group == 'measurements' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: d3-pruning-measurements
           path: measurements/
           if-no-files-found: warn
+  resolver:
+    needs: [changes, resolver-build, resolver-tests]
+    if: ${{ !cancelled() }}
+    name: resolver (linux, clang)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Build decision / docs-only status and required check
+        env:
+          DECISION: ${{ needs.changes.outputs.build }}
+          DETECTION: ${{ needs.changes.result }}
+          BUILD: ${{ needs.resolver-build.result }}
+          TESTS: ${{ needs.resolver-tests.result }}
+        run: |
+          [[ "$DETECTION" == success && "$DECISION" =~ ^(true|false)$ ]] || exit 1
+          if [[ "$DECISION" == false ]]; then
+            echo 'Docs-only change: build and tests skipped.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            [[ "$BUILD" == success && "$TESTS" == success ]] || exit 1
+            echo 'Resolver build and all test groups passed.' >> "$GITHUB_STEP_SUMMARY"
+          fi

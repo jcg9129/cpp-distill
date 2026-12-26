@@ -46,9 +46,9 @@ runs:
       uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
       with:
         path: .ci-cache/compiler
-        key: sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**', 'ci/**', '.github/workflows/**', '.github/actions/**') }}-${{ github.sha }}
+        key: sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ steps.identity.outputs.settings }}-${{ github.sha }}
         restore-keys: |
-          sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**', 'ci/**', '.github/workflows/**', '.github/actions/**') }}-
+          sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.identity.outputs.configuration }}-${{ steps.identity.outputs.toolchain }}-${{ steps.identity.outputs.settings }}-
     - name: Enable caches (or use a clean compiler on setup failure)
       shell: bash
       env:

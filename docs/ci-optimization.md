@@ -7,6 +7,9 @@ changes report the existing check names using inexpensive Ubuntu jobs. These
 are estimates until the branch validation below has run; Actions cannot run in
 the editing environment.
 
+> The original PR #173 report follows. See the [ci-opt2 follow-up](#follow-up-stable-keys-and-parallel-resolver-tests-ci-opt2)
+> below for the measured phase breakdown, corrected diagnosis, implementation and validation.
+
 ## Measurements and expected effect
 
 Collected with `gh run list` and `gh run view RUN_ID --json jobs` on December 26.
@@ -264,3 +267,174 @@ Changed files: `.github/actions/build-cache/action.yml`,
 `ci/cache/{identity,enable}.py`, `ci/changes.py`, `ci/test_ci_opt.py`,
 `ci/llvm/{acquire.py,common.py,in-container.sh,linux-resolver.sh}`, `.gitignore`,
 and this report. No commits or remote writes were made.
+
+## Follow-up: stable keys and parallel resolver tests (ci-opt2)
+
+This section supersedes the earlier estimates and decision to defer sharding.
+The earlier sections record PR #173; the implementation described here is its
+follow-up. No commits, workflow dispatches, logins or remote writes were made.
+
+### Evidence and diagnosis
+
+Both `gh run view 51990967357 --json jobs` and
+`gh run view 52001343994 --json jobs` succeeded. Both corresponding
+`gh run view RUN_ID --log` downloads also succeeded; no log read was refused in
+this session. These are PR #173 runs at different revisions, and the CLI returns
+the latest attempt. They must **not** be labelled a controlled cold/warm pair:
+the earlier resolver restored objects, while the later revision changed settings
+and missed. The user's original comparison reported matrix gains of 22–51%,
+Windows unit 47%, macOS unit 25%, and little total improvement on resolver/Linux.
+The following phase evidence explains why that total can remain flat:
+
+| Resolver phase | [51990967357](https://github.com/jcg9129/cpp-distill/actions/runs/51990967357) | [52001343994](https://github.com/jcg9129/cpp-distill/actions/runs/52001343994) |
+| --- | ---: | ---: |
+| Total job, excluding queue | 1,775 s | 1,812 s |
+| SDK | 8 s | 7 s |
+| Configure/build | 42 s, restored objects | 261 s, cache miss |
+| CTest, all 120 tests | 1,381 s | 1,220 s |
+| Adversarial measurements | 223 s | 205 s |
+| Caide measurements | 72 s | 66 s |
+
+The container cache was already reachable: the logs show the pinned action
+installing the Linux **musl** sccache binary, that binary executing inside
+manylinux, and a 42-second warm resolver build. Zero compile requests at the
+end of the old resolver step are consistent with the server's default idle
+expiry during the subsequent 20+ minutes of tests; host post-action statistics
+also cannot report requests made by a separate container server. This follow-up
+starts and checks the container server before enabling launchers, disables its
+idle expiry, prints statistics immediately after the build, and stops the server to flush
+state before returning cache ownership to the host. A failed binary or
+server startup leaves the ordinary compiler active. The existing checkout bind
+mount exposes `.ci-cache/bin`, `.ci-cache/compiler`, and `.ci-cache/sdk` at `/work`;
+the wrapper forwards the enable/SDK variables and explicitly sets container-local
+launcher, PATH, disk-cache, size and failure-fallback settings. It never imports
+host absolute launcher paths. No second installer or floating action was added.
+
+Both Linux unit rows actually build **on the Ubuntu host**, not in manylinux.
+Their builds took 125/111 seconds and 154/158 seconds respectively, with 65
+sccache misses and no hits in the sampled attempts. Their preceding Python
+self-tests generate `ci/**/__pycache__` files. The old `hashFiles('ci/**', ...)`
+therefore produced different settings hashes even between the two Linux rows
+on the same revision (visible in their restore keys). `ci/cache/identity.py`
+now hashes sorted, tracked build-settings paths and their current contents,
+including deletions, and excludes untracked runtime files. This fixes key churn
+without dropping any tracked CMake, cmake/, ci/, workflow or action input.
+
+Object keys use a fresh `sccache-v2` namespace with the same OS, architecture,
+configuration, exact compiler/container identity, flags, settings and final Git
+SHA partitions. The sole restore prefix still removes **only** the final SHA.
+The SDK namespace, checksum verification, 500 MB object limit, compiler-input
+hashing, and failure fallbacks are unchanged. The first run after this change
+will be cold for objects across all users of the composite action. No build tree,
+linked binary, test result or evidence is added to a persistent cache.
+
+### Build once, test in parallel, preserve the required check
+
+`resolver-build` runs the original SDK/configure/build commands with `-j2`, then
+packages the complete build tree and CTest inventory in a gzip tar artifact.
+`resolver-tests` downloads that artifact from the **same workflow run** into six
+independent jobs. Tar preserves executable permissions, every container uses
+`/work`, and the producer passes its exact pullable manylinux repository digest
+to consumers. Static SDK libraries/resources are linked/embedded in the binaries;
+the test jobs neither acquire the SDK again nor rebuild. The artifact has one-day
+retention and is not a cache. Packaging and transfer time remain to be measured.
+
+Five CTest groups partition the complete generated inventory. Unmatched future
+tests go into `core`; overlapping/duplicate names and empty groups fail. Each
+consumer checks that every CTest command, property (including deadlines), and
+group assignment still matches the producer's manifest before executing its
+selection. Applying the partition to all 120 tests in both downloaded logs gives:
+
+| Group | Tests | Earlier execution sum | Later execution sum |
+| --- | ---: | ---: | ---: |
+| core | 18 | 284 s | 257 s |
+| caide-arms | 84 | 294 s | 252 s |
+| cli | 4 | 322 s | 289 s |
+| pipeline | 4 | 249 s | 225 s |
+| pruning | 10 | 231 s | 197 s |
+| measurements, both original commands | — | 295 s | 271 s |
+
+`caide-arms` includes all 81 caide assertions, the assertion-token test, and the
+two discarded-arm tests. All CTest commands/properties are retained. The CTest
+invocation keeps `--output-on-failure --timeout 120 -j1`, adding only an explicit
+selection file and rejection of an empty selection. The original verbose failure
+rerun and preservation of its initial failing status remain. Both measurement
+commands, roots, outputs, subprocess deadlines and failure accumulation remain
+unchanged; measurements still upload as `d3-pruning-measurements`. Matrix
+`fail-fast: false` lets every group, including measurements, finish after another
+group fails. Each resolver job retains the 75-minute job timeout; unit jobs and
+all their commands, conditions and 10-minute timeouts are byte-for-byte unchanged
+as parsed workflow structures. Sharding makes the 75-minute limit per job, not a
+new shared wall-clock deadline across the dependency chain.
+
+The existing `resolver (linux, clang)` name is a required-check summary using
+#173's validated docs-only decision pattern. On code changes it requires both
+the build and the complete test matrix to succeed; failed/skipped/cancelled
+prerequisites cannot report success. It runs after failures via `!cancelled()`;
+a cancelled workflow does not produce a successful required check. Docs-only
+changes skip the producer/consumers and report success only with a successful,
+explicit `false` detector decision. Unit check names and reporting are unchanged.
+
+### Expected before/after and validation
+
+These are execution estimates, **not measured follow-up speedups**; queue delay,
+artifact size/transfer, and six simultaneous Ubuntu allocations can dominate.
+
+| Job/check | Observed #173 before | Expected follow-up |
+| --- | ---: | ---: |
+| resolver (linux, clang), whole dependency chain | 29.6–30.2 min | 9–13 min warm; 13–17 min cold |
+| resolver build, new producer | 42 s warm / 261 s cold build phase | 2–4 min warm / 6–8 min cold including setup and artifact |
+| resolver tests (core / caide-arms / cli / pipeline / pruning) | 20.3–23.0 min serial CTest | roughly 4–7 min each including download/setup |
+| resolver tests (measurements) | 4.5–4.9 min, previously serial after CTest | 5–7 min including download/setup, parallel with CTest |
+| resolver required-check summary | part of former monolithic job | roughly 5–20 s after dependencies |
+| unit (linux) | 6.6–7.4 min, 111–125 s build | 5.0–6.3 min warm; cold approximately unchanged |
+| unit (linux, fork) | 9.2 min, 154–158 s build | 7–8 min warm; cold approximately unchanged |
+| unit macOS/Windows, matrix, other cache users | gains reported above | no additional speedup promised; one cold object-cache refill |
+
+Local validation in the current worktree:
+
+* `TMPDIR=~/.cache/distill-build/ci-opt2 PYTHONDONTWRITEBYTECODE=1 python3 ci/test_ci_opt.py`:
+  **18 passed**. Added checks cover stable settings keys, Docker bind/env relocation
+  with a stand-in, server-start fallback and original exit status, exhaustive
+  group coverage (including all 81 caide cases), changed command/timeout rejection,
+  measurement failure accumulation, diagnostic reruns, and the required-check
+  success/failure/docs-only truth table. A real CTest 4.2.3 fixture also round-trips
+  executable files through tar and runs every selected fixture test exactly once.
+  This is not a real manylinux or SDK build.
+* CI self-tests: LLVM **10**, measurement **6**, retry **23**, extensions **18**,
+  profiles **70**, drift **61**, release **20** passed (**226** total including the
+  cache/resolver suite). They ran against worktree sources with bytecode disabled.
+  A temporary harness redirected test fixture directories, including `.checks`,
+  under the allowed scratch root while preserving nested fixture paths. An initial
+  profiles failure came from flattening its nested “snapshot space” directory in
+  that harness; correcting the redirection made all 70 pass without changing any
+  assertion or repository profile code.
+* All **14** workflow/composite-action YAML files parsed with PyYAML; all **106**
+  `uses` references are local or pinned by a full 40-character SHA. Python AST
+  parsing, `bash -n`, ShellCheck, and `git diff --check` passed. Structural comparison
+  with HEAD verified the entire unit job is unchanged and resolver job timeouts
+  remain 75 minutes.
+* `python3 -m pytest -q -p no:cacheprovider ci/library` could not run:
+  **No module named pytest**. The library suite, including its action-pin check,
+  remains unexecuted locally; the standalone YAML/pin validation above passed.
+  Docker, sccache and actionlint are unavailable. No packages were installed and
+  no hosted validation was run. No command was refused; the earlier #173 blocked
+  reads recorded above were not retried through alternative routes.
+
+Before merging, dispatch `ci.yml` twice on the same review revision, waiting for
+cache save between runs. Record `gh run view RUN_ID --json jobs` and `--log`,
+container compile requests/hits, the new artifact phase, upload/download times,
+all 120 CTest results across groups, and both measurement outputs. Compare total
+critical-path time including summary/transfer/queue costs, not the short summary
+job alone. Confirm that Linux unit settings hashes are stable across retries and
+that fork/non-fork configurations still have distinct keys. Repeat the original
+source/generated-header invalidation, disabled-cache, verified SDK corruption,
+and docs-only/mixed-change checks above. A failing group and a failed producer
+must both fail the existing resolver check; a successful docs-only run must
+satisfy that same name without downloading an absent artifact.
+
+Files changed in this follow-up: `.github/actions/build-cache/action.yml`,
+`.github/workflows/ci.yml`, `ci/cache/identity.py`, `ci/llvm/in-container.sh`,
+`ci/llvm/linux-resolver.sh`, new `ci/llvm/resolver-groups.py`, `ci/test_ci_opt.py`,
+and this report. All temporary logs and fixtures were confined to
+`~/.cache/distill-build/ci-opt2/` and removed with `rm -r` after validation.

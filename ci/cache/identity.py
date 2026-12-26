@@ -8,6 +8,22 @@ import shutil
 import subprocess
 
 
+def settings():
+    # hashFiles('ci/**') also includes timestamped __pycache__ files created by
+    # the Linux self-tests. Hash tracked inputs only, including names/deletions.
+    names = subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0")
+    entries = []
+    for name in sorted(set(names)):
+        path = Path(name)
+        if path.name == "CMakeLists.txt" or name.startswith((
+                "cmake/", "ci/", ".github/workflows/", ".github/actions/")):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+            entries.append([name, digest])
+    if not entries:
+        raise RuntimeError("No tracked build settings found")
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+
+
 def identity():
     image = os.environ.get("CACHE_CONTAINER")
     if image:
@@ -38,6 +54,7 @@ def identity():
 if __name__ == "__main__":
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"toolchain={identity()}\n")
+        output.write(f"settings={settings()}\n")
         # Matrix labels can contain commas, which actions/cache keys forbid.
         configuration = hashlib.sha256(os.environ["CACHE_VARIANT"].encode()).hexdigest()
         output.write(f"configuration={configuration}\n")
