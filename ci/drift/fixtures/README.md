@@ -46,7 +46,8 @@ duplicate arguments, line endings/encoding, consent pages and HTTP/transport
 failures in memory. The current fixtures and expectations are never derived
 from local compiler output. No fixture is fetched during the offline test run.
 
-SPOJ has no fetched page fixture: only the user's 2026-12-26 observation is
-available. Its `manual_observation` sentinel parses no page, makes no request,
+Baekjoon and SPOJ have no fetched page fixtures: only the user's 2026-12-26
+observations are available. Their `manual_observation` sentinel parses no page, makes no request,
 and always reports unavailable. Tests supply only the user-reported label as
-plain text and verify that it cannot produce a match. No SPOJ HTML is invented.
+plain text and verify that it cannot produce a match. No Baekjoon or SPOJ HTML
+is invented; acmicpc.net is never fetched.

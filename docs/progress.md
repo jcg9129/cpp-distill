@@ -46,7 +46,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | D4b compatibility matrix | implemented: five-platform moved-CLI smoke, GCC × six dialects, dependency/minimum-OS audits and Codeforces MinGW cross build checks; execution requires SDK CI |
 | D5a release packaging/docs | done: five-platform release workflow, build identity, licenses/notices and user README; fixes in #27; **v0.1.0 published 2026-11-16** |
 | D4/D5 remainder | user corpus measurement (keep the user's library and solutions outside the repo and measure with `ci/measure-local.sh`) and fixes from it; any remaining checker work; see design §7 |
-| D6 judge profiles v2 | D6a names/aliases (#30), D6b probe/check (#31, #32) and the native fix (#33) done; D6c: CSES (#34), QOJ (#35), Kattis (#36), yukicoder (#42), Library Checker (#44), Timus (#48) shipped; SPOJ (#169, `spoj-gcc16-gnupp23`, alias `spoj`, 2026-12-26, approximate Ubuntu 26.10 GCC 16.2.0); `ucup` alias for QOJ with multiple aliases per profile (#168); Luogu parked (see D6 section); further judges researched 2026-12-26 (see D6 section) |
+| D6 judge profiles v2 | D6a names/aliases (#30), D6b probe/check (#31, #32) and the native fix (#33) done; D6c: CSES (#34), QOJ (#35), Kattis (#36), yukicoder (#42), Library Checker (#44), Timus (#48) shipped; SPOJ (#169, `spoj-gcc16-gnupp23`, alias `spoj`, 2026-12-26, approximate Ubuntu 26.10 GCC 16.2.0); `ucup` alias for QOJ with multiple aliases per profile (#168); Baekjoon (#171, `baekjoon-gcc14-gnupp23`, aliases `baekjoon`, `boj`, 2026-12-26, approximate upstream GCC 14.2.0 image); Luogu parked (see D6 section); further judges researched 2026-12-26 (see D6 section) |
 | Profile maintenance | design §4.3.2; drift check (weekly evidence/availability, monthly reproduction) in the drift PR; no binary mirror |
 | L1c library facts | part A (#100), part B (#102), once elision (#101), flag coverage (#103); standard integer macro extension implemented, CI data import pending (2026-11-22) |
 | Pruning soundness D3d-5…7 | done (#104, 2026-11-20): instantiation-effect closure; A11 `instantiation-effects`; `--no-assume=instantiation-effects` |
@@ -483,11 +483,14 @@ distill probe is a checker and prints no compiler version without a snapshot):
 
 - UOJ "C++ 20": GCC 10.3.0, strict c++20, Ubuntu 20.04 g++-10 (glibc 2.31,
   implicit _FORTIFY_SOURCE=2/PIE), -O2 -DONLINE_JUDGE, no -march=native.
-- Baekjoon (label pending): GCC 11.1.0, gnu++17, glibc 2.39, no
-  _FORTIFY_SOURCE/PIE (source-built GCC), ONLINE_JUDGE, Boost.
+- Baekjoon: "C++17" is GCC 11.1.0 gnu++17, but "C++23" and "C++26" are
+  upstream GCC 14.2.0 (gnu++23 / 202400L), glibc 2.39: shipped as
+  `baekjoon-gcc14-gnupp23` (#171).
 
-Both need GCC 10/11 support first (builtin registries, libstdc++ A1 scans,
-L1c data; distill covers GCC 13–16), then profiles. Luogu: an official
+UOJ needs GCC 10.3 support first (builtin registry, libstdc++ A1 scan, L1c
+data; distill covers GCC 13–16), then its profile. Codex plan:
+`~/.persist/handoff/gcc10-11-plan.md` (written for GCC 10 and 11; only 10 is
+still needed). Luogu: an official
 "international version" is mentioned (release notes, 2025-10) without domain or
 environment; new judge machines (2026-12-15 announcement) drop -march=native.
 A one-off cloud routine re-checks Luogu on 2027-01-09.

@@ -198,6 +198,10 @@ class AvailabilityTests(unittest.TestCase):
         locked = {l for l in (availability.ROOT / 'ci/profiles/mingw-packages.txt').read_text().splitlines() if l and not l.startswith('#')}
         self.assertEqual({t['source'] for t in tasks if t['method'] == 'msys2'}, locked)
         self.assertEqual(sum(t['method'] == 'ubuntu' for t in tasks), 27)
+        boj = [t for t in tasks if t['profile'] == 'baekjoon-gcc14-gnupp23']
+        self.assertEqual(len(boj), 1)
+        self.assertEqual(boj[0]['method'], 'image')
+        self.assertEqual(boj[0]['source'], 'image=docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c')
         spoj = [t for t in tasks if t['profile'] == 'spoj-gcc16-gnupp23']
         self.assertEqual(sum(t['method'] == 'ubuntu' for t in spoj), 9)
         self.assertEqual(sum(t['method'] == 'image' for t in spoj), 1)

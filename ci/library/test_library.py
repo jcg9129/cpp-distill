@@ -259,6 +259,7 @@ def test_full_matrix_versions_headers_and_schema_required():
     assert get_agreement(result, '17', 'new')['unknown']
     assert any(b.startswith('profile-timus-') for b in expected_builds())
     assert 'profile-spoj-gcc16-gnupp23' in expected_builds()
+    assert 'profile-baekjoon-gcc14-gnupp23' in expected_builds()
     assert 'extensions-mingw' in expected_builds() and 'extensions-macos-arm64' not in expected_builds()
 
 
