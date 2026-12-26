@@ -45,3 +45,8 @@ Tests also mutate missing fields, display labels, macro quoting, argument order,
 duplicate arguments, line endings/encoding, consent pages and HTTP/transport
 failures in memory. The current fixtures and expectations are never derived
 from local compiler output. No fixture is fetched during the offline test run.
+
+SPOJ has no fetched page fixture: only the user's 2026-12-26 observation is
+available. Its `manual_observation` sentinel parses no page, makes no request,
+and always reports unavailable. Tests supply only the user-reported label as
+plain text and verify that it cannot produce a match. No SPOJ HTML is invented.

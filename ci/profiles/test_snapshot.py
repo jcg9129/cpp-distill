@@ -8,7 +8,7 @@ from unittest.mock import patch
 from snapshot import (capture, inventory, startup_origins, join_native, native_runs, cpu_values,
                       compatible_triple, data, run, ROOT)
 from flags import operations
-from matrix import matrix, job_matrices, UBUNTU_26_04
+from matrix import matrix, job_matrices, UBUNTU_26_04, UBUNTU_26_10
 from homebrew import PROVENANCE as HOMEBREW_PROVENANCE
 from winlibs import PROVENANCE as WINLIBS_PROVENANCE
 
@@ -514,7 +514,11 @@ predefined = "fixture-predefined.txt"
 
     def test_matrix_selection_builds_and_bad_input(self):
         rows = matrix()['include']
-        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23'})
+        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'spoj-gcc16-gnupp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23'})
+        self.assertEqual(matrix('spoj-gcc16-gnupp23')['include'][0],
+                         dict(profile='spoj-gcc16-gnupp23', version='16.2.0', runner='ubuntu-24.04',
+                              build='', compiler='package=ubuntu-26.10:g++-16=16.2.0-3ubuntu1',
+                              acquisition='ubuntu', container=UBUNTU_26_10, cxx='g++-16'))
         self.assertEqual(matrix('timus-gcc13-cpp23')['include'][0],
                          dict(profile='timus-gcc13-cpp23', version='13.2.0', runner='windows-2025',
                               build='', compiler=WINLIBS_PROVENANCE, acquisition='winlibs'))
@@ -563,7 +567,10 @@ predefined = "fixture-predefined.txt"
         self.assertEqual(all_jobs['runner_matrix']['include'],
                          matrix('atcoder-gcc15-gnupp23,codeforces-gcc14-cpp23,cses-gcc13-cpp23,timus-gcc13-cpp23,yukicoder-gcc16-cpp23,yukicoder-gcc16-gnupp23')['include'])
         self.assertTrue(all('container' not in row for row in all_jobs['runner_matrix']['include']))
-        self.assertEqual(all_jobs['container_matrix'], matrix('kattis-gcc15-gnupp23,library-checker-gcc15-cpp23,qoj-gcc15-cpp23'))
+        self.assertEqual(all_jobs['container_matrix'], matrix('kattis-gcc15-gnupp23,library-checker-gcc15-cpp23,qoj-gcc15-cpp23,spoj-gcc16-gnupp23'))
+        spoj_only = job_matrices('spoj-gcc16-gnupp23')
+        self.assertFalse(spoj_only['has_runner'])
+        self.assertEqual(spoj_only['container_matrix'], matrix('spoj-gcc16-gnupp23'))
         container_only = job_matrices('qoj-gcc15-cpp23,qoj-gcc15-cpp23')
         self.assertFalse(container_only['has_runner'])
         self.assertEqual(container_only['runner_matrix'], {'include': []})

@@ -258,6 +258,7 @@ def test_full_matrix_versions_headers_and_schema_required():
     assert set(result['versions']) == {'14', '17'}
     assert get_agreement(result, '17', 'new')['unknown']
     assert any(b.startswith('profile-timus-') for b in expected_builds())
+    assert 'profile-spoj-gcc16-gnupp23' in expected_builds()
     assert 'extensions-mingw' in expected_builds() and 'extensions-macos-arm64' not in expected_builds()
 
 
@@ -459,8 +460,11 @@ def test_workflow_wiring_and_actions_pinned():
     setup = next(s for s in container['steps'] if s.get('name') == 'Install container tools')
     assert 'time apt-get' in setup['run'] and 'Acquire::http::Timeout=30' in setup['run']
     assert 'ninja-build g++' not in setup['run']
-    snapshot = next(s for s in container['steps'] if s.get('name', '').startswith('Snapshot QOJ'))
+    snapshot = next(s for s in container['steps'] if s.get('name', '').startswith('Snapshot Ubuntu'))
     assert 'time python3' in snapshot['run']
+    assert '${SNAPSHOT_CXX:-g++-15}' in snapshot['run']
+    probe = next(s for s in container['steps'] if s.get('name') == 'Produce Ubuntu expected diagnostic output')
+    assert '${SNAPSHOT_CXX:-g++-15}' in probe['run']
 
 
 

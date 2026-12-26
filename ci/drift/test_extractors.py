@@ -17,6 +17,7 @@ FIXTURES = Path(__file__).with_name('fixtures')
 WATCH = ROOT / 'data/judges/watch'
 SELECTED = sorted(p.stem for p in WATCH.glob('*.toml'))
 SOURCES = watches(SELECTED)
+PAGES = [s for s in SOURCES if s['extractor'] != 'manual_observation']
 
 
 def extension(source):
@@ -45,7 +46,7 @@ class ExtractorTests(unittest.TestCase):
     def test_every_watch_against_saved_pages_and_variants(self):
         classes = {'current': 'same facts', 'changed': 'different facts', 'missing': 'extractor failure',
                    'duplicated': 'extractor failure', 'challenge': 'fetch failure', 'login': 'fetch failure', 'empty': 'extractor failure'}
-        for source in SOURCES:
+        for source in PAGES:
             for variant, expected in classes.items():
                 with self.subTest(profile=source['profile'], source=source['id'], variant=variant):
                     self.assertEqual(self.check(source, fixture(source, variant).read_bytes()), expected)
@@ -73,7 +74,7 @@ class ExtractorTests(unittest.TestCase):
             'docker_hub': ('"digest":', '"missing_digest":'),
         }
         seen = set()
-        for source in SOURCES:
+        for source in PAGES:
             name = source['extractor']
             if name in seen:
                 continue
@@ -85,7 +86,7 @@ class ExtractorTests(unittest.TestCase):
                 self.assertEqual(self.check(source, text.replace(old, new, 1).encode()), 'extractor failure')
 
     def test_200_consent_challenge_and_rate_limit_all_formats(self):
-        for source in SOURCES:
+        for source in PAGES:
             for data, status in [
                 (b'<title>Consent required</title><form id="consent-form">Agree</form>', 'fetch failure'),
                 (b'<title>Attention Required! | Cloudflare</title>', 'fetch failure'),
@@ -98,7 +99,7 @@ class ExtractorTests(unittest.TestCase):
                     self.assertEqual(self.check(source, b'', {'status': status}), 'evidence unavailable')
 
     def test_transport_unavailable_all_formats(self):
-        for source in SOURCES:
+        for source in PAGES:
             for error in (TimeoutError('slow source'), OSError('HTTP 403'), OSError('HTTP 429')):
                 def unavailable(*args, **kwargs):
                     raise error
@@ -165,7 +166,30 @@ class ExtractorTests(unittest.TestCase):
                 self.assertEqual(source['expected']['compiler_family'], profile['compiler']['family'])
                 self.assertEqual(source['expected']['compiler_version'], profile['compiler']['version'])
                 args = source['expected']['compile_arguments']
+                if source['extractor'] == 'manual_observation':
+                    # The observation did not expose a command. Inferred flags
+                    # must not be presented as published deployment evidence.
+                    self.assertEqual(args, [])
+                    self.assertIn('User observation', source['excerpt'])
+                    continue
                 for arg in profile['flags'] + profile['link']:
                     self.assertIn(arg, args)
                 self.assertIn('-std=' + profile['std'] if source['extractor'] != 'qoj' else '-std=c++XX', args)
                 self.assertNotIn('/blob/01fa3c', source['url'])
+
+    def test_spoj_observation_never_fetches_or_claims_a_page_match(self):
+        source = next(s for s in SOURCES if s['profile'] == 'spoj-gcc16-gnupp23')
+        self.assertEqual(source['kind'], 'deployment')
+        self.assertEqual(source['extractor'], 'manual_observation')
+        def forbidden(*args, **kwargs):
+            self.fail('manual observation attempted a fetch')
+        status, detail = inspect(source, forbidden)
+        self.assertEqual(status, 'evidence unavailable')
+        self.assertIn('no fetch attempted', detail)
+        # The only page text available is the user-reported label, not HTML.
+        # Even that label cannot validate deployment or the unknown command.
+        extractor = importlib.import_module('extractors.manual_observation')
+        from evidence import EvidenceUnavailable
+        for payload in (b'', b'C++23 (gcc 16.2 c++23)'):
+            with self.assertRaises(EvidenceUnavailable):
+                extractor.extract(payload, {'status': 200})

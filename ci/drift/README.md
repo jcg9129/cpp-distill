@@ -7,7 +7,7 @@ report job can write issues. Every external action is pinned to a commit.
 Python 3.12 and the standard library suffice for every `ci/drift` command.
 Workflow tests additionally use `pip install -r ci/drift/requirements-test.txt`
 for YAML parsing.
-All nine shipped profiles, including Timus, have availability, reproduction
+All ten profile definitions, including SPOJ, have availability, reproduction
 and evidence coverage. Selection is derived from `data/judges/*.toml`; tests
 require every shipped profile to have all three claims.
 
@@ -15,7 +15,10 @@ require every shipped profile to have all three claims.
 present. It fully streams exact MSYS2 package files, snapshot Ubuntu `.deb`s,
 registry index + unique linux/amd64 child manifest + config and every layer
 (including QOJ's pinned Ubuntu acquisition container),
-Homebrew bottle blob, Timus WinLibs zip, and AtCoder GNU source/recipe. It verifies
+Homebrew bottle blob, Timus WinLibs zip, and AtCoder GNU source/recipe. SPOJ's
+Ubuntu 26.10 container and all nine GCC packages are included. Stonking requires
+both main and universe indexes and publishes SHA512-only metadata; both
+SHA256 and SHA512 index/package formats retain full digest and size checks. It verifies
 every digest before reporting `verified`; metadata reachability is insufficient. Identical
 pins shared by profiles are downloaded once per run. No package is installed,
 unpacked or executed. See [MSYS2 signing keys](msys2-keys.md) and
@@ -102,12 +105,27 @@ fetch additional URLs. They must detect challenge/login content even at HTTP
 | `fetch failure` | `FetchFailure`: login/challenge/non-source page despite HTTP 200. |
 | `evidence unavailable` | HTTP errors (including 403/429), timeouts/transport errors or `EvidenceUnavailable`. |
 
-Production extractors have saved original, changed, missing, duplicated,
+Page-format production extractors have saved original, changed, missing, duplicated,
 challenge, login and empty fixtures. See [fixture provenance](fixtures/README.md)
 and [the initial live check](fixtures/live-2026-11-17.md). All extractor tests
 run offline, including transport errors and exact macro/argument checks.
 HTTP metadata requests use `cpp-distill-drift/1`, a 30-second timeout and a
 4 MiB evidence response limit. Sources are fetched sequentially without retries.
+
+SPOJ is observation-only: the user supplied a compilation-error discovery
+summary, but no authentic official page baseline is available. The watch uses
+`extractor = "manual_observation"` with `kind = "deployment"`, an explicitly
+attributed user excerpt and no asserted compile arguments. This sentinel is
+not a page parser: `evidence.inspect` performs **no fetch**, and the extractor
+always raises `EvidenceUnavailable`, even for HTTP 200 or the observed label.
+Runner access to SPOJ is unknown. The ordinary four-adjacent-week unavailable
+counter opens a manual-review issue with a 14-day deadline; nothing can turn
+this watch green until reviewed page evidence and a real parser replace it.
+There are no invented SPOJ HTML fixtures. Offline tests verify no fetch and
+no match using only the user-supplied label. Research notes live in
+`data/judges/observations/spoj-observed-2026-12-26.md`, outside the digest-bound
+runtime observation protocol. This is an explicit unavailable watch, rather
+than omitting it (which would provide no evidence coverage or review issue).
 
 ## Result artifacts and durable issue state
 
