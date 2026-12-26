@@ -35,6 +35,8 @@ jobs:
       container_matrix: ${{ steps.matrix.outputs.container_matrix }}
       has_runner: ${{ steps.matrix.outputs.has_runner }}
       has_container: ${{ steps.matrix.outputs.has_container }}
+      focal_matrix: ${{ steps.matrix.outputs.focal_matrix }}
+      has_focal: ${{ steps.matrix.outputs.has_focal }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - id: matrix
@@ -347,4 +349,40 @@ jobs:
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
             data/judges/${{ matrix.profile }}-regenerated.marker
+          if-no-files-found: error
+
+  # Focal cannot build distill or run the scanners with its distro host tools.
+  # Keep all existing runner/container rows on their original path.
+  focal-host-tools:
+    needs: plan
+    if: needs.plan.outputs.has_focal == 'true'
+    uses: ./.github/workflows/profile-host-tools.yml
+  snapshot-focal:
+    needs: [plan, focal-host-tools]
+    if: needs.plan.outputs.has_focal == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.focal_matrix) }}
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: profile-host-tools
+          path: out
+      - name: Capture focal with separate host tools
+        run: bash ci/profiles/focal.sh profile "$PROFILE"
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact_prefix || 'snapshot' }}-${{ matrix.profile }}
+          path: |
+            data/judges/${{ matrix.profile }}-predefined.txt
+            data/judges/${{ matrix.profile }}-probe-expected.txt
+            data/judges/${{ matrix.profile }}-library.json
+            data/judges/${{ matrix.profile }}-regenerated.marker
+            out/focal/acquisition.json
           if-no-files-found: error

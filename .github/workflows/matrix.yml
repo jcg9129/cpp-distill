@@ -20,6 +20,30 @@ concurrency:
   group: matrix-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  # Validate the acquisition/host-tool boundary before a bundled UOJ profile
+  # exists. Exact compiler oracle/compatibility activation belongs to PR 3.
+  focal-host-tools:
+    uses: ./.github/workflows/profile-host-tools.yml
+  focal-acquisition:
+    needs: focal-host-tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: profile-host-tools
+          path: out
+      - name: Focal compiler and portable tooling smoke
+        run: bash ci/profiles/focal.sh smoke
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: focal-acquisition
+          path: |
+            out/focal/acquisition.json
+            out/focal-host-tools/diagnostic-audit.json
+          if-no-files-found: error
   matrix:
     name: matrix (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}

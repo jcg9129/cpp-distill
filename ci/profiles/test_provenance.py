@@ -7,7 +7,8 @@ from provenance import identity
 class UbuntuProvenance(unittest.TestCase):
     def test_exact_release_package_revision_and_optional_epoch(self):
         for key in ('build', 'snapshot_compiler'):
-            for package in ('ubuntu-24.04:g++-13=13.3.0-6ubuntu2~24.04.1',
+            for package in ('ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04',
+                            'ubuntu-24.04:g++-13=13.3.0-6ubuntu2~24.04.1',
                             'ubuntu-24.04:g++-13=1:13.3.0-6ubuntu2~24.04.1'):
                 with self.subTest(key=key, package=package):
                     self.assertEqual(identity({key: {'package': package}}, key), 'package=' + package)

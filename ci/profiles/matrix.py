@@ -8,6 +8,10 @@ import tomllib
 from provenance import identity
 
 
+# Official Docker Hub tag API, checked 2026-12-26 (multi-platform index):
+# https://hub.docker.com/v2/repositories/library/ubuntu/tags/20.04
+UBUNTU_20_04 = 'ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214'
+
 # Official Docker Hub tag API, checked 2026-11-17 (multi-platform index):
 # https://hub.docker.com/v2/repositories/library/ubuntu/tags/26.04
 UBUNTU_26_04 = 'ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db'
@@ -40,7 +44,7 @@ def matrix(selection='all'):
             acquisition = 'image'
         elif compiler.startswith('homebrew='):
             acquisition = 'homebrew'
-        elif re.match(r'package=ubuntu-(24\.04|26\.04|26\.10):g\+\+-', compiler):
+        elif re.match(r'package=ubuntu-(20\.04|24\.04|26\.04|26\.10):g\+\+-', compiler):
             acquisition = 'ubuntu'
         elif compiler == 'recipe=https://img.atcoder.jp/file/language-update/2025-10/017-23_gcc_14-2-0.toml':
             acquisition = 'atcoder'
@@ -48,7 +52,14 @@ def matrix(selection='all'):
             raise ValueError(f'{name}: unsupported compiler acquisition: {compiler}')
         rows.append(dict(profile=name, version=version, runner='windows-2025' if windows else 'ubuntu-24.04',
                          build='' if build == 'none' else build, compiler=compiler, acquisition=acquisition))
-        if compiler.startswith('package=ubuntu-26.04:'):
+        if compiler.startswith('package=ubuntu-20.04:'):
+            from ubuntu import parse, packages
+            release, major, revision = parse(compiler)
+            packages(major, release)
+            if version != '10.3.0' or revision != '10.3.0-1ubuntu1~20.04':
+                raise ValueError('focal acquisition requires the audited GCC 10.3.0 revision')
+            rows[-1].update(container=UBUNTU_20_04, cxx='g++-10', host_tools=True)
+        elif compiler.startswith('package=ubuntu-26.04:'):
             rows[-1]['container'] = UBUNTU_26_04
         elif compiler.startswith('package=ubuntu-26.10:'):
             rows[-1]['container'] = UBUNTU_26_10
@@ -66,8 +77,10 @@ def job_matrices(selection='all'):
     """Separate container rows so runner jobs never receive an empty container."""
     rows = matrix(selection)['include']
     result = {}
-    for name, container in [('runner', False), ('container', True)]:
-        selected = [row for row in rows if ('container' in row) == container]
+    for name in ('runner', 'container', 'focal'):
+        selected = [row for row in rows if (
+            'focal' if row.get('host_tools') else
+            'container' if 'container' in row else 'runner') == name]
         result[name + '_matrix'] = {'include': selected}
         result['has_' + name] = bool(selected)
     return result
@@ -76,8 +89,9 @@ def job_matrices(selection='all'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profiles', default='all')
+    parser.add_argument('--focal-image', action='store_true')
     args = parser.parse_args()
     try:
-        print(json.dumps(matrix(args.profiles)))
+        print(UBUNTU_20_04 if args.focal_image else json.dumps(matrix(args.profiles)))
     except ValueError as error:
         parser.error(str(error))

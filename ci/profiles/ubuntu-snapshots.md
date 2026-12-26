@@ -50,7 +50,7 @@ Release and package records, without SHA256. The SHA256 values above record
 the downloaded indexes for review; availability uses the published SHA512
 digests and sizes to verify indexes and every full `.deb`. The installer
 already enables main/universe and authenticates APT metadata with the archive
-key. `ubuntu.components()` adds universe only for Stonking, retaining the
+key. `ubuntu.components()` adds universe for Stonking (and now Focal), retaining the
 previous main-only availability plans for Noble/Resolute.
 
 The [official Ubuntu container tag API](https://hub.docker.com/v2/repositories/library/ubuntu/tags/26.10)
@@ -59,3 +59,59 @@ returned multi-platform index digest
 on 2026-12-26 (tag last updated 2026-11-23). `matrix.py` pins it for acquisition;
 availability also verifies its complete linux/amd64 content. This remains an
 approximate profile with no asserted judge `build`.
+
+## Focal GCC 10.3 acquisition infrastructure, 2026-12-26
+
+This is infrastructure for a future approximate UOJ profile. No bundled profile,
+macro/probe snapshot, or generated A1/L1c inventory is added here. The snapshot
+service [documents coverage starting after 2023-03-01](https://snapshot.ubuntu.com/);
+a 2021 timestamp would not acquire the historical compiler.
+
+Rechecked the following metadata on 2026-12-26. Downloaded both compressed
+indexes and verified their SHA256 and byte count against the
+[Release](https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/dists/focal-updates/Release)
+(date: 2023-03-01 23:40:47 UTC):
+
+| Snapshot index at `20230302T000000Z` | Compressed bytes | SHA256 |
+| --- | ---: | --- |
+| [focal-updates/main/amd64](https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/dists/focal-updates/main/binary-amd64/Packages.xz) | 2,385,980 | `435cf23db79b803a89047d33bae3c30aa968eeffecad3ff85756cb8124e3296c` |
+| [focal-updates/universe/amd64](https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/dists/focal-updates/universe/binary-amd64/Packages.xz) | 1,030,892 | `08f22656b8428b9566ac9a63ef8b3a96f50bac6b3bca3e08c11f73e952dbc86c` |
+
+All six packages have version **`10.3.0-1ubuntu1~20.04`**.
+Filenames are relative to the snapshot root:
+
+| Package filename | Bytes | Package SHA256 |
+| --- | ---: | --- |
+| `pool/main/g/gcc-10/gcc-10-base_10.3.0-1ubuntu1~20.04_amd64.deb` | 20,172 | `df1d6ae46ff916976d6def5e131ede33419e7131e54b6953aa7e3ddce74ce2f2` |
+| `pool/main/g/gcc-10/libgcc-10-dev_10.3.0-1ubuntu1~20.04_amd64.deb` | 2,341,528 | `57bf54ddd2ad2aa93e826b5f4f1f60d0ac25ec6f4346676fb1ed5087618920b6` |
+| `pool/universe/g/gcc-10/cpp-10_10.3.0-1ubuntu1~20.04_amd64.deb` | 8,609,576 | `19120dcc1e7c236cdf83b4b742191f1887ed9442aced85afdaf403448fdaf624` |
+| `pool/universe/g/gcc-10/g++-10_10.3.0-1ubuntu1~20.04_amd64.deb` | 9,802,528 | `2c0b696353669d30284883527e03e71d7e3690fc6296e0706cde89e273eb84cf` |
+| `pool/universe/g/gcc-10/gcc-10_10.3.0-1ubuntu1~20.04_amd64.deb` | 17,498,996 | `45592dc9eb5857b3c611989ee6d92635e72568c8ef7b3e0b1413a554bb8908d7` |
+| `pool/universe/g/gcc-10/libstdc++-10-dev_10.3.0-1ubuntu1~20.04_amd64.deb` | 1,759,452 | `755fa92e6390fa4bca74796b52ad738676d2e38a0e497f595d670491d424b69d` |
+
+[Launchpad source publication 12504916](https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub/12504916)
+and [binary publication 161442250](https://api.launchpad.net/1.0/ubuntu/+archive/primary/+binarypub/161442250)
+are the historical provenance references. This implementation rechecked indexes,
+not installed compiler identity or package signatures. APT authenticates signed
+metadata and package hashes at acquisition; drift availability independently
+verifies index digests/sizes and downloads/hashes all six exact packages. Both
+use the shared release-aware family and main/universe coverage. Other releases
+retain their nine-package plans. There is no version fallback.
+
+The [Docker Hub Ubuntu 20.04 tag API](https://hub.docker.com/v2/repositories/library/ubuntu/tags/20.04),
+read again on 2026-12-26, returns index
+`sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214`
+and linux/amd64 child
+`sha256:c664f8f86ed5a386b0a340d981b8f81714e21a8b9c73f658c4bea56aa179d54a`
+(tag last updated 2025-04-09). `matrix.py` pins the index; all focal Docker runs
+explicitly select linux/amd64. Availability verifies the index, amd64 child,
+config and layers using the existing image checker. These identify acquisition
+inputs, not UOJ's deployed build.
+
+The container's runtime packages may differ from the 2023 snapshot (including
+glibc patch level); APT may also resolve necessary runtime downgrades. The
+acquisition smoke records the **entire actual installed package set**, compiler
+banner/configuration/target, include search, libstdc++ date/release, glibc,
+C++20 draft value, PIE and fortify macros in `out/focal/acquisition.json`.
+The six compiler/development revisions and snapshot are locked; the dependency
+closure is recorded as evidence, without asserting a judge runtime match.

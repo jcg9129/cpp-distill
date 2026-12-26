@@ -38,9 +38,10 @@ apt_options=(-o "Dir::Etc::sourcelist=$apt_work/sources.list"
 # Pin the GCC compiler/development package family together, so a newer runner
 # image cannot prevent apt from downgrading its already-installed dependencies.
 # Runtime packages remain the runner's versions; this is an approximate snapshot.
-packages=("g++-$major" "gcc-$major" "cpp-$major" "gcc-$major-base"
-          "g++-$major-x86-64-linux-gnu" "gcc-$major-x86-64-linux-gnu"
-          "cpp-$major-x86-64-linux-gnu" "libstdc++-$major-dev" "libgcc-$major-dev")
+# Python and availability use the same release-aware family (focal has no
+# x86-64 frontend split). Failure to produce a plan must stop before APT install.
+package_plan=$(python3 "$(dirname "$0")/ubuntu.py" "$release" --packages "$major")
+mapfile -t packages <<< "$package_plan"
 exact=()
 for package in "${packages[@]}"; do
   available=$(apt-cache "${apt_options[@]}" madison "$package")

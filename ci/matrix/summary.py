@@ -23,7 +23,7 @@ def cell(value):
 
 text = "## Compatibility matrix\n\n| " + " | ".join(fields) + " |\n"
 text += "| " + " | ".join("---" for _ in fields) + " |\n"
-text += "".join("| " + " | ".join(cell(row[key]) for key in fields) + " |\n" for row in rows)
+text += "".join("| " + " | ".join(cell("" if row[key] is None else row[key]) for key in fields) + " |\n" for row in rows)
 if not rows:
     text += "\nNo observations: inspect acquisition/build logs and failed workflow steps.\n"
 (args.directory / "compatibility.md").write_text(text, encoding="utf-8")
