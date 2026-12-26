@@ -52,6 +52,13 @@ jobs:
         uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c # v1.13.0
         with:
           arch: x64
+      - name: Cache compiler objects and SDK downloads
+        uses: ./.github/actions/build-cache
+        with:
+          variant: release-${{ matrix.platform }}-Release-llvm-23.1.5-1
+          compiler: ${{ runner.os == 'Windows' && 'cl' || runner.os == 'macOS' && 'clang++' || 'g++' }}
+          container: ${{ matrix.container }}
+          sdk: 23.1.5-1-${{ matrix.platform }}
       - name: Prepare release identity (read-only)
         shell: bash
         run: python ci/release/release.py prepare
