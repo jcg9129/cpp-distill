@@ -94,9 +94,12 @@ and [binary publication 161442250](https://api.launchpad.net/1.0/ubuntu/+archive
 are the historical provenance references. This implementation rechecked indexes,
 not installed compiler identity or package signatures. APT authenticates signed
 metadata and package hashes at acquisition; drift availability independently
-verifies index digests/sizes and downloads/hashes all six exact packages. Both
-use the shared release-aware family and main/universe coverage. Other releases
-retain their nine-package plans. There is no version fallback.
+verifies index digests/sizes and downloads/hashes all exact packages in the
+shared acquisition plan. The initial six-package plan was insufficient with
+the later container runtime: the [closure repair](focal.md#focal-dependency-closure-repair-pr-174)
+locks 36 packages, including the GCC runtimes and libc headers/runtime, with
+additional Packages-index evidence. Other releases retain their nine-package
+plans. There is no version fallback.
 
 The [Docker Hub Ubuntu 20.04 tag API](https://hub.docker.com/v2/repositories/library/ubuntu/tags/20.04),
 read again on 2026-12-26, returns index
@@ -108,10 +111,12 @@ explicitly select linux/amd64. Availability verifies the index, amd64 child,
 config and layers using the existing image checker. These identify acquisition
 inputs, not UOJ's deployed build.
 
-The container's runtime packages may differ from the 2023 snapshot (including
-glibc patch level); APT may also resolve necessary runtime downgrades. The
+The container's original runtime packages differ from the 2023 snapshot; the
+focal closure now explicitly requests and verifies the necessary GCC/libc
+downgrades (see the repair above). The
 acquisition smoke records the **entire actual installed package set**, compiler
 banner/configuration/target, include search, libstdc++ date/release, glibc,
 C++20 draft value, PIE and fortify macros in `out/focal/acquisition.json`.
-The six compiler/development revisions and snapshot are locked; the dependency
-closure is recorded as evidence, without asserting a judge runtime match.
+The 36-package compiler dependency closure and snapshot are locked and verified;
+other image/bootstrap packages remain recorded as evidence, without asserting
+a judge runtime match.

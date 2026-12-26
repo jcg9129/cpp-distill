@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import ubuntu
+
 COMPILER = '/usr/bin/g++-10'
 
 
@@ -24,6 +26,12 @@ def evidence(output):
                        if line.startswith('#define ') and ' ' in line.removeprefix('#define '))
     if definitions.get('__cplusplus') != '201709L' or definitions.get('__STRICT_ANSI__') != '1':
         raise ValueError('wrong focal C++20 dialect identity')
+    packages = run(['dpkg-query', '-W', '-f=${binary:Package}=${Version}\n']).stdout.splitlines()
+    installed = {name.removesuffix(':amd64'): value for name, value in (p.split('=', 1) for p in packages)}
+    locked = ubuntu.package_versions('10', '20.04', '10.3.0-1ubuntu1~20.04')
+    for name, expected in locked.items():
+        if installed.get(name) != expected:
+            raise ValueError(f'wrong focal package: {name}={installed.get(name)}; expected {expected}')
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         executable = Path(temp) / 'smoke'
         run([COMPILER, '-std=c++20', '-O2', '-x', 'c++', '-', '-o', str(executable)],
@@ -40,9 +48,10 @@ def evidence(output):
                 macros={name: definitions.get(name) for name in (
                     '__cplusplus', '__STRICT_ANSI__', '__GLIBCXX__', '_GLIBCXX_RELEASE',
                     '__GLIBC__', '__GLIBC_MINOR__', '__PIE__', '_FORTIFY_SOURCE')},
-                # Entire installed set records base runtime + APT-resolved dependency
-                # closure; retained runtime patches remain an approximation.
-                packages=run(['dpkg-query', '-W', '-f=${binary:Package}=${Version}\n']).stdout.splitlines())
+                snapshot=ubuntu.snapshot('20.04')[1], locked_packages=locked,
+                # Retain the entire image/bootstrap set as well as the verified
+                # compiler closure; neither asserts a judge runtime match.
+                packages=packages)
     output.write_text(json.dumps(data, indent=2) + '\n')
 
 

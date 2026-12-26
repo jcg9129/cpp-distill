@@ -261,9 +261,11 @@ class FocalAvailabilityTests(unittest.TestCase):
         with patch('availability.tomllib.loads', return_value=fixture):
             tasks = availability.plan(['cses-gcc13-cpp23'])
         packages = [t for t in tasks if t['method'] == 'ubuntu']
-        self.assertEqual(len(packages), 6)
-        self.assertEqual({t['package'] for t in packages}, set(availability.ubuntu.packages('10', '20.04')))
-        self.assertTrue(all(t['codename'] == 'focal' and t['revision'] == '10.3.0-1ubuntu1~20.04' and
+        self.assertEqual(len(packages), 36)
+        versions = availability.ubuntu.package_versions('10', '20.04', '10.3.0-1ubuntu1~20.04')
+        self.assertEqual({t['package']: t['revision'] for t in packages}, versions)
+        self.assertEqual({t['source'] for t in packages}, {p + '=' + v for p, v in versions.items()})
+        self.assertTrue(all(t['codename'] == 'focal' and
                             t['url'] == 'https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/' for t in packages))
         image, = [t for t in tasks if t['method'] == 'image']
         self.assertEqual(image['digest'], matrix.UBUNTU_20_04.split('@')[1])

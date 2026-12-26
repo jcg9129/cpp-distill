@@ -34,28 +34,42 @@ deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.g
 EOF
 apt_options=(-o "Dir::Etc::sourcelist=$apt_work/sources.list"
              -o 'Dir::Etc::sourceparts=-' -o "Dir::State::lists=$apt_work/lists")
+install_options=()
+if [[ $release == 20.04 ]]; then
+  # The focal closure supplies exact versions, independently of image policy.
+  mkdir "$apt_work/preferences.d"
+  : > "$apt_work/preferences"
+  apt_options+=(-o "Dir::Etc::preferences=$apt_work/preferences"
+                -o "Dir::Etc::preferencesparts=$apt_work/preferences.d")
+  install_options+=(--no-remove)
+fi
 "${apt_command[@]}" "${apt_options[@]}" update -qq
-# Pin the GCC compiler/development package family together, so a newer runner
-# image cannot prevent apt from downgrading its already-installed dependencies.
-# Runtime packages remain the runner's versions; this is an approximate snapshot.
-# Python and availability use the same release-aware family (focal has no
-# x86-64 frontend split). Failure to produce a plan must stop before APT install.
-package_plan=$(python3 "$(dirname "$0")/ubuntu.py" "$release" --packages "$major")
-mapfile -t packages <<< "$package_plan"
-exact=()
-for package in "${packages[@]}"; do
+# Focal pins the complete compiler dependency closure, including co-versioned
+# GCC runtimes and libc headers/runtime. Other releases retain their nine pins.
+# Availability uses this same plan. A plan failure stops before APT install.
+package_plan=$(python3 "$(dirname "$0")/ubuntu.py" "$release" --package-versions "$major" "$revision")
+mapfile -t exact <<< "$package_plan"
+for spec in "${exact[@]}"; do
+  package=${spec%%=*}
+  expected=${spec#*=}
   available=$(apt-cache "${apt_options[@]}" madison "$package")
-  if ! awk -F '|' -v revision="$revision" '{gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 == revision) found=1} END {exit !found}' <<< "$available"; then
-    echo "Exact Ubuntu package unavailable in configured archive: $package=$revision (no fallback)" >&2
+  if ! awk -F '|' -v revision="$expected" '{gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 == revision) found=1} END {exit !found}' <<< "$available"; then
+    echo "Exact Ubuntu package unavailable in configured archive: $package=$expected (no fallback)" >&2
     exit 1
   fi
-  exact+=("$package=$revision")
 done
-"${apt_command[@]}" "${apt_options[@]}" install -y --no-install-recommends --allow-downgrades "${exact[@]}"
-for package in "${packages[@]}"; do
+"${apt_command[@]}" "${apt_options[@]}" install -y --no-install-recommends --allow-downgrades "${install_options[@]}" "${exact[@]}"
+for spec in "${exact[@]}"; do
+  package=${spec%%=*}
+  expected=${spec#*=}
   actual=$(dpkg-query -W -f='${Version}' "$package")
-  [[ $actual == "$revision" ]] || { echo "Installed package differs: $package=$actual; expected $revision" >&2; exit 1; }
+  [[ $actual == "$expected" ]] || { echo "Installed package differs: $package=$actual; expected $expected" >&2; exit 1; }
+  if [[ $release == 20.04 ]]; then printf '%s=%s\n' "$package" "$actual"; fi
 done
+if [[ $release == 20.04 ]]; then
+  actual=$(g++-10 -dumpfullversion)
+  [[ $actual == 10.3.0 ]] || { echo "Wrong focal compiler: $actual; expected 10.3.0" >&2; exit 1; }
+fi
 # Metadata only: capture this actual spelling in the snapshot as well.
 "g++-$major" -dumpfullversion -dumpversion
 "g++-$major" -dumpmachine

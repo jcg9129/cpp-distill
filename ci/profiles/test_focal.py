@@ -72,7 +72,9 @@ class FocalInfrastructureTests(unittest.TestCase):
             if argv[0] == 'getconf':
                 return subprocess.CompletedProcess(argv, 0, 'glibc 2.31\n', '')
             if argv[0] == 'dpkg-query':
-                return subprocess.CompletedProcess(argv, 0, 'g++-10=10.3.0-1ubuntu1~20.04\nlibc6=2.31-actual\n', '')
+                locked = evidence.ubuntu.package_versions('10', '20.04', '10.3.0-1ubuntu1~20.04')
+                return subprocess.CompletedProcess(argv, 0, ''.join(f'{p}:amd64={v}\n' for p, v in locked.items()) +
+                                                   'bootstrap-package=actual\n', '')
             return subprocess.CompletedProcess(argv, 0, '', '')
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             dest = Path(temp) / 'evidence.json'
@@ -83,10 +85,29 @@ class FocalInfrastructureTests(unittest.TestCase):
         self.assertEqual(data['macros']['__GLIBCXX__'], '20210408')
         self.assertEqual(data['macros']['__PIE__'], '2')
         self.assertIsNone(data['macros']['_FORTIFY_SOURCE'])
-        self.assertIn('libc6=2.31-actual', data['packages'])
+        self.assertIn('libc6:amd64=2.31-0ubuntu9.9', data['packages'])
+        self.assertIn('bootstrap-package=actual', data['packages'])
+        self.assertEqual(len(data['locked_packages']), 36)
+        self.assertEqual(data['snapshot'], '20230302T000000Z')
         self.assertEqual(data['glibc_runtime'], 'glibc 2.31')
         self.assertTrue(any('-o' in call for call in calls))
         self.assertTrue(all(call[0] == '/usr/bin/g++-10' for call in calls if '-std=c++20' in call))
+
+    def test_evidence_rejects_missing_or_newer_runtime_and_headers(self):
+        evidence = load('focal-evidence')
+        locked = evidence.ubuntu.package_versions('10', '20.04', '10.3.0-1ubuntu1~20.04')
+        for package in ('libgcc-s1', 'libstdc++6', 'libgomp1', 'libc6', 'libc6-dev', 'binutils'):
+            for value in (None, 'newer-image-version'):
+                installed = {**locked, package: value}
+                outputs = ['10.3.0', 'x86_64-linux-gnu',
+                           '#define __cplusplus 201709L\n#define __STRICT_ANSI__ 1\n',
+                           ''.join(f'{p}:amd64={v}\n' for p, v in installed.items() if v is not None)]
+                with self.subTest(package=package, value=value), tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                    dest = Path(temp) / 'evidence.json'
+                    with patch.object(evidence, 'run', side_effect=[subprocess.CompletedProcess([], 0, v, '') for v in outputs]):
+                        with self.assertRaisesRegex(ValueError, 'wrong focal package: ' + package.replace('+', r'\+')):
+                            evidence.evidence(dest)
+                    self.assertFalse(dest.exists())
 
     def test_python_origin_dependencies_must_exist_inside_the_prefix(self):
         audit = load('audit-host-python')
