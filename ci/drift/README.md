@@ -7,8 +7,8 @@ report job can write issues. Every external action is pinned to a commit.
 Python 3.12 and the standard library suffice for every `ci/drift` command.
 Workflow tests additionally use `pip install -r ci/drift/requirements-test.txt`
 for YAML parsing.
-All ten profile definitions, including SPOJ, have availability, reproduction
-and evidence coverage. Selection is derived from `data/judges/*.toml`; tests
+All eleven profile definitions, including Baekjoon and SPOJ, have availability,
+reproduction and evidence coverage. Selection is derived from `data/judges/*.toml`; tests
 require every shipped profile to have all three claims.
 
 `availability.py` enumerates **both** `snapshot_compiler` and `build` where
@@ -126,6 +126,17 @@ no match using only the user-supplied label. Research notes live in
 `data/judges/observations/spoj-observed-2026-12-26.md`, outside the digest-bound
 runtime observation protocol. This is an explicit unavailable watch, rather
 than omitting it (which would provide no evidence coverage or review issue).
+
+Baekjoon uses the same observation-only sentinel: acmicpc.net returns HTTP
+403 to automated clients and is never fetched by this watch. The user supplied
+the `C++23` option label and GCC 14.2.0 GNU-mode discovery notes, but no visible
+compile command. `compile_arguments` remains empty; inferred `-O2` is not
+published evidence. Its pinned official docker-library GCC image participates
+in availability and reproduction through the existing image acquisition path.
+Offline tests verify no fetch and no successful match, even for the label.
+See `data/judges/observations/baekjoon-observed-2026-12-26.md`; this research
+summary is separate from digest-bound runtime observations. The same four-week
+unavailable counter and 14-day manual-review deadline apply.
 
 ## Result artifacts and durable issue state
 

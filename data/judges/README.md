@@ -18,8 +18,9 @@ equal to its own profile name is allowed and claims that identifier once.
 Aliases track the newest supported GCC option. D6c adds `cses-gcc13-cpp23` (alias `cses`),
 `qoj-gcc15-cpp23` (aliases `qoj`, `ucup`), `kattis-gcc15-gnupp23` (alias `kattis`),
 `yukicoder-gcc16-cpp23` (alias `yukicoder`), `yukicoder-gcc16-gnupp23`
-(no alias), `library-checker-gcc15-cpp23` (alias `library-checker`) and
-`timus-gcc13-cpp23` (alias `timus`) and `spoj-gcc16-gnupp23` (alias `spoj`).
+(no alias), `library-checker-gcc15-cpp23` (alias `library-checker`),
+`timus-gcc13-cpp23` (alias `timus`), `spoj-gcc16-gnupp23` (alias `spoj`) and
+`baekjoon-gcc14-gnupp23` (aliases `baekjoon`, `boj`).
 Universal Cup (https://contest.ucup.ac/) runs QOJ 4.5.52 (footer checked
 2026-12-26). Its operator's [QOJ environment post](https://contest.ucup.ac/blog/221)
 redirects to `/blog/qingyu/blog/221` and matches https://qoj.ac/blog/221:
@@ -259,17 +260,81 @@ other host-dependent targets are rejected rather than sampled on this host.
 
 ## Research and CI
 
-The previous nine bundled profiles ship a snapshot and
+The previous ten bundled profiles ship a snapshot and
 `<name>-probe-expected.txt`. Codeforces, CSES, QOJ, Kattis, both yukicoder
-dialects, Library Checker and Timus are approximate; AtCoder has a reproduced
+dialects, Library Checker, SPOJ and Timus are approximate; AtCoder has a reproduced
 build. The per-judge provenance and caveats below are the maintainer record
 for the user README's profile table. A snapshot compiler's package, container,
 bottle or archive identity does not by itself identify the deployed judge build.
 The initial branch-capture status is historical; adding or replacing artifacts
 still requires the branch CI review described under **Adding a profile** below.
 
+Baekjoon (`baekjoon-gcc14-gnupp23`, aliases `baekjoon`, `boj`, reviewed
+2026-12-26) adds an eleventh profile, **approximate**, with its first CI capture
+pending. The user submitted `discover-compile-error.cpp` to problem 1000 with
+the **C++23** option: GCC 14.2.0, `__cplusplus=202302L`, GNU mode,
+libstdc++ 14 (`__GLIBCXX__=20240801`), glibc 2.39, x86_64 Linux, LP64,
+`__int128`, `__OPTIMIZE__` and `ONLINE_JUDGE` defined, `NDEBUG` undefined.
+No `_FORTIFY_SOURCE` or `__PIE__` was present: the observed compiler is
+unpatched upstream GCC, without distribution hardening defaults. No AVX2 or
+AVX-512 was observed; no `-march=native` is modelled. Ranges, format and print
+feature values were 202211L, 202110L and 202211L. These observations grant no
+additional reserved macro facts. The command is not visible; the profile uses
+`-O2 -DONLINE_JUDGE`, with **-O2 UNVERIFIED**, since `-O1` through `-O3` expose
+the same optimization macro. No unobserved flags are added.
+
+Snapshot acquisition reuses Library Checker's/Kattis's existing image path
+with official docker-library **gcc:14.2.0**, using exactly the index digest
+already pinned for `gcc-14` in
+[extensions.yml](../../.github/workflows/extensions.yml):
+`sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c`.
+The TOML records `docker.io/library/gcc@sha256:...` as snapshot provenance,
+with **no build identity claim**. The Debian image's glibc differs from the
+judge's 2.39. Boost is present on the judge but remains an external system-header
+dependency, as for SPOJ; no Boost inventory is invented. AC Library is absent.
+Only `libstdc++` and `glibc` are selected. Probe source/output budgets retain
+the unverified 60000-byte defaults.
+
+The **C++26** option was also observed with GCC 14.2.0, GNU mode and
+`__cplusplus=202400L`. It is deferred, as for QOJ: distill's audited A6 ADL
+registry ends at C++23. Full discovery notes are retained in
+[observations/baekjoon-observed-2026-12-26.md](observations/baekjoon-observed-2026-12-26.md).
+These research notes are not a digest-bound runtime `--judge-check` match.
+acmicpc.net returns HTTP 403 to automated clients; no page was fetched. The
+`manual_observation` watch makes **no request** and always reports **evidence
+unavailable**, retaining the four-week unavailable window and 14-day manual-review
+deadline. The excerpt is attributed to the user, and `compile_arguments = []`
+records an unseen command, not a judge command without flags. No HTML fixture,
+numeric language ID or successful extraction is invented.
+
+Before release, dispatch **profiles.yml** with
+`profiles = baekjoon-gcc14-gnupp23`. Review artifact
+`snapshot-baekjoon-gcc14-gnupp23` and import
+`baekjoon-gcc14-gnupp23-predefined.txt` and
+`baekjoon-gcc14-gnupp23-probe-expected.txt` byte for byte into this directory.
+The run also emits `baekjoon-gcc14-gnupp23-library.json` (capture evidence,
+not a committed baseline) and a regeneration marker. Finalize the TOML before
+capture: comments bind the probe digest. No generated files or placeholders
+are created locally. Until import, bundled catalog/lookups and their unit/CLI
+tests fail on the missing snapshot; the all-profile drift reproduction test
+cannot read the shipped pair.
+
+The affected CTest entries are `unit`, `library_macros`,
+`library_macros_clang`, `library_macros_differential`, `resolver_clang`,
+`resolver_differential` and `cli_options`. The affected Python test is
+`ci/drift/test_reproduction.py::ReproductionTests::test_all_shipped_outputs_are_compared_including_timus`.
+Keep these checks enabled; import the CI artifacts to satisfy them.
+
+Then dispatch **library.yml** with no inputs. It already calls `profiles: all`
+and requires `profile-baekjoon-gcc14-gnupp23` through the derived matrix.
+Review `library-generated/library.json` and `library-evidence.json`, and import
+only `library.json` byte for byte to `data/library/library.json`. The generation
+job's `--check` reports a diff until that complete baseline is imported.
+Generated snapshots, probe expectations and the library baseline come only
+from CI; none are edited or generated locally.
+
 SPOJ (`spoj-gcc16-gnupp23`, alias `spoj`, reviewed 2026-12-26) adds a tenth
-profile, **approximate**, with its first CI capture pending. The user observed
+profile, **approximate**, with its CI capture now imported. The user observed
 the label **C++23 (gcc 16.2 c++23)** through a compile-error discovery program:
 `__VERSION__=16.2.0`, `__cplusplus=202302L`, `__STRICT_ANSI__` undefined.
 Thus the profile uses **gnu++23** despite the label. Observed libstdc++ 16
@@ -783,7 +848,7 @@ comparisons are skipped when target binaries cannot run here.
 
 The optional strict-schema TOML integer keys `probe_source_bytes` and
 `probe_output_bytes` each accept 1024 through 16777216 inclusive. Both default
-to **60000 bytes**. Codeforces, AtCoder, QOJ, Kattis, SPOJ and Timus currently use this conservative
+to **60000 bytes**. Codeforces, AtCoder, QOJ, Kattis, Baekjoon, SPOJ and Timus currently use this conservative
 fallback: no published source/output limit has been established here, and these
 values are not claims about those judges' limits. An override must cite the
 judge's published limit in a comment. Probe output has a conservative static
@@ -901,12 +966,12 @@ their name and digest match.
 The serialized [profile maintenance workflow](../../.github/workflows/drift.yml)
 checks evidence and complete artifact downloads weekly, and regenerates profiles
 from a cold start monthly. Dispatch can select claims and full profile names.
-All ten profile definitions, including SPOJ, participate in availability,
+All eleven profile definitions, including Baekjoon and SPOJ, participate in availability,
 reproduction and evidence checks. Timus availability downloads the complete
 pinned WinLibs zip and verifies its SHA-256 without extraction or compiler
 execution. Monthly reproduction compares both Timus outputs byte for byte,
 and its evidence watch compares the published Russian C/C++ help page.
-SPOJ uses the explicit observation-only unavailable watch described above.
+Baekjoon and SPOJ use the explicit observation-only unavailable watches described above.
 Issues named `drift: <profile>: evidence|availability|reproduction` describe
 separate claims: deployment/listing facts, obtainability with digest verification,
 and byte equality with both shipped snapshot and probe output. Shared host

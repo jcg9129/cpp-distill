@@ -512,6 +512,16 @@ judge build identity remains unknown. Boost on the default include path is an
 external system-header dependency, not an installed-package schema field:
 `libraries` selects only the existing libstdc++/glibc A1 inventories.
 
+Baekjoon uses the official docker-library `gcc:14.2.0` image, pinned to the
+same index digest as `.github/workflows/extensions.yml`, through the existing
+image acquisition path used by Library Checker and Kattis. The observed
+compiler is unpatched upstream GCC 14.2.0 without implicit hardening macros.
+The Debian image's glibc differs from the observed 2.39, so the profile remains
+approximate with no `build` identity. Boost is an external system-header
+dependency, as for SPOJ; only libstdc++/glibc A1 inventories are selected.
+The command is unseen and `-O2` remains unverified. Baekjoon's `C++26` option
+is deferred, as for QOJ, because the audited A6 ADL registry ends at C++23.
+
 **Snapshot** (P2-3): the macro state at the first token of an empty source
 under `-x c++ -std=<std> <flags>` (macro operations included, in order),
 recorded per name with its provenance: compiler builtin, startup header
@@ -622,6 +632,8 @@ option (user: "most recent compiler, most features"). The QOJ profile also serve
 Universal Cup (`ucup`), which uses the same QOJ software and environment.
 SPOJ's `spoj` alias selects `spoj-gcc16-gnupp23`: the observed C++23 label
 uses GNU mode (`__STRICT_ANSI__` undefined), rather than ISO `c++23`.
+Baekjoon's `baekjoon` and `boj` aliases select `baekjoon-gcc14-gnupp23`,
+the observed `C++23` option in GNU mode.
 Aliases move between releases; full names are the way to pin.
 Every run prints `judge: <selector> -> <resolved name>` on stderr, the report
 records it, and release notes list alias moves. Resolution is deterministic:
@@ -730,13 +742,14 @@ for four consecutive weekly windows becomes a manual-review issue with a
 deadline; it is never silently green.
 
 An observation-only source without an authentic fetched page baseline uses
-the `manual_observation` extractor (SPOJ, 2026-12-26). It performs no fetch
-and always returns `evidence unavailable`, entering the same four-window
+the `manual_observation` extractor (Baekjoon and SPOJ, 2026-12-26). It performs
+no fetch and always returns `evidence unavailable`, entering the same four-window
 manual-review path and 14-day deadline. Its excerpt is attributed to the user,
 and empty compile arguments mean the command was not observed, not an empty
 judge command. No synthetic page fixtures or successful matches are invented.
 Replace this sentinel with a page parser only after reviewing authentic source
 text and fixtures; a runner's potential HTTP 200 alone cannot establish facts.
+Baekjoon reports HTTP 403 to automated clients; its watch never fetches acmicpc.net.
 
 **Availability.** Every pinned artifact is fully downloaded (registry index,
 selected child manifest and blobs for images) and its digest verified; Ubuntu
@@ -3297,7 +3310,7 @@ rendezvous-timeout tests retain their intentional waits.
 | D3 | Pruning: data model, keep rules, ADL registry, rendering, static and rendering invariants, report; the D3 pruning cases and checker-limit tests of §6, with execution comparisons in the test runner (D3-2-6); corpus measurement of kept bytes per rule |
 | D4 | `--verify-run` in the CLI, the remaining checker tests, caide case port, compatibility matrix |
 | D5 | Fixes from the corpus; release workflow, README, licenses, first tagged release |
-| D6 | §4.3.1: profile names and aliases, judge probe and check; new profiles for Library Checker, yukicoder, Luogu, Kattis, CSES, QOJ, SPOJ and Timus |
+| D6 | §4.3.1: profile names and aliases, judge probe and check; new profiles for Library Checker, yukicoder, Luogu, Kattis, CSES, QOJ, Baekjoon, SPOJ and Timus |
 | later | Repair loop; macro pruning; record member pruning; finer name matching; removing more operator families once a rule is proven |
 
 ## 8. Carried over and rejected

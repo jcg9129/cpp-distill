@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       profiles:
-        description: all, or comma-separated full names (codeforces-gcc14-cpp23, atcoder-gcc15-gnupp23, cses-gcc13-cpp23, qoj-gcc15-cpp23, kattis-gcc15-gnupp23, library-checker-gcc15-cpp23, spoj-gcc16-gnupp23, timus-gcc13-cpp23, yukicoder-gcc16-cpp23, yukicoder-gcc16-gnupp23)
+        description: all, or comma-separated full names (baekjoon-gcc14-gnupp23, codeforces-gcc14-cpp23, atcoder-gcc15-gnupp23, cses-gcc13-cpp23, qoj-gcc15-cpp23, kattis-gcc15-gnupp23, library-checker-gcc15-cpp23, spoj-gcc16-gnupp23, timus-gcc13-cpp23, yukicoder-gcc16-cpp23, yukicoder-gcc16-gnupp23)
         default: all
         required: true
 permissions:

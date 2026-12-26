@@ -14,6 +14,7 @@ from winlibs import PROVENANCE as WINLIBS_PROVENANCE
 
 KATTIS_IMAGE = 'docker.io/kattis/judge-cpp@sha256:453998e7fefcf47fb86c094be4718f2986c0af3e7a079c7bd5696a60929d514d'
 LIBRARY_CHECKER_IMAGE = 'docker.io/library/gcc@sha256:3ae15afe768b06d0c0fe088d822ba5f8045c26630bdacc8d8e7713cf5d8e7289'
+BAEKJOON_IMAGE = 'docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c'
 
 
 class SnapshotTests(unittest.TestCase):
@@ -137,6 +138,59 @@ predefined = "fixture-predefined.txt"
             self.assertTrue(any(args[-1].endswith('probe.cpp') for args in calls))
             with self.assertRaisesRegex(ValueError, 'provenance'):
                 capture(profile, 'g++-15', 'image=' + KATTIS_IMAGE)
+
+    def test_baekjoon_image_gnu23_flags_and_approximate_metadata(self):
+        original = ROOT / 'data/judges/baekjoon-gcc14-gnupp23.toml'
+        profile = tomllib.loads(original.read_text())
+        self.assertEqual(profile['alias'], ['baekjoon', 'boj'])
+        self.assertEqual(profile['predefined'], original.stem + '-predefined.txt')
+        self.assertEqual(profile['libraries'], ['libstdc++', 'glibc'])
+        self.assertEqual(profile['link'], [])
+        for key in ('build', 'inert', 'probe_source_bytes', 'probe_output_bytes'):
+            self.assertNotIn(key, profile)
+        # Reuse the repository's existing official gcc:14.2.0 index pin.
+        extensions = (ROOT / '.github/workflows/extensions.yml').read_text()
+        self.assertIn('gcc:14.2.0@' + BAEKJOON_IMAGE.split('@')[1], extensions)
+        calls = []
+
+        def compiler_run(compiler, *args):
+            calls.append(args)
+            self.assertEqual(compiler, '/synthetic/g++')
+            if args[0] == '-dumpfullversion':
+                return '14.2.0'
+            if args[0] == '-dumpmachine':
+                return 'x86_64-linux-gnu'
+            if args[0] == '--version':
+                return 'g++ (synthetic docker-library fixture) 14.2.0'
+            self.assertEqual(args[:5], ('-x', 'c++', '-std=gnu++23', '-O2', '-DONLINE_JUDGE'))
+            if args[-1].endswith('probe.cpp'):
+                return ''.join(f'DISTILL_PROBE_{i} 1\n' for i in range(len(data('builtins', 'gcc-14.2'))))
+            definitions = ('#define __GNUC__ 14\n#define __GNUC_MINOR__ 2\n#define __GNUC_PATCHLEVEL__ 0\n'
+                           '#define __cplusplus 202302L\n#define __OPTIMIZE__ 1\n')
+            command = '#define ONLINE_JUDGE 1\n'
+            if '-dD' in args:
+                return '# 0 "<built-in>"\n' + definitions + '# 0 "<command-line>"\n' + command
+            return definitions + command
+
+        with tempfile.TemporaryDirectory(dir='.') as temp, \
+                patch('snapshot.shutil.which', return_value='/synthetic/g++'), \
+                patch('snapshot.run', side_effect=compiler_run), \
+                patch('snapshot.cpu_values') as cpus:
+            path = Path(temp) / original.name
+            # Synthetic protocol output only; never create shipped snapshots.
+            path.write_text(original.read_text().replace(profile['predefined'], 'capture.txt'))
+            output = capture(path, 'g++').read_text()
+            self.assertIn('# snapshot-compiler: image=' + BAEKJOON_IMAGE, output)
+            self.assertIn('# build: none\n# reproduced: no', output)
+            self.assertIn('# std: gnu++23\n# builtin-registry: gcc-14.2\n# native-model: none', output)
+            self.assertIn('# flag: -O2\n# flag: -DONLINE_JUDGE', output)
+            self.assertIn('# command-operation #define ONLINE_JUDGE 1', output)
+            for name in ('__STRICT_ANSI__', '_FORTIFY_SOURCE', '__PIE__', '__AVX2__', '__AVX512F__'):
+                self.assertNotIn('#define ' + name + ' ', output)
+            self.assertTrue(any(args[-1].endswith('probe.cpp') for args in calls))
+            cpus.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                capture(path, 'g++', 'image=' + BAEKJOON_IMAGE)
 
     def test_library_checker_image_native_capture_and_host_regression(self):
         original = ROOT / 'data/judges/library-checker-gcc15-cpp23.toml'
@@ -514,7 +568,11 @@ predefined = "fixture-predefined.txt"
 
     def test_matrix_selection_builds_and_bad_input(self):
         rows = matrix()['include']
-        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'spoj-gcc16-gnupp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23'})
+        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'baekjoon-gcc14-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'spoj-gcc16-gnupp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23'})
+        self.assertEqual(matrix('baekjoon-gcc14-gnupp23')['include'][0],
+                         dict(profile='baekjoon-gcc14-gnupp23', version='14.2.0', runner='ubuntu-24.04',
+                              build='', compiler='image=' + BAEKJOON_IMAGE,
+                              acquisition='image', container=BAEKJOON_IMAGE, cxx='g++', native=False))
         self.assertEqual(matrix('spoj-gcc16-gnupp23')['include'][0],
                          dict(profile='spoj-gcc16-gnupp23', version='16.2.0', runner='ubuntu-24.04',
                               build='', compiler='package=ubuntu-26.10:g++-16=16.2.0-3ubuntu1',
@@ -567,7 +625,12 @@ predefined = "fixture-predefined.txt"
         self.assertEqual(all_jobs['runner_matrix']['include'],
                          matrix('atcoder-gcc15-gnupp23,codeforces-gcc14-cpp23,cses-gcc13-cpp23,timus-gcc13-cpp23,yukicoder-gcc16-cpp23,yukicoder-gcc16-gnupp23')['include'])
         self.assertTrue(all('container' not in row for row in all_jobs['runner_matrix']['include']))
-        self.assertEqual(all_jobs['container_matrix'], matrix('kattis-gcc15-gnupp23,library-checker-gcc15-cpp23,qoj-gcc15-cpp23,spoj-gcc16-gnupp23'))
+        self.assertEqual(all_jobs['container_matrix'], matrix('baekjoon-gcc14-gnupp23,kattis-gcc15-gnupp23,library-checker-gcc15-cpp23,qoj-gcc15-cpp23,spoj-gcc16-gnupp23'))
+        baekjoon_only = job_matrices('baekjoon-gcc14-gnupp23')
+        self.assertFalse(baekjoon_only['has_runner'])
+        self.assertTrue(baekjoon_only['has_container'])
+        self.assertEqual(baekjoon_only['runner_matrix'], {'include': []})
+        self.assertEqual(baekjoon_only['container_matrix'], matrix('baekjoon-gcc14-gnupp23'))
         spoj_only = job_matrices('spoj-gcc16-gnupp23')
         self.assertFalse(spoj_only['has_runner'])
         self.assertEqual(spoj_only['container_matrix'], matrix('spoj-gcc16-gnupp23'))
