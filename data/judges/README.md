@@ -681,17 +681,14 @@ path), review the two uploaded artifacts, and commit them byte for byte to the
 same branch before opening the PR, recording the run URL. Never edit the TOML
 after capture without regenerating: the expected output binds its digest.
 
-The 2026-12-26 QOJ alias/source update changes the v1 content digest. Its shipped
-`qoj-gcc15-cpp23-probe-expected.txt` still binds the previous TOML and must be
-recaptured by dispatching `.github/workflows/profiles.yml` on the updated branch
-with `profiles = qoj-gcc15-cpp23`. Review and import both files from the
-`snapshot-qoj-gcc15-cpp23` artifact byte for byte and record the run URL here.
-The snapshot facts/argv are unchanged; the expected probe headers and manifests
-bind the new digest. Do not patch those headers locally. Until CI recapture,
-`judge_probe_shipped_expected_outputs_match_current_generator` fails for QOJ,
-QOJ `--judge-check` rejects the old expectation, and drift reproduction reports
-a difference in the probe expectation. The TOML digest excludes watch files
-and expected outputs; no other generated source file needs an alias-only update.
+The 2026-12-26 QOJ alias/source update changes the v1 content digest. Its
+`qoj-gcc15-cpp23-probe-expected.txt` was recaptured by profiles.yml run
+https://github.com/jcg9129/cpp-distill/actions/runs/51940422933 (branch
+`ucup-alias`, `profiles = qoj-gcc15-cpp23`) and imported byte for byte from the
+`snapshot-qoj-gcc15-cpp23` artifact: only the digest-bound DPROBE/PART headers
+and END checksums changed; `qoj-gcc15-cpp23-predefined.txt` is byte-identical.
+The TOML digest excludes watch files and expected outputs; no other generated
+source file needs an alias-only update.
 
 All jobs upload snapshots for review; they never commit or publish changes.
 Bundled snapshots are validated by embedded-profile tests. The four
