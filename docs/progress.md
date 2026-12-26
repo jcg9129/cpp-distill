@@ -63,34 +63,37 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 
 ## Current state (2026-12-26)
 
-main is at cd0a866 (#165); unreleased since v0.3.0: #164 (L1c data import for
-MSYS2 mingw-w64 package rebuilds: crt/headers `-2`, gcc 16.2.0-8; facts
-unchanged) and #165 (policy D3e-1: GCC `noinline`, `cold`, `flatten` and
-argument-free `malloc` no longer disable pruning; nested attributes disable).
-v0.3.0 (2026-12-06) is the first release with the
-changes below; v0.2.0 (2026-12-04) shipped D3f, A16, A18, A19 and the speed
-and shortening options.
+main is at 1bd0cfc (#173). v0.4.0 is being prepared with the changes below,
+merged since v0.3.0 (2026-12-06):
 
-Merged since v0.2.0 (each through Codex soundness review; reviews under
-`docs/reviews/`):
-
-- #156: qualified dependent names `C<args>::name` resolve only to `C`'s
-  members (friend `operator>>`/`<<` over-reach in atl).
-- #157: L1c form A witness paths for positive library macro facts (GCC 13
-  `<chrono>`/`<format>` → `__cpp_lib_to_chars`); A9 gains the token-pasting
-  sentence; regenerated `library.json` (only unknown→known facts).
-- #158: CTAD Stage 1, CTAD argument provenance and the D3h argument-count
-  rule; A6 widened (library never spells a user name).
-- #159: CTAD Stage 2, policy D3j `arity-dead-guides`
-  (`--no-assume=arity-dead-guides`).
-- #160: per-member portability of user class template specializations.
-- #161: standard integer typedefs, `char` and `std::string` identity in
-  portable conditions (positive option allowlist, standard-library
-  provenance); closes a constrained-template soundness gap.
-- #162: A20 `requirement-bounded-operations` recorded as shelved (sound
-  version gains 0 B on atl; code on branch `a20-requirement-bounded`).
-- Also #152 (test timeout), #154/#155 (drift: per-profile reproduction,
-  Codeforces mpfr re-lock).
+- #164: L1c data import for MSYS2 mingw-w64 package rebuilds (crt/headers
+  `-2`, gcc 16.2.0-8); library facts unchanged.
+- #165: policy D3e-1 permits GCC `noinline`, `cold`, `flatten` and
+  argument-free `malloc` on function declarations without disabling pruning.
+  Nested attributes, `malloc(deallocator)`, statement forms and `hot` still
+  disable pruning.
+- #166/#167: recorded atl `edac5c0` sweeps and the D3e-1 result; identified
+  `euler-tour-tree-basic` as a GCC 13 incompatibility (see measurements below).
+- #168: profiles accept multiple aliases; new `ucup` alias selects
+  `qoj-gcc15-cpp23`. No existing bundled alias moved since v0.3.0.
+- #169: SPOJ `spoj-gcc16-gnupp23` (alias `spoj`), approximate Ubuntu 26.10
+  GCC 16.2.0 snapshot; CI-produced predefined macros, probe expectation and
+  L1c library facts imported.
+- #170: judge round 2 documentation for SPOJ, Universal Cup and observed
+  UOJ/Baekjoon environments, plus research on further judges.
+- #171: Baekjoon `baekjoon-gcc14-gnupp23` (aliases `baekjoon`, `boj`),
+  approximate upstream GCC 14.2.0 image snapshot; CI-produced predefined
+  macros, probe expectation and L1c library facts imported. Both new judge
+  profiles lack exact judge build identities and remain approximate;
+  Baekjoon's `C++26` option is deferred, as for QOJ.
+- #172: GCC 10.3 foundations: audited registry of 15 special builtins and
+  recognition of its `__cplusplus=201709L` as nominal C++20 with
+  `-std=c++20`/`gnu++20` (including `2a` aliases). Unreviewed pruning and
+  portability gates remain closed for GCC 10; no GCC 10 judge profile,
+  acquisition, A1 inventory or L1c data ships yet.
+- #173: CI compiler-object caching with sccache, SHA256-verified LLVM SDK
+  download caching and a docs-only fast path that preserves required check
+  names; resolver phase timings added.
 
 The fallback ladder is: pruned → pruned without A16, A18, A19 and D3j → flat.
 
