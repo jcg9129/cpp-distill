@@ -251,3 +251,50 @@ class SignedPackageTests(unittest.TestCase):
         for path in ('/absolute', '../escape', 'pool/../../escape', 'https://bad.test/x', 'pool/a?x'):
             with self.assertRaises(ValueError):
                 availability.relative(path)
+
+
+class FocalAvailabilityTests(unittest.TestCase):
+    def test_exact_focal_family_and_container_are_checked_without_profile_activation(self):
+        import matrix
+        fixture = dict(compiler={'version': '10.3.0'}, triple='x86_64-linux-gnu',
+                       snapshot_compiler={'package': 'ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04'})
+        with patch('availability.tomllib.loads', return_value=fixture):
+            tasks = availability.plan(['cses-gcc13-cpp23'])
+        packages = [t for t in tasks if t['method'] == 'ubuntu']
+        self.assertEqual(len(packages), 6)
+        self.assertEqual({t['package'] for t in packages}, set(availability.ubuntu.packages('10', '20.04')))
+        self.assertTrue(all(t['codename'] == 'focal' and t['revision'] == '10.3.0-1ubuntu1~20.04' and
+                            t['url'] == 'https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/' for t in packages))
+        image, = [t for t in tasks if t['method'] == 'image']
+        self.assertEqual(image['digest'], matrix.UBUNTU_20_04.split('@')[1])
+
+    def test_focal_main_and_universe_sha256_indexes(self):
+        helper = AvailabilityTests()
+        base = 'https://snapshot.test/ubuntu/time/'
+        data = b'synthetic focal GCC 10 deb'
+        record = ('Package: g++-10\nVersion: 10.3.0-1ubuntu1~20.04\nArchitecture: amd64\n'
+                  'Filename: pool/universe/g/gcc-10/exact.deb\nSHA256: ' + sha(data).split(':')[1] +
+                  '\nSize: ' + str(len(data)) + '\n').encode()
+        indexes = {'main': lzma.compress(b''), 'universe': lzma.compress(record)}
+        release = 'SHA256:\n' + ''.join(' ' + sha(payload).split(':')[1] + ' ' + str(len(payload)) +
+                                       ' ' + component + '/binary-amd64/Packages.xz\n'
+                                       for component, payload in indexes.items())
+        mapping = {base + 'pool/universe/g/gcc-10/exact.deb': data}
+        for suite in ('focal', 'focal-updates', 'focal-security'):
+            mapping[base + 'dists/' + suite + '/Release'] = release.encode()
+            for component, payload in indexes.items():
+                mapping[base + 'dists/' + suite + '/' + component + '/binary-amd64/Packages.xz'] = payload
+        task = dict(url=base, codename='focal', package='g++-10', revision='10.3.0-1ubuntu1~20.04')
+        seen, network = helper.router(mapping)
+        with network:
+            availability.ubuntu_package(task, {})
+        self.assertEqual(set(seen), set(mapping))
+        for url in (base + 'pool/universe/g/gcc-10/exact.deb',
+                    base + 'dists/focal-updates/universe/binary-amd64/Packages.xz'):
+            _, network = helper.router({**mapping, url: mapping[url] + b'X'})
+            with network, self.assertRaises(IntegrityError):
+                availability.ubuntu_package(task, {})
+
+
+if __name__ == '__main__':
+    unittest.main()

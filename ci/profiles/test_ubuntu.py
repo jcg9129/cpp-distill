@@ -35,3 +35,29 @@ class UbuntuTests(unittest.TestCase):
         self.assertEqual(ubuntu.components('stonking'), ('main', 'universe'))
         self.assertEqual(ubuntu.components('resolute'), ('main',))
         self.assertEqual(len(set(ubuntu.packages('16'))), 9)
+
+
+class FocalTests(unittest.TestCase):
+    def test_six_package_family_and_snapshot(self):
+        self.assertEqual(ubuntu.snapshot('20.04'), ('focal', '20230302T000000Z'))
+        self.assertEqual(ubuntu.components('focal'), ('main', 'universe'))
+        self.assertEqual(set(ubuntu.packages('10', '20.04')), {
+            'g++-10', 'gcc-10', 'cpp-10', 'gcc-10-base', 'libstdc++-10-dev', 'libgcc-10-dev'})
+        for major in ('11', '12', '13'):
+            with self.assertRaisesRegex(ValueError, 'audited'):
+                ubuntu.packages(major, '20.04')
+        for release, major in [('24.04', '13'), ('26.04', '15'), ('26.10', '16')]:
+            self.assertEqual(ubuntu.packages(major, release), ubuntu.packages(major))
+
+    def test_installer_uses_the_shared_plan(self):
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, str(ROOT / 'ci/profiles/ubuntu.py'),
+                                 '20.04', '--packages', '10'], capture_output=True, text=True,
+                                check=True, timeout=30)
+        self.assertEqual(result.stdout.splitlines(), ubuntu.packages('10', '20.04'))
+        installer = (ROOT / 'ci/profiles/install-ubuntu.sh').read_text()
+        self.assertIn('--packages "$major"', installer)
+        self.assertNotIn('packages=("g++-$major"', installer)
+        self.assertIn('signed-by=', installer)
+        self.assertIn('no fallback', installer)

@@ -9,8 +9,8 @@ LOCK = Path(__file__).with_name('ubuntu-snapshots.txt')
 
 def components(codename):
     # Stonking's GCC 16 frontends/development packages live in universe;
-    # gcc-16-base is in main. Older profile compilers are entirely in main.
-    return ('main', 'universe') if codename == 'stonking' else ('main',)
+    # gcc-16-base is in main. Focal also splits GCC 10 across both components.
+    return ('main', 'universe') if codename in ('focal', 'stonking') else ('main',)
 
 
 def snapshot(release, lock=LOCK):
@@ -25,7 +25,12 @@ def snapshot(release, lock=LOCK):
     return codename, timestamp
 
 
-def packages(major):
+def packages(major, release=None):
+    if release == '20.04':
+        if str(major) != '10':
+            raise ValueError('only GCC 10 is audited for focal acquisition')
+        return [f'{p}-{major}' for p in ('g++', 'gcc', 'cpp')] + [
+            f'gcc-{major}-base', f'libstdc++-{major}-dev', f'libgcc-{major}-dev']
     return [p.format(m=major) for p in (
         'g++-{m}', 'gcc-{m}', 'cpp-{m}', 'gcc-{m}-base',
         'g++-{m}-x86-64-linux-gnu', 'gcc-{m}-x86-64-linux-gnu',
@@ -42,6 +47,10 @@ def parse(provenance):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('release')
+    parser.add_argument('--packages', metavar='MAJOR')
     args = parser.parse_args()
     codename, timestamp = snapshot(args.release)
-    print(codename, timestamp)
+    if args.packages:
+        print(*packages(args.packages, args.release), sep='\n')
+    else:
+        print(codename, timestamp)

@@ -42,7 +42,7 @@ def plan(selected):
                 release, major, revision = ubuntu.parse(compiler)
                 codename, timestamp = ubuntu.snapshot(release)
                 base = f'https://snapshot.ubuntu.com/ubuntu/{timestamp}/'
-                for package in ubuntu.packages(major):
+                for package in ubuntu.packages(major, release):
                     add(name, package + '=' + revision, base, 'ubuntu', codename=codename, package=package, revision=revision)
             elif compiler.startswith('image='):
                 image = compiler.removeprefix('image=docker.io/')
