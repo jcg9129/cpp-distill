@@ -57,13 +57,17 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | A16 discarded-arms (D3g) | done (#139–#142, #146): dead `if constexpr` arms replaced by tripwires; portable-condition classifier, argument provenance, target-equal facts, CWG2518 gate |
 | A18 constrained-out constructors (D3h) | done (#144, #145, #147): constructors whose requires-clause is unsatisfied in every specialization are removed, with a class-scope tripwire |
 | A19 never-instantiated bodies (D3i) | done (#148–#150): template bodies never instantiated become `{static_assert(false);throw;}`; constexpr bodies only for C++23+ judges |
-| CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | Stage 1 merged (#158, 59ecdff); Stage 2 in review on branch `ctad-stage2` (D3j arity-dead deduction guides) |
+| CTAD Stage 1/2 (D3g/D3h CTAD, D3j) | done: Stage 1 (#158), Stage 2 (#159, D3j arity-dead deduction guides) |
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
-| GCC code-generation attributes (policy D3e-1) | implemented on branch `gnu-codegen-attributes` (2026-12-25): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable |
+| GCC code-generation attributes (policy D3e-1) | done (#165, 2026-12-26): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable; an attribute nested in another attribute's tokens disables |
 
-## Current state (2026-12-06)
+## Current state (2026-12-26)
 
-main is at 5d74223 (#162). v0.3.0 (2026-12-06) is the first release with the
+main is at cd0a866 (#165); unreleased since v0.3.0: #164 (L1c data import for
+MSYS2 mingw-w64 package rebuilds: crt/headers `-2`, gcc 16.2.0-8; facts
+unchanged) and #165 (policy D3e-1: GCC `noinline`, `cold`, `flatten` and
+argument-free `malloc` no longer disable pruning; nested attributes disable).
+v0.3.0 (2026-12-06) is the first release with the
 changes below; v0.2.0 (2026-12-04) shipped D3f, A16, A18, A19 and the speed
 and shortening options.
 
@@ -95,6 +99,23 @@ and run ok; table `~/.persist/handoff/atl-main-7439159/summary.tsv`): total
 4,331,807 B; the 23 realistic problems total 1,294,109 B, 5 under 49,152
 (largest: composition-of-formal-power-series 72,084,
 dynamic-tree-vertex-set-path-composite 71,376, down from 84,670 at v0.2.0).
+
+atl `edac5c0` (2026-12-25, 74 commits after 7439159; CSES, x86_64, `short`;
+tables `~/.persist/handoff/atl-main-edac5c0/summary.tsv` for v0.3.0, sweep
+51832615048, and `~/.persist/handoff/atl-edac5c0-d3e1/summary.tsv` for #165,
+sweep 51872108003). With v0.3.0, 25 of 170 examples fell back to flat (total
+8,753,361 B): atl's new `[[gnu::noinline, gnu::cold]]`, `gnu::malloc` and
+`gnu::flatten` were unsupported. With #165, 169 of 170 are pruned and run ok,
+total 6,576,993 B, 107 under 49,152; the 23 realistic problems total
+1,471,812 B, 4 under 49,152 (largest: dynamic-tree-vertex-set-path-composite
+96,087, dynamic-tree-subtree-add-subtree-sum 85,465). The remaining growth is
+atl's: the 135 examples pruned in both v0.3.0 sweeps grew 16.95% (none shrank)
+with the same binary, and the graph examples (atl graph rewrite #53–#102) are
+2–4× their baseline (lca-path-sum 20,433 → 81,703; in it only 12 declarations
+are kept for a source directive, e.g. the `#if defined(__GNUC__)` around an
+attribute). `euler-tour-tree-basic` does not compile with GCC 13 (private
+`n_` used in `atl_assert` in `assign_parents`, euler_tour_tree_core.hpp:592):
+an atl bug for the atl side, not a distill failure.
 The atl library is shrunk by a separate session; sweeps use atl main and
 temporary `sweep/*` branches deleted after each run.
 
@@ -103,9 +124,11 @@ statement macros in D3i bodies (≤0.25 KB); `is_ready_made` specializations
 (<1 KB); constrained-template portability when its own constraints are
 portable (atl side resolved it in #49).
 
-Open items: 18 drift issues (#71–#79, #114–#122) are verified green by drift
-runs 47401604977 and 47460735776 and need closing by the user (the repo token
-cannot write issues).
+Open items: drift issues #114–#122 (library, all nine profiles) come from the
+MSYS2 rebuilds imported in #164; close them after the next green Profile
+maintenance run. #71–#79 were closed by the user on 2026-12-25. The repo
+token cannot write issues (`closeIssue`/`addComment` are refused), so closing
+stays with the user.
 
 ## D1 findings (2026-11-15)
 
@@ -787,7 +810,7 @@ C-linkage statics, mangled alias targets and the counter.
 
 **caide comparison (2026-11-24).** The user's caide fork (`a8b990b`, public at
 github.com/jcg9129-cp/caide-cpp-inliner, branch `personal/master`) ran on the
-same 126 examples in CI (branch `caide-compare`, run 45360241444, not merged).
+same 126 examples in CI (branch `caide-compare`, run 45360241444, not merged; branch deleted 2026-12-25 at 61e030a).
 With its own verification all 126 pass, but 37 fall back to the unpruned
 inline; with `--no-verify` 36 outputs fail to compile. Where caide's pruning
 succeeds (89 examples) it is smaller than distill compact before D3f in every
