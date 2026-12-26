@@ -147,7 +147,7 @@ TEST(profile_embedded_shipped_codeforces_snapshot) {
   CHECK(hasInclude.activeSpecialBuiltin());
 }
 TEST(profile_approximate_identity_absence_and_derived_constants) {
-  for (const auto* selector : {"qoj", "cses", "codeforces", "spoj", "timus"}) {
+  for (const auto* selector : {"qoj", "cses", "codeforces", "baekjoon", "spoj", "timus"}) {
     auto loaded = lookupProfile(selector); CHECK(loaded.ok()); if (!loaded.ok()) continue;
     const auto& p = loaded.value(); CHECK(!p.reproduced);
     for (const auto* name : {"_MSC_VER", "_MSC_FULL_VER", "_MSC_BUILD", "_M_X64", "_M_AMD64", "_M_IX86",
@@ -621,6 +621,38 @@ TEST(profile_yukicoder_gcc16_synthetic_snapshots_and_dialects) {
     CHECK(!load(replace(snapshot, bottle, bottle.substr(0, bottle.size() - 1) + "a")).ok());
   }
 }
+TEST(profile_baekjoon_synthetic_observations_do_not_widen_approximate_facts) {
+  const std::string file = "baekjoon-gcc14-gnupp23.toml";
+  const auto text = embeddedProfileFiles().at(file);
+  // In-memory protocol fixture only, as for yukicoder/Timus. No generated
+  // Baekjoon file is written; the shipped pair must come from profiles.yml.
+  std::string snapshot = "# distill-snapshot: 1\n# compiler-path: /synthetic/g++\n"
+      "# compiler-version: synthetic GCC 14.2.0\n# gcc-version: 14.2.0\n"
+      "# dumpmachine: x86_64-linux-gnu\n# profile-triple: x86_64-linux-gnu\n"
+      "# build: none\n# snapshot-compiler: image=docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c\n"
+      "# reproduced: no\n# std: gnu++23\n# builtin-registry: gcc-14.2\n# native-model: none\n"
+      "# flag: -O2\n# flag: -DONLINE_JUDGE\n# end-header\n"
+      "#define __GNUC__ 14\n#define __GNUC_MINOR__ 2\n#define __GNUC_PATCHLEVEL__ 0\n"
+      "#define __cplusplus 202302L\n#define __x86_64__ 1\n#define __linux__ 1\n"
+      "#define __OPTIMIZE__ 1\n"
+      "# command-operation #define ONLINE_JUDGE 1\n";
+  for (const auto& n : specialBuiltins({CompilerFamily::gcc, 14, 2, 0}))
+    snapshot += "# state " + n + " defined-unknown special-builtin\n# probe " + n + " defined\n";
+  const auto loaded = parseProfile(text, file, [&](const auto& path) -> Result<std::string> {
+    if (path.filename() == "baekjoon-gcc14-gnupp23-predefined.txt") return snapshot;
+    return Error{"no synthetic expected output"};
+  });
+  CHECK(loaded.ok()); if (!loaded.ok()) return;
+  const auto& p = loaded.value();
+  CHECK(!p.build); CHECK(!p.reproduced); CHECK(p.dialect.gnu);
+  CHECK_EQ(p.initialState("__STRICT_ANSI__").state, MacroState::undefined);
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").provenance.front(), FactOrigin::commandOperation);
+  for (const auto* n : {"_FORTIFY_SOURCE", "__PIE__", "__OPTIMIZE__", "__AVX2__", "__AVX512F__"})
+    CHECK_EQ(p.initialState(n).state, MacroState::unknown);
+  CHECK(!p.snapshotFacts.contains("_FORTIFY_SOURCE"));
+  CHECK(!p.snapshotFacts.contains("__PIE__"));
+  CHECK_EQ(p.aliases, (std::vector<std::string>{"baekjoon", "boj"}));
+}
 TEST(profile_spoj_synthetic_observations_do_not_widen_approximate_facts) {
   const std::string file = "spoj-gcc16-gnupp23.toml";
   const auto text = embeddedProfileFiles().at(file);
@@ -847,7 +879,8 @@ TEST(profile_names_and_optional_alias_schema) {
 TEST(profile_full_names_aliases_and_selection_line) {
   for (const auto& [alias, name] : {std::pair{"codeforces", "codeforces-gcc14-cpp23"}, {"atcoder", "atcoder-gcc15-gnupp23"},
                                   {"qoj", "qoj-gcc15-cpp23"}, {"ucup", "qoj-gcc15-cpp23"},
-                                  {"spoj", "spoj-gcc16-gnupp23"}}) {
+                                  {"spoj", "spoj-gcc16-gnupp23"}, {"baekjoon", "baekjoon-gcc14-gnupp23"},
+                                  {"boj", "baekjoon-gcc14-gnupp23"}}) {
     auto shortName = lookupProfile(alias), fullName = lookupProfile(name);
     CHECK(shortName.ok()); CHECK(fullName.ok()); if (!shortName.ok() || !fullName.ok()) continue;
     CHECK_EQ(shortName.value().name, name);
@@ -922,6 +955,7 @@ TEST(profile_list_all_aliases) {
   CHECK(listing.find("qoj-gcc15-cpp23\tqoj,ucup\tbundled\t") != listing.npos);
   CHECK(listing.find("codeforces-gcc14-cpp23\tcodeforces\tbundled\t") != listing.npos);
   CHECK(listing.find("yukicoder-gcc16-gnupp23\t-\tbundled\t") != listing.npos);
+  CHECK(listing.find("baekjoon-gcc14-gnupp23\tbaekjoon,boj\tbundled\t") != listing.npos);
   CHECK(listing.find("spoj-gcc16-gnupp23\tspoj\tbundled\t") != listing.npos);
 }
 TEST(profile_cses_bundled_approximate_snapshot) {
@@ -951,6 +985,45 @@ TEST(profile_qoj_bundled_approximate_snapshot) {
   CHECK_EQ(p.initialState("__cplusplus").definition->replacement, "202302L");
   CHECK_EQ(p.initialState("__unlisted_reserved").state, MacroState::unknown);
   CHECK_EQ(p.probeSourceBytes, 60000u); CHECK_EQ(p.probeOutputBytes, 60000u);
+}
+TEST(profile_baekjoon_bundled_approximate_snapshot) {
+  CHECK(embeddedProfileFiles().contains("baekjoon-gcc14-gnupp23.toml"));
+  CHECK(embeddedProfileFiles().contains("baekjoon-gcc14-gnupp23-predefined.txt"));
+  CHECK(embeddedProfileFiles().contains("baekjoon-gcc14-gnupp23-probe-expected.txt"));
+  const auto alias = lookupProfile("baekjoon"), full = lookupProfile("baekjoon-gcc14-gnupp23");
+  CHECK(alias.ok()); CHECK(full.ok()); if (!alias.ok() || !full.ok()) return;
+  const auto boj = lookupProfile("boj");
+  CHECK(boj.ok()); if (!boj.ok()) return;
+  CHECK_EQ(boj.value().provenance.contentDigest, full.value().provenance.contentDigest);
+  const auto& p = alias.value();
+  CHECK_EQ(p.name, "baekjoon-gcc14-gnupp23");
+  CHECK_EQ(p.aliases, (std::vector<std::string>{"baekjoon", "boj"}));
+  CHECK_EQ(p.provenance.contentDigest, full.value().provenance.contentDigest);
+  CHECK(!p.reproduced); CHECK(!p.build); CHECK(p.snapshot); CHECK(p.probeExpected.has_value());
+  CHECK(p.snapshotCompiler.has_value());
+  if (p.snapshotCompiler) {
+    CHECK_EQ(p.snapshotCompiler->first, "image");
+    CHECK_EQ(p.snapshotCompiler->second, "docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c");
+    CHECK_EQ(p.snapshotMetadata.snapshotCompiler, "image=" + p.snapshotCompiler->second);
+  }
+  CHECK_EQ(p.compiler.major, 14); CHECK_EQ(p.compiler.minor, 2); CHECK_EQ(p.compiler.patch, 0);
+  CHECK_EQ(p.triple, "x86_64-linux-gnu");
+  CHECK_EQ(p.dialect.name, "gnu++23"); CHECK(p.dialect.gnu);
+  CHECK_EQ(p.flags, (std::vector<std::string>{"-O2", "-DONLINE_JUDGE"}));
+  CHECK(p.link.empty()); CHECK(p.inert.empty());
+  CHECK_EQ(p.libraries, (std::vector<std::string>{"libstdc++", "glibc"}));
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").state, MacroState::known);
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").definition->replacement, "1");
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").provenance.front(), FactOrigin::commandOperation);
+  CHECK_EQ(p.initialState("__cplusplus").definition->replacement, "202302L");
+  CHECK_EQ(p.initialState("__STRICT_ANSI__").state, MacroState::undefined);
+  // Observed hardening, library versions and CPU features stay unknown;
+  // the user observation does not widen approximate-snapshot permission.
+  for (const auto* n : {"__OPTIMIZE__", "_FORTIFY_SOURCE", "__PIE__", "__GLIBCXX__",
+                        "__AVX2__", "__AVX512F__", "__unlisted_reserved"})
+    CHECK_EQ(p.initialState(n).state, MacroState::unknown);
+  CHECK_EQ(p.probeSourceBytes, 60000u); CHECK_EQ(p.probeOutputBytes, 60000u);
+  CHECK_EQ(p.provenance.updated, "2026-12-26");
 }
 TEST(profile_spoj_bundled_approximate_snapshot) {
   CHECK(embeddedProfileFiles().contains("spoj-gcc16-gnupp23.toml"));
@@ -1026,13 +1099,14 @@ TEST(profile_list_columns_and_order) {
   CHECK(list.find("codeforces-gcc14-cpp23\tcodeforces\tbundled\tapproximate\t2026-11-15\t\"Codeforces") != std::string::npos);
   CHECK(list.find("mingw-gcc14-cpp23\t-\tuser " + quotedPath(temp.path / "mingw-gcc14-cpp23.toml") + "\tapproximate\t2026-11-15\t\"Synthetic MinGW fixture\"\t-\n") != std::string::npos);
   CHECK(list.find("qoj-gcc15-cpp23\tqoj,ucup\tbundled\tapproximate\t2026-11-17\t\"QOJ") != std::string::npos);
+  CHECK(list.find("baekjoon-gcc14-gnupp23\tbaekjoon,boj\tbundled\tapproximate\t2026-12-26\t\"Baekjoon") != std::string::npos);
   CHECK(list.find("spoj-gcc16-gnupp23\tspoj\tbundled\tapproximate\t2026-12-26\t\"SPOJ") != std::string::npos);
   CHECK(list.find("kattis-gcc15-gnupp23\tkattis\tbundled\tapproximate\t2026-11-17\t\"Kattis") != std::string::npos);
   CHECK(list.find("library-checker-gcc15-cpp23\tlibrary-checker\tbundled\tapproximate\t2026-11-17\t\"Library Checker") != std::string::npos);
   CHECK(list.find("timus-gcc13-cpp23\ttimus\tbundled\tapproximate\t2026-11-17\t\"Timus") != std::string::npos);
   CHECK(list.find("yukicoder-gcc16-cpp23\tyukicoder\tbundled\tapproximate\t2026-11-17\t\"yukicoder") != std::string::npos);
   CHECK(list.find("yukicoder-gcc16-gnupp23\t-\tbundled\tapproximate\t2026-11-17\t\"yukicoder") != std::string::npos);
-  const auto count = 11;
+  const auto count = 12;
   CHECK_EQ(std::count(list.begin(), list.end(), '\n'), count);
   catalog.value().profiles.back().description = "Line 1\nLine 2\tmore";
   const auto escaped = renderProfileList(catalog.value());

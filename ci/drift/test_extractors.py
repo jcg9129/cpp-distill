@@ -177,6 +177,29 @@ class ExtractorTests(unittest.TestCase):
                 self.assertIn('-std=' + profile['std'] if source['extractor'] != 'qoj' else '-std=c++XX', args)
                 self.assertNotIn('/blob/01fa3c', source['url'])
 
+    def test_baekjoon_observation_never_fetches_or_claims_a_page_match(self):
+        source = next(s for s in SOURCES if s['profile'] == 'baekjoon-gcc14-gnupp23')
+        self.assertEqual(source['kind'], 'deployment')
+        self.assertEqual(source['extractor'], 'manual_observation')
+        self.assertEqual(source['url'], 'https://www.acmicpc.net/language/info')
+        self.assertEqual(source['expected']['language_id'], 'C++23')
+        self.assertEqual(source['expected']['language_label'], 'C++23')
+        self.assertEqual(source['expected']['compile_arguments'], [])
+        self.assertIn('problem 1000, discover-compile-error.cpp', source['excerpt'])
+
+        def forbidden(*args, **kwargs):
+            self.fail('Baekjoon manual observation attempted a fetch')
+
+        status, detail = inspect(source, forbidden)
+        self.assertEqual(status, 'evidence unavailable')
+        self.assertIn('no fetch attempted', detail)
+        # User-reported text cannot validate a deployment or unseen command.
+        extractor = importlib.import_module('extractors.manual_observation')
+        from evidence import EvidenceUnavailable
+        for payload in (b'', b'C++23'):
+            with self.assertRaises(EvidenceUnavailable):
+                extractor.extract(payload, {'status': 200})
+
     def test_spoj_observation_never_fetches_or_claims_a_page_match(self):
         source = next(s for s in SOURCES if s['profile'] == 'spoj-gcc16-gnupp23')
         self.assertEqual(source['kind'], 'deployment')

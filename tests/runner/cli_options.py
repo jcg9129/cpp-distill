@@ -368,6 +368,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
         rows = [line.split('\t') for line in result.stdout.splitlines()]
         expected = [
             ['atcoder-gcc15-gnupp23', 'atcoder', 'bundled'],
+            ['baekjoon-gcc14-gnupp23', 'baekjoon,boj', 'bundled'],
             ['codeforces-gcc14-cpp23', 'codeforces', 'bundled']]
         expected.append(['cses-gcc13-cpp23', 'cses', 'bundled'])
         expected.append(['kattis-gcc15-gnupp23', 'kattis', 'bundled'])

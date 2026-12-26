@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# User-observed 2026-12-26 on acmicpc.net, problem 1000, via
+# discover-compile-error.cpp. Option label: "C++23"; __cplusplus=202302L
+# and undefined __STRICT_ANSI__ establish GNU mode: std is gnu++23.
+# __VERSION__=14.2.0, _GLIBCXX_RELEASE=14, __GLIBCXX__=20240801,
+# glibc 2.39, x86_64 Linux, LP64, __int128; ONLINE_JUDGE defined,
+# __OPTIMIZE__ defined, NDEBUG undefined. No _FORTIFY_SOURCE or __PIE__;
+# the observed compiler is unpatched upstream GCC, not a distro package.
+# No AVX2/AVX-512 observed; no -march=native is modelled.
+# ranges=202211L, format=202110L, print=202211L. Observations never
+# become reserved facts. Boost is present but is an external system-header
+# dependency, not an A1 inventory selected by libraries; no AC Library.
+# No visible compile command. UNVERIFIED: -O2 specifically;
+# -O1 through -O3 all define __OPTIMIZE__. Do not invent further flags.
+# The observed "C++26" option (GCC 14.2.0, __cplusplus=202400L, GNU mode)
+# is deferred: distill's audited A6 ADL registry ends at C++23, as for QOJ.
+name = "baekjoon-gcc14-gnupp23"
+alias = ["baekjoon", "boj"]
+description = "Baekjoon C++23 (GCC 14.2.0, GNU mode), approximate image snapshot"
+# UNVERIFIED exact vendor spelling; CI records actual -dumpmachine.
+triple = "x86_64-linux-gnu"
+compiler = { family = "gcc", version = "14.2.0" }
+std = "gnu++23"
+flags = ["-O2", "-DONLINE_JUDGE"]
+link = []
+# APPROXIMATE, no build: official docker-library gcc:14.2.0 provides
+# upstream GCC without distro hardening defaults. Reuse the exact index
+# digest already pinned in .github/workflows/extensions.yml (gcc-14).
+# This is snapshot provenance only: the Debian image's glibc differs from
+# the judge's 2.39; exact judge build and Boost version remain unknown.
+snapshot_compiler = { image = "docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c" }
+libraries = ["libstdc++", "glibc"]
+# Produced only by profiles.yml, together with -probe-expected.txt.
+predefined = "baekjoon-gcc14-gnupp23-predefined.txt"
+# docker-library GCC uses plain g++.
+check = ["g++", "g++-14"]
+# UNVERIFIED source/output limits and custom-test protocol availability:
+# retain the 60000-byte defaults. Compilation-error discovery is not a
+# --judge-check runtime protocol match; do not record one as such.
+updated = "2026-12-26"
+# Automated access returns HTTP 403; context URLs only, never fetched here.
+sources = [
+  "https://www.acmicpc.net/language/info",
+  "https://www.acmicpc.net/problem/1000",
+  "https://hub.docker.com/v2/repositories/library/gcc/tags/14.2.0",
+]

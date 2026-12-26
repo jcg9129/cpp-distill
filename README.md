@@ -228,6 +228,7 @@ check can reject that candidate. See [report details](docs/design.md#49-report).
 | Full name | Alias | Judge | Compiler | Standard | Status |
 | --- | --- | --- | --- | --- | --- |
 | `atcoder-gcc15-gnupp23` | `atcoder` | AtCoder | GCC 15.2.0 | `gnu++23` | Reproduced |
+| `baekjoon-gcc14-gnupp23` | `baekjoon`, `boj` | Baekjoon | GCC 14.2.0 | `gnu++23` | Approximate |
 | `codeforces-gcc14-cpp23` | `codeforces` | Codeforces | GCC 14.2.0 | `c++23` | Approximate |
 | `cses-gcc13-cpp23` | `cses` | CSES | GCC 13.3.0 | `c++23` | Approximate |
 | `kattis-gcc15-gnupp23` | `kattis` | Kattis | GCC 15.2.0 | `gnu++23` | Approximate |
@@ -279,8 +280,9 @@ distill --judge-probe codeforces --part 1/8 > probe.cpp
 distill --judge-check codeforces part*.txt --record observations
 ```
 
-Bundled profiles use `<name>-probe-expected.txt`. SPOJ's initial CI capture is
-pending; import its snapshot and expectation before release. `--judge-check` validates
+Bundled profiles use `<name>-probe-expected.txt`. Baekjoon's initial CI capture is
+pending; import its snapshot and expectation before release. Its `C++26` option
+is deferred, as for QOJ: the audited A6 ADL registry ends at C++23. `--judge-check` validates
 complete part manifests, headers, counts and checksums, then reports matches, mismatches,
 missing, extra and unsupported facts with checked/skipped counts. It exits 0 only when
 nothing failed. Missing expectations (e.g. in a user profile) explicitly fail.

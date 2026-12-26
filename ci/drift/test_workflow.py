@@ -97,7 +97,7 @@ class PlanningTests(unittest.TestCase):
         code = '\n'.join(line[10:] for line in code.splitlines())
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             output = Path(directory) / 'output'
-            for selection in ('cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
+            for selection in ('baekjoon-gcc14-gnupp23', 'cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
                 with self.subTest(selection=selection):
                     output.write_text('')
                     env = dict(os.environ, PROFILES=selection, GITHUB_OUTPUT=str(output))
@@ -114,6 +114,12 @@ class PlanningTests(unittest.TestCase):
                         timus = next(row for row in matrices if row['profile'] == 'timus-gcc13-cpp23')
                         self.assertEqual(timus['acquisition'], 'winlibs')
                         self.assertEqual(timus['runner'], 'windows-2025')
+                    if selection in ('baekjoon-gcc14-gnupp23', 'all'):
+                        boj = next(row for row in matrices if row['profile'] == 'baekjoon-gcc14-gnupp23')
+                        self.assertEqual(boj['acquisition'], 'image')
+                        self.assertEqual(boj['cxx'], 'g++')
+                        self.assertFalse(boj['native'])
+                        self.assertEqual(boj['container'], 'docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c')
                     if selection in ('spoj-gcc16-gnupp23', 'all'):
                         spoj = next(row for row in matrices if row['profile'] == 'spoj-gcc16-gnupp23')
                         self.assertEqual(spoj['acquisition'], 'ubuntu')

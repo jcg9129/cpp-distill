@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# User-observed 2026-12-26, not fetched page content. The compile command
+# is not visible; compile_arguments is deliberately empty, NOT a claim
+# that the judge has no flags. Inferred -O2 must not become evidence.
+# No numeric form ID known; language_id is the user-reported display label.
+# acmicpc.net returns HTTP 403 to automated clients. manual_observation
+# makes NO request and always reports evidence unavailable, even if a
+# future runner could fetch the URL. Do not fetch acmicpc.net here.
+# Four adjacent weekly windows trigger the existing manual-review deadline.
+# Replace with a real parser and authentic fixtures after human page review.
+schema = 1
+
+[[sources]]
+id = "baekjoon-observation"
+url = "https://www.acmicpc.net/language/info"
+kind = "deployment"
+extractor = "manual_observation"
+excerpt = "User observation on acmicpc.net, problem 1000, discover-compile-error.cpp, 2026-12-26: C++23; __VERSION__=14.2.0; __cplusplus=202302L; __STRICT_ANSI__ undefined. No fetched page baseline; see data/judges/observations/baekjoon-observed-2026-12-26.md."
+[sources.expected]
+language_id = "C++23"
+compiler_family = "gcc"
+compiler_version = "14.2.0"
+compile_arguments = []
+runtime_notes = ["user-observed x86_64 Linux, LP64, __int128"]
+library_notes = ["user-observed libstdc++ 14, __GLIBCXX__=20240801, glibc 2.39", "Boost present; no AC Library", "ranges 202211L, format 202110L, print 202211L"]
+language_label = "C++23"
