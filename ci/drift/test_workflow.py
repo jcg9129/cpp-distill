@@ -147,6 +147,14 @@ class FocalWorkflowTests(unittest.TestCase):
             for job in workflow['jobs'].values():
                 for step in job.get('steps', []):
                     if 'uses' in step:
+                        if step['uses'].startswith('./'):
+                            # In-repo composite action: its own external uses must be pinned.
+                            local = yaml.safe_load((ROOT / step['uses'] / 'action.yml').read_text())
+                            inner = [s['uses'] for s in local['runs']['steps'] if 'uses' in s]
+                            self.assertTrue(inner)
+                            for u in inner:
+                                self.assertRegex(u, r'@[0-9a-f]{40}$')
+                            continue
                         self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
         runner = (ROOT / 'ci/profiles/in-focal.sh').read_text()
         self.assertIn('--compiler /usr/bin/g++-10', runner)
