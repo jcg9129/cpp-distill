@@ -113,9 +113,13 @@ atl's: the 135 examples pruned in both v0.3.0 sweeps grew 16.95% (none shrank)
 with the same binary, and the graph examples (atl graph rewrite #53–#102) are
 2–4× their baseline (lca-path-sum 20,433 → 81,703; in it only 12 declarations
 are kept for a source directive, e.g. the `#if defined(__GNUC__)` around an
-attribute). `euler-tour-tree-basic` does not compile with GCC 13 (private
-`n_` used in `atl_assert` in `assign_parents`, euler_tour_tree_core.hpp:592):
-an atl bug for the atl side, not a distill failure.
+attribute). `euler-tour-tree-basic` fails distill's baseline build with the
+CSES judge's GCC 13 (the unmodified example, before any distill change):
+GCC 13 rejects the member `n_` inside the disabled `atl_assert`'s `sizeof` in
+the generic lambda of `assign_parents` (euler_tour_tree_core.hpp:592). The
+same example compiles with GCC 15, GCC 16 and Clang 22, and atl supports only
+GCC 15+/Clang 22+, so this is a GCC 13 incompatibility, not a distill or atl
+bug; an atl workaround is the atl side's choice.
 The atl library is shrunk by a separate session; sweeps use atl main and
 temporary `sweep/*` branches deleted after each run.
 
