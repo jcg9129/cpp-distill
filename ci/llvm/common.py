@@ -54,6 +54,25 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def verified_download(url, path, expected):
+    """Reuse only bytes matching a freshly fetched release checksum.
+
+    A missing, partial or corrupt cache entry is a normal download miss. Never
+    trust cached checksums, extracted SDKs, or a cache action's hit indicator.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and sha256(path) == expected:
+        print(f"Verified SDK cache hit: {path.name}", flush=True)
+        return path
+    with urllib.request.urlopen(url, timeout=120) as response, path.open("wb") as output:
+        shutil.copyfileobj(response, output, 1024 * 1024)
+    if sha256(path) != expected:
+        path.unlink()
+        raise RuntimeError(f"SHA256 mismatch: {path.name}")
+    return path
+
+
 def release(version):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?", version):
         raise ValueError("Invalid LLVM version")

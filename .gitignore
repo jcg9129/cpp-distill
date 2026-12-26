@@ -3,6 +3,7 @@
 
 # Local checks and CI outputs
 .checks/
+.ci-cache/
 __pycache__/
 /build/
 /build-measure/
