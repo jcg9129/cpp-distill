@@ -232,7 +232,7 @@ check can reject that candidate. See [report details](docs/design.md#49-report).
 | `cses-gcc13-cpp23` | `cses` | CSES | GCC 13.3.0 | `c++23` | Approximate |
 | `kattis-gcc15-gnupp23` | `kattis` | Kattis | GCC 15.2.0 | `gnu++23` | Approximate |
 | `library-checker-gcc15-cpp23` | `library-checker` | Library Checker | GCC 15.2.0 | `c++23` | Approximate |
-| `qoj-gcc15-cpp23` | `qoj` | QOJ | GCC 15.2.0 | `c++23` | Approximate |
+| `qoj-gcc15-cpp23` | `qoj`, `ucup` | QOJ / Universal Cup | GCC 15.2.0 | `c++23` | Approximate |
 | `timus-gcc13-cpp23` | `timus` | Timus | GCC 13.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-cpp23` | `yukicoder` | yukicoder | GCC 16.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-gnupp23` | — | yukicoder | GCC 16.2.0 | `gnu++23` | Approximate |
@@ -241,7 +241,9 @@ Use `--judge codeforces-gcc14-cpp23` to pin a compiler option. Full names never
 change meaning; aliases track the newest supported GCC option and may move in
 later releases (moves belong in release notes). Each selection prints
 `judge: <selector> -> <resolved name>` on stderr. Reports also record selector,
-resolved name, origin and SHA-256 profile content digest.
+resolved name, origin and SHA-256 profile content digest. Profiles accept
+`alias = "qoj"` or multiple aliases such as `alias = ["qoj", "ucup"]`;
+`--judge ucup` selects the QOJ environment used by Universal Cup.
 
 User profiles live in `$XDG_CONFIG_HOME/distill/judges` (when absolute), otherwise
 `~/.config/distill/judges`, or `%APPDATA%\distill\judges` on Windows. Names use
@@ -249,7 +251,7 @@ User profiles live in `$XDG_CONFIG_HOME/distill/judges` (when absolute), otherwi
 rename free-form names from 0.1.0. User names/aliases shadow identical bundled identifiers
 with a warning on every run. User collisions are errors; every user `.toml` is validated
 on lookup. A selector containing a path separator or ending in `.toml` loads directly.
-`--judge list` needs no compile command: it shows name, alias (`-` if absent), origin
+`--judge list` needs no compile command: it shows name, all aliases (comma-separated, `-` if absent), origin
 (with user path), reproduced/approximate, updated date, description and latest stored
 observation for that profile digest (`-` if absent).
 

@@ -372,18 +372,18 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
         expected.append(['cses-gcc13-cpp23', 'cses', 'bundled'])
         expected.append(['kattis-gcc15-gnupp23', 'kattis', 'bundled'])
         expected.append(['library-checker-gcc15-cpp23', 'library-checker', 'bundled'])
-        expected.append(['qoj-gcc15-cpp23', 'qoj', 'bundled'])
+        expected.append(['qoj-gcc15-cpp23', 'qoj,ucup', 'bundled'])
         expected.append(['timus-gcc13-cpp23', 'timus', 'bundled'])
         expected.append(['yukicoder-gcc16-cpp23', 'yukicoder', 'bundled'])
         expected.append(['yukicoder-gcc16-gnupp23', '-', 'bundled'])
         check(len(rows) == len(expected) and all(len(row) == 7 and row[6] == '-' for row in rows), rows)
         check([row[:3] for row in rows] == expected, rows)
         for name, alias, _ in expected:
-            for selector in ((alias, name) if alias != '-' else (name,)):
+            for selector in ([*alias.split(','), name] if alias != '-' else [name]):
                 result = judge_run(selector, compile=True)
                 check(result.returncode == 1 and 'rejected option' in result.stderr, result.stderr)
                 check(f'judge: {selector} -> {name}\n' in result.stderr, result.stderr)
-        profile = ("name = 'custom-gcc14-cpp23'\nalias = 'codeforces'\ndescription = 'CLI fixture'\n"
+        profile = ("name = 'custom-gcc14-cpp23'\nalias = ['custom', 'codeforces']\ndescription = 'CLI fixture'\n"
                    "triple = 'x86_64-w64-mingw32'\ncompiler = { family = 'gcc', version = '14.2.0' }\n"
                    "std = 'c++23'\nflags = []\nlibraries = ['mingw-w64']\ncheck = []\n"
                    "updated = '2026-11-16'\nsources = ['https://example.org/fixture']\n")
@@ -394,7 +394,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
             check('judge: codeforces -> custom-gcc14-cpp23\n' in result.stderr, result.stderr)
         for alias in ('codeforces', 'custom-gcc14-cpp23'):
             other = profile.replace("name = 'custom-gcc14-cpp23'", "name = 'other-gcc14-cpp23'")
-            other = other.replace("alias = 'codeforces'", f"alias = '{alias}'")
+            other = other.replace("alias = ['custom', 'codeforces']", f"alias = ['other', '{alias}']")
             (judges / 'other-gcc14-cpp23.toml').write_text(other, encoding='utf-8')
             result = judge_run('list')
             check(result.returncode == 1 and 'identifier collision' in result.stderr, result.stderr)

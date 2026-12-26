@@ -50,6 +50,15 @@ class ExtractorTests(unittest.TestCase):
                 with self.subTest(profile=source['profile'], source=source['id'], variant=variant):
                     self.assertEqual(self.check(source, fixture(source, variant).read_bytes()), expected)
 
+    def test_ucup_reuses_qoj_facts_and_handles_article_redirect(self):
+        qoj = next(s for s in SOURCES if s['profile'] == 'qoj-gcc15-cpp23' and s['id'] == 'qoj')
+        ucup = next(s for s in SOURCES if s['profile'] == 'qoj-gcc15-cpp23' and s['id'] == 'ucup')
+        self.assertEqual(ucup['url'], 'https://contest.ucup.ac/blog/221')
+        self.assertEqual(ucup['extractor'], 'qoj')
+        self.assertEqual(ucup['expected'], qoj['expected'])
+        metadata = {'url': 'https://contest.ucup.ac/blog/qingyu/blog/221'}
+        self.assertEqual(self.check(ucup, fixture(qoj, 'current').read_bytes(), metadata), 'same facts')
+
     def test_missing_required_fields(self):
         changes = {
             'atcoder': ('コンパイルコマンド', 'missing field'),

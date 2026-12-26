@@ -9,12 +9,24 @@ letters/digits separated by hyphens; the major is positive. `c++23` becomes
 that would otherwise collide. Full names pin a compiler option and never change
 meaning. The shipped names are `codeforces-gcc14-cpp23` and
 `atcoder-gcc15-gnupp23`, with optional `alias = "codeforces"` and
-`alias = "atcoder"`, respectively. Aliases use nonempty `[a-z0-9-]+` strings and
-track the newest supported GCC option. D6c adds `cses-gcc13-cpp23` (alias `cses`),
-`qoj-gcc15-cpp23` (alias `qoj`), `kattis-gcc15-gnupp23` (alias `kattis`),
+`alias = "atcoder"`, respectively. The optional `alias` key accepts either a
+single string or a nonempty string array, for example `alias = ["qoj", "ucup"]`.
+Every alias must match `[a-z0-9-]+`; duplicates within a profile are rejected.
+Omit the key for no aliases. Arrays preserve declaration order, and all aliases
+individually follow the namespace, collision and shadowing rules below. An alias
+equal to its own profile name is allowed and claims that identifier once.
+Aliases track the newest supported GCC option. D6c adds `cses-gcc13-cpp23` (alias `cses`),
+`qoj-gcc15-cpp23` (aliases `qoj`, `ucup`), `kattis-gcc15-gnupp23` (alias `kattis`),
 `yukicoder-gcc16-cpp23` (alias `yukicoder`), `yukicoder-gcc16-gnupp23`
 (no alias), `library-checker-gcc15-cpp23` (alias `library-checker`) and
 `timus-gcc13-cpp23` (alias `timus`).
+Universal Cup (https://contest.ucup.ac/) runs QOJ 4.5.52 (footer checked
+2026-12-26). Its operator's [QOJ environment post](https://contest.ucup.ac/blog/221)
+redirects to `/blog/qingyu/blog/221` and matches https://qoj.ac/blog/221:
+GCC 15.2.0 with the same C++ standard options and compile flags. Thus `ucup`
+selects the same approximate QOJ profile; the existing snapshot caveats apply.
+The evidence watch reuses the QOJ extractor for this identical article format.
+
 QOJ's published C++26 option is deferred:
 the audited A6 ADL name registry ends at C++23 and disables pruning for C++26.
 The profile schema, dialect model and standard header/macro inventories accept
@@ -36,7 +48,9 @@ A user name (the TOML filename stem) or alias overrides the identical bundled
 identifier and emits a warning on every catalog-based run. Shadowing is per
 identifier: overriding an alias leaves the bundled full name available unless
 that identifier is also overridden. The list includes each bundled and user
-profile, including shadowed entries, distinguished by origin. Explicit TOML
+profile, including shadowed entries, distinguished by origin. `--judge list`
+shows all aliases comma-separated in declaration order in its alias column
+(`-` if absent). Explicit TOML
 paths load directly, without consulting the catalog.
 
 Every profile selection prints `judge: <selector> -> <resolved name>` to stderr.
@@ -666,6 +680,18 @@ dispatch `profiles.yml` on that branch for the new profile (it loads the TOML by
 path), review the two uploaded artifacts, and commit them byte for byte to the
 same branch before opening the PR, recording the run URL. Never edit the TOML
 after capture without regenerating: the expected output binds its digest.
+
+The 2026-12-26 QOJ alias/source update changes the v1 content digest. Its shipped
+`qoj-gcc15-cpp23-probe-expected.txt` still binds the previous TOML and must be
+recaptured by dispatching `.github/workflows/profiles.yml` on the updated branch
+with `profiles = qoj-gcc15-cpp23`. Review and import both files from the
+`snapshot-qoj-gcc15-cpp23` artifact byte for byte and record the run URL here.
+The snapshot facts/argv are unchanged; the expected probe headers and manifests
+bind the new digest. Do not patch those headers locally. Until CI recapture,
+`judge_probe_shipped_expected_outputs_match_current_generator` fails for QOJ,
+QOJ `--judge-check` rejects the old expectation, and drift reproduction reports
+a difference in the probe expectation. The TOML digest excludes watch files
+and expected outputs; no other generated source file needs an alias-only update.
 
 All jobs upload snapshots for review; they never commit or publish changes.
 Bundled snapshots are validated by embedded-profile tests. The four
