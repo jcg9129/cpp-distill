@@ -20,6 +20,13 @@ python3 ci/profiles/focal-evidence.py out/focal/acquisition.json
 python3 ci/profiles/test_probe_cli.py /opt/distill-host-tools/distill tests/unit/fixtures/profile
 case "$mode" in
   smoke) ;;
+  matrix)
+    mkdir -p results
+    cp out/focal/acquisition.json results/uoj-acquisition.json
+    python3 ci/matrix/focal-oracles.py
+    python3 ci/matrix/smoke.py --platform linux-x86_64 --label uoj-gcc10 \
+      --compiler /usr/bin/g++-10 --std c++20 --uoj
+    ;;
   scan)
     python3 ci/extensions/scan.py --platform linux --compiler /usr/bin/g++-10 \
       --output-dir out/extensions --headers-version 'ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04; snapshot=20230302T000000Z' \

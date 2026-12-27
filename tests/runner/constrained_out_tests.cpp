@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0, line = 1; i < text.size(); ++i)
           if (i == 0 || text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"constructors.hpp",line++});
         auto input = take(preparePruning(configuration,{},flat));
+        if (name == "GCC 10 capability") input.constrainedOutGate = "GCC 10 unverified";
         input.assumeDiscardedArms = a16; input.assumeInstantiationEffects = a11;
         if (!inheritedGate.empty()) input.inheritedCtadGate = inheritedGate;
         if (targetEqual) {
@@ -137,6 +138,7 @@ int main(int argc, char** argv) {
     test("identity: wchar_t conjunct","#include <type_traits>\ntemplate<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,wchar_t>){}};X<wchar_t> x;int main(){}","extended or character type");
     test("identity: uint32_t conjunct target equal","#include <cstdint>\n#include <type_traits>\ntemplate<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,unsigned>){}};X<std::uint32_t> x;int main(){}","would-remove",1,true,true);
     test("identity: uint32_t conjunct strict","#include <cstdint>\n#include <type_traits>\ntemplate<class T>struct X{X(){} X(int)requires(!std::is_same_v<T,unsigned>){}};X<std::uint32_t> x;int main(){}","builtin integer identity");
+    test("GCC 10 capability","template<class T>struct X{X(){} X(int)requires(sizeof(T)==0){}};X<bool> x;int main(){}","compiler capability: GCC 10 unverified");
     test("constrained template in conjunct","#include <type_traits>\ntemplate<class T>requires(sizeof(T)>0)struct G{};template<class T>struct X{X(){} X(int)requires(std::is_same_v<G<T>,int>){}};X<bool> x;int main(){}","constrained template in a constraint");
     test("alias pack unknown pattern arity","#include <type_traits>\nnamespace n{template<class T=bool>struct C{};}template<class...Ts>using A=n::C<Ts...>;template<class...Ts>struct X{X(){} X(int)requires(!std::is_same_v<A<Ts...>,n::C<bool>>){}};X<> x;int main(){}","alias expansion arity unavailable");
     const std::string memberCtor = "template<class T>struct X{X(){} X(int)requires(T::flag){}};";

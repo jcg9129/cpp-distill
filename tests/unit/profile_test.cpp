@@ -783,6 +783,37 @@ TEST(profile_spoj_synthetic_observations_do_not_widen_approximate_facts) {
   CHECK_EQ(p.snapshotFacts.at("_FORTIFY_SOURCE").definition->replacement, "3");
   CHECK_EQ(p.snapshotFacts.at("__PIE__").definition->replacement, "2");
 }
+TEST(profile_uoj_synthetic_observations_do_not_widen_approximate_facts) {
+  const std::string file = "uoj-gcc10-cpp20.toml";
+  const auto text = embeddedProfileFiles().at(file);
+  // In-memory protocol fixture only, as for yukicoder/Timus. No generated
+  // UOJ file is written; the shipped pair must come from profiles.yml.
+  std::string snapshot = "# distill-snapshot: 1\n# compiler-path: /synthetic/g++-10\n"
+      "# compiler-version: synthetic GCC 10.3.0\n# gcc-version: 10.3.0\n"
+      "# dumpmachine: x86_64-linux-gnu\n# profile-triple: x86_64-linux-gnu\n"
+      "# build: none\n# snapshot-compiler: package=ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04\n"
+      "# reproduced: no\n# std: c++20\n# builtin-registry: gcc-10.3\n# native-model: none\n"
+      "# flag: -O2\n# flag: -DONLINE_JUDGE\n# end-header\n"
+      "#define __GNUC__ 10\n#define __GNUC_MINOR__ 3\n#define __GNUC_PATCHLEVEL__ 0\n"
+      "#define __STRICT_ANSI__ 1\n#define __cplusplus 201709L\n#define __x86_64__ 1\n#define __linux__ 1\n"
+      "#define _FORTIFY_SOURCE 2\n#define __PIE__ 2\n#define __OPTIMIZE__ 1\n"
+      "# command-operation #define ONLINE_JUDGE 1\n";
+  for (const auto& n : specialBuiltins({CompilerFamily::gcc, 10, 3, 0}))
+    snapshot += "# state " + n + " defined-unknown special-builtin\n# probe " + n + " defined\n";
+  const auto loaded = parseProfile(text, file, [&](const auto& path) -> Result<std::string> {
+    if (path.filename() == "uoj-gcc10-cpp20-predefined.txt") return snapshot;
+    return Error{"no synthetic expected output"};
+  });
+  CHECK(loaded.ok()); if (!loaded.ok()) return;
+  const auto& p = loaded.value();
+  CHECK(!p.build); CHECK(!p.reproduced); CHECK(!p.dialect.gnu);
+  CHECK_EQ(p.initialState("__STRICT_ANSI__").state, MacroState::known);
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").provenance.front(), FactOrigin::commandOperation);
+  for (const auto* n : {"_FORTIFY_SOURCE", "__PIE__", "__OPTIMIZE__", "__AVX2__", "__AVX512F__"})
+    CHECK_EQ(p.initialState(n).state, MacroState::unknown);
+  CHECK_EQ(p.snapshotFacts.at("_FORTIFY_SOURCE").definition->replacement, "2");
+  CHECK_EQ(p.snapshotFacts.at("__PIE__").definition->replacement, "2");
+}
 TEST(profile_schema_required_unknown_types_and_values) {
   auto text = allowProfile(); auto doc = parseProfileToml(text, "test").value();
   for (const auto& [key, entry] : doc) {
@@ -979,7 +1010,7 @@ TEST(profile_full_names_aliases_and_selection_line) {
   for (const auto& [alias, name] : {std::pair{"codeforces", "codeforces-gcc14-cpp23"}, {"atcoder", "atcoder-gcc15-gnupp23"},
                                   {"qoj", "qoj-gcc15-cpp23"}, {"ucup", "qoj-gcc15-cpp23"},
                                   {"spoj", "spoj-gcc16-gnupp23"}, {"baekjoon", "baekjoon-gcc14-gnupp23"},
-                                  {"boj", "baekjoon-gcc14-gnupp23"}}) {
+                                  {"boj", "baekjoon-gcc14-gnupp23"}, {"uoj", "uoj-gcc10-cpp20"}}) {
     auto shortName = lookupProfile(alias), fullName = lookupProfile(name);
     CHECK(shortName.ok()); CHECK(fullName.ok()); if (!shortName.ok() || !fullName.ok()) continue;
     CHECK_EQ(shortName.value().name, name);
@@ -1084,6 +1115,32 @@ TEST(profile_qoj_bundled_approximate_snapshot) {
   CHECK_EQ(p.initialState("__cplusplus").definition->replacement, "202302L");
   CHECK_EQ(p.initialState("__unlisted_reserved").state, MacroState::unknown);
   CHECK_EQ(p.probeSourceBytes, 60000u); CHECK_EQ(p.probeOutputBytes, 60000u);
+}
+TEST(profile_uoj_bundled_approximate_snapshot) {
+  CHECK(embeddedProfileFiles().contains("uoj-gcc10-cpp20.toml"));
+  CHECK(embeddedProfileFiles().contains("uoj-gcc10-cpp20-predefined.txt"));
+  CHECK(embeddedProfileFiles().contains("uoj-gcc10-cpp20-probe-expected.txt"));
+  auto alias = lookupProfile("uoj"), full = lookupProfile("uoj-gcc10-cpp20");
+  CHECK(alias.ok()); CHECK(full.ok()); if (!alias.ok() || !full.ok()) return;
+  const auto& p = alias.value();
+  CHECK_EQ(p.name,"uoj-gcc10-cpp20"); CHECK_EQ(p.aliases,(std::vector<std::string>{"uoj"}));
+  CHECK_EQ(p.provenance.contentDigest,full.value().provenance.contentDigest);
+  CHECK(!p.reproduced); CHECK(!p.build); CHECK(p.snapshot); CHECK(p.probeExpected.has_value());
+  CHECK_EQ(p.compiler.major,10); CHECK_EQ(p.compiler.minor,3); CHECK_EQ(p.compiler.patch,0);
+  CHECK_EQ(p.dialect.name,"c++20"); CHECK(!p.dialect.gnu); CHECK_EQ(p.dialect.cplusplus,202002);
+  CHECK_EQ(p.initialState("__cplusplus").definition->replacement,"201709L");
+  CHECK_EQ(p.initialState("__STRICT_ANSI__").definition->replacement,"1");
+  CHECK_EQ(p.flags,(std::vector<std::string>{"-O2","-DONLINE_JUDGE"}));
+  CHECK_EQ(p.link,(std::vector<std::string>{"-lm"}));
+  CHECK_EQ(p.check,(std::vector<std::string>{"g++-10","g++"}));
+  CHECK_EQ(specialBuiltins(p.compiler).size(),15u);
+  CHECK(nativeDependencies(p.compiler).empty());
+  CHECK_EQ(p.snapshotMetadata.snapshotCompiler,"package=ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04");
+  CHECK_EQ(p.initialState("ONLINE_JUDGE").definition->replacement,"1");
+  CHECK(!p.judgeMacros.contains("NDEBUG"));
+  for (const auto* n : {"_FORTIFY_SOURCE","__PIE__","__OPTIMIZE__","__AVX2__","__GLIBCXX__"})
+    CHECK_EQ(p.initialState(n).state,MacroState::unknown);
+  CHECK_EQ(p.probeSourceBytes,60000u); CHECK_EQ(p.probeOutputBytes,60000u);
 }
 TEST(profile_baekjoon_bundled_approximate_snapshot) {
   CHECK(embeddedProfileFiles().contains("baekjoon-gcc14-gnupp23.toml"));
@@ -1205,7 +1262,8 @@ TEST(profile_list_columns_and_order) {
   CHECK(list.find("timus-gcc13-cpp23\ttimus\tbundled\tapproximate\t2026-11-17\t\"Timus") != std::string::npos);
   CHECK(list.find("yukicoder-gcc16-cpp23\tyukicoder\tbundled\tapproximate\t2026-11-17\t\"yukicoder") != std::string::npos);
   CHECK(list.find("yukicoder-gcc16-gnupp23\t-\tbundled\tapproximate\t2026-11-17\t\"yukicoder") != std::string::npos);
-  const auto count = 12;
+  CHECK(list.find("uoj-gcc10-cpp20\tuoj\tbundled\tapproximate\t2026-12-26\t\"UOJ") != std::string::npos);
+  const auto count = 13;
   CHECK_EQ(std::count(list.begin(), list.end(), '\n'), count);
   catalog.value().profiles.back().description = "Line 1\nLine 2\tmore";
   const auto escaped = renderProfileList(catalog.value());

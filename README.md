@@ -236,8 +236,13 @@ check can reject that candidate. See [report details](docs/design.md#49-report).
 | `qoj-gcc15-cpp23` | `qoj`, `ucup` | QOJ / Universal Cup | GCC 15.2.0 | `c++23` | Approximate |
 | `spoj-gcc16-gnupp23` | `spoj` | SPOJ | GCC 16.2.0 | `gnu++23` | Approximate |
 | `timus-gcc13-cpp23` | `timus` | Timus | GCC 13.2.0 | `c++23` | Approximate |
+| `uoj-gcc10-cpp20` | `uoj` | UOJ | GCC 10.3.0 | `c++20` (201709L) | Approximate |
 | `yukicoder-gcc16-cpp23` | `yukicoder` | yukicoder | GCC 16.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-gnupp23` | — | yukicoder | GCC 16.2.0 | `gnu++23` | Approximate |
+
+UOJ uses GCC 10's C++20 draft value `201709L`. Its observed custom-test output
+cap prevents a full judge-side DPROBE check; see the
+[UOJ evidence and CI import checklist](data/judges/README.md#uoj-c-20-activation-and-required-ci-imports).
 
 Use `--judge codeforces-gcc14-cpp23` to pin a compiler option. Full names never
 change meaning; aliases track the newest supported GCC option and may move in

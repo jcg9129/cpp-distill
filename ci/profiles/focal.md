@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Focal acquisition and separate host tools
 
-The shared entry point is `bash ci/profiles/focal.sh smoke|scan|profile [name]`.
+The shared entry point is `bash ci/profiles/focal.sh smoke|scan|profile|matrix [name]`.
 It requires an amd64 Docker host and `out/profile-host-tools.tar.gz`, produced
 by `bash ci/profiles/host-tools.sh` or the reusable `profile-host-tools.yml`.
-`profile` is reserved for a future matrix-validated bundled profile; it does
-not assert a reproduced build. All snapshots, probes and library capture use
+`profile` captures the matrix-validated `uoj-gcc10-cpp20` profile without
+asserting a reproduced build. `matrix` tests the exact GCC 10.3 acquisition
+with modern-built oracle/CLI binaries, and records applicable dialects and
+explicit C++23 refusals. All snapshots, probes and library capture use
 `/usr/bin/g++-10`, with no native flags or host compiler on its search path.
 
 Host-tool inputs are pinned in `host-tools.json` and
@@ -149,22 +151,21 @@ result. Neither simulation installs packages or establishes container execution
 or host-tool portability; the two branch workflow dispatches below must prove
 those. The missing scan uploads were downstream of acquisition failure.
 
-Before merging, dispatch on the branch:
+PR #174's validation boundary was acquisition/portable-host-tool smoke in
+`matrix.yml`, the A1/A2-only scan in `extensions.yml`, the then-unchanged
+complete L1c matrix in `library.yml`, and normal `ci.yml` tooling/unit checks.
+Profile capture and UOJ watches were deliberately deferred to activation.
 
-- `matrix.yml`, no inputs: new amd64 focal acquisition/portable-host-tool smoke
-  alongside the existing platform matrix. The harness has explicit unsupported
-  C++23/GNU C++23 results for GCC 10.3 and extra C++2a/GNU C++2a alias checks;
-  real GCC10 oracle/dialect legs activate with the profile in PR 3.
-- `extensions.yml`, no inputs: focal `uoj-gcc10` is A1/A2 only and passes
-  `--no-library`. It emits inventories and mandatory identity reports, with no
-  `*-library.json`. Other rows retain their existing commands and behavior.
-- `library.yml`, no inputs: the required L1c build set and committed baseline
-  must remain unchanged. Review artifacts without importing A1/L1c data here.
-- Normal `ci.yml`: Python tooling and existing unit/resolver tests.
+## UOJ activation (PR 3)
 
-`profiles.yml` still accepts only existing full profile names (`profiles=all`
-is unchanged). Its focal partition and host-tools job remain empty until PR 3.
-No UOJ watch exists yet, so UOJ drift reproduction/availability dispatch is
-also deferred to activation. Acquisition smoke is available now without a
-placeholder profile. Container execution and tool portability must be proven
-by branch CI; metadata and fixture tests alone do not establish that result.
+UOJ now activates the focal profile partition and its watch. `matrix.yml` builds the
+inline/resolver/pipeline oracle executables with the modern manylinux toolset,
+static C++ runtimes and binary audits before isolation. Focal supplies only
+the tested `/usr/bin/g++-10`, its own headers/runtime and the separate portable
+Python. Nonzero token/location/runtime comparisons, differential resolver
+checks, applicable pipeline cases, and a shipped-UOJ capability smoke are
+required; a compiler-unavailable skip cannot pass. A18 conservatively retains
+GCC 10 constructors, independently of the closed A16/A19 gates. Full import
+order and artifact paths are in `data/judges/README.md`; no generated baseline
+belongs in acquisition code. The old A1-only `uoj-gcc10` row remains excluded
+from L1c and contributes only reviewed union/identity evidence.

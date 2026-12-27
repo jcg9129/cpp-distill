@@ -51,3 +51,16 @@ observations are available. Their `manual_observation` sentinel parses no page, 
 and always reports unavailable. Tests supply only the user-reported label as
 plain text and verify that it cannot produce a match. No Baekjoon or SPOJ HTML
 is invented; acmicpc.net is never fetched.
+
+UOJ is a later authentic full-page fixture, **not** a synthetic environment
+excerpt: [uoj/current.html](uoj/current.html), fetched from https://uoj.ac/faq
+with HTTP 200 at **2026-12-26T23:47:05.858336+00:00**, 9026 bytes, SHA256
+`d50420a681a80b9ec31a0f15e90bd2d4466611ef1fb667ab23d901bb3bdc8483`.
+The requested and final URLs are identical. [uoj/fetch.json](uoj/fetch.json)
+records fetch provenance. Python urllib used the User-Agent documented above
+and a 35-second timeout; no challenge or login was involved. All bytes,
+including unrelated FAQ sections and the displayed server time, are unchanged.
+Only `current.html` is a page fixture; UOJ drift/missing/duplicate/challenge
+variants are mutations in memory in `test_extractors.py`, never represented
+as fetched pages. The extractor reads the one environment section and C++
+paragraph, its ordered base command and the explicit C++20 selection rule.

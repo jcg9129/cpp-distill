@@ -40,7 +40,7 @@ TEST(discarded_arms_protocol_roundtrip_and_validation) {
   ConstexprArm a; a.ifOffset = 0; a.condition = {13,18}; a.arm = {20,23}; a.instances = {-1,0,0};
   a.instanceCount = 2; a.wouldRemove = true; a.reason = "discarded in 2 instances";
   a.original = SourceLocation{"input.hpp",10}; m.constexprArms = {a};
-  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-22 "));
+  const auto encoded = serializePruningModel(m); CHECK(encoded.ok()); CHECK(encoded.value().starts_with("DISTILL-PRUNE-23 "));
   const auto decoded = parsePruningModel(encoded.value()); CHECK(decoded.ok()); CHECK(decoded.value().constexprArms == m.constexprArms);
   CHECK_EQ(serializePruningModel(decoded.value()).value(),encoded.value());
   auto old = encoded.value(); old.replace(0,16,"DISTILL-PRUNE-14"); CHECK(!parsePruningModel(old).ok());
@@ -85,6 +85,26 @@ TEST(discarded_arms_judge_and_checking_compiler_gate) {
   judge.compiler = {CompilerFamily::appleClang,99,0,0}; CHECK_EQ(prepare(&judge).discardedArmsGate,"not listed");
   judge.compiler = {}; CHECK_EQ(prepare(&judge).discardedArmsGate,"unverified");
 }
+TEST(constrained_out_gcc10_capability_refusal) {
+  Configuration c; c.probe.identity = {CompilerFamily::gcc,14,2,0};
+  c.probe.dialect = {"c++20",false,202002};
+  Profile judge; judge.compiler = {CompilerFamily::gcc,10,3,0}; judge.dialect = {"c++20",false,202002};
+  auto m = preparePruning(c,{},ResolveResult{},&judge).value();
+  CHECK_EQ(m.constrainedOutGate,"GCC 10 unverified");
+  CHECK_EQ(m.discardedArmsGate,"not listed"); CHECK_EQ(m.inheritedCtadGate,"absent on judge");
+  CHECK_EQ(parsePruningModel(serializePruningModel(m).value()).value().constrainedOutGate,m.constrainedOutGate);
+  m.constrainedOutGate = "unknown"; CHECK(!validatePruningModel(m).ok());
+  m.constrainedOutGate = "GCC 10 unverified"; m.text = "abc";
+  ConstrainedConstructor ctor; ctor.classDefinition = {0,3}; ctor.declarations = {{0,3}};
+  ctor.deadConjunct = EditRange{0,1}; ctor.deadText = "a"; ctor.className = "X";
+  ctor.specializationCount = 1; ctor.wouldRemove = true; ctor.reason = "synthetic dead conjunct";
+  m.constrainedConstructors.push_back(ctor); CHECK(!validatePruningModel(m).ok());
+  judge.compiler = {CompilerFamily::gcc,14,2,0}; c.probe.identity = {CompilerFamily::gcc,10,3,0};
+  CHECK_EQ(preparePruning(c,{},ResolveResult{},&judge).value().constrainedOutGate,"GCC 10 unverified");
+  CHECK_EQ(preparePruning(c,{},ResolveResult{}).value().constrainedOutGate,"GCC 10 unverified");
+  c.probe.identity = {CompilerFamily::gcc,14,2,0};
+  CHECK_EQ(preparePruning(c,{},ResolveResult{},&judge).value().constrainedOutGate,"applied");
+}
 TEST(inherited_ctad_gate_by_compiler_major_and_dialect) {
   // P2582 inherited guides (measured 2026-12-04): GCC 13 never forms them,
   // GCC >= 14 only in C++23; Clang <= 22 never. __cpp_deduction_guides is not
@@ -125,6 +145,8 @@ TEST(discarded_arms_worker_input_is_immutable) {
   changed = m; changed.discardedArmsGate = "applied";
   CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
   changed = m; changed.discardedArmsCharacterTypes = std::pair{"int","int"};
+  CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+  changed = m; changed.constrainedOutGate = "GCC 10 unverified";
   CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
   changed = m; changed.inheritedCtadGate = "absent on judge";
   CHECK(extractPruning(m,options).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));

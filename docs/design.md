@@ -584,7 +584,10 @@ command default changes. See [`data/builtins/README.md`](../data/builtins/README
 for the audit scope. Other 10.x minors and GCC 11/12 remain unregistered.
 This foundation adds no judge profile or library/extension data and does not
 extend the approximate identity/integer-constant, character-type or CWG2518
-audits. A16/A19 stay closed for GCC 10; A18 remains a separate capability.
+audits. A16/A19 stay closed for GCC 10. A18 remains a separate capability, conservatively refused for GCC 10
+on either judge or checking compiler (`GCC 10 unverified`). Its immutable
+`constrainedOutGate` travels in worker protocol 23; validation rejects removal
+when refused. This does not claim an early-Concepts compiler defect.
 
 **Facts** a profile supplies, each with its provenance recorded:
 
@@ -647,6 +650,17 @@ identifier within each origin. An alias equal to its own profile name is allowed
 and claims that identifier only once. Aliases point at the judge's newest GCC
 option (user: "most recent compiler, most features"). The QOJ profile also serves
 Universal Cup (`ucup`), which uses the same QOJ software and environment.
+UOJ's `uoj` alias selects `uoj-gcc10-cpp20`, strict C++20 with GCC 10.3's
+actual `201709L` compiler macro. Its published FAQ supplies `-O2
+-DONLINE_JUDGE` and link `-lm` on Ubuntu 20.04; exact focal package provenance
+remains approximate. Fortify/PIE observations do not create extra command
+facts. The authentic FAQ extractor watches published deployment facts, while
+custom-test discovery remains separate. The observed ~100-character cap
+prevents full DPROBE; default budgets describe CI/protocol limits. GCC-10 L1c
+uses one profile capture under existing singleton rules; the exact-toolchain
+A1/A2 scan supplies no second L1c build. Activation requires CI-only snapshot,
+probe, A1 union and complete library imports, as listed in `data/judges/README.md`.
+
 SPOJ's `spoj` alias selects `spoj-gcc16-gnupp23`: the observed C++23 label
 uses GNU mode (`__STRICT_ANSI__` undefined), rather than ISO `c++23`.
 Baekjoon's `baekjoon` and `boj` aliases select `baekjoon-gcc14-gnupp23`,

@@ -1578,3 +1578,16 @@ compact bytes. Failures report `shorten-names: kept: <why>`; success reports
 changes. `--no-assume=library-spelled-names` retains every name while the implied
 compact layout still applies. The version-13 worker protocol rejects older models
 and carries the option and exclusion/refusal facts; no whitespace-minimization invocation extents are needed.
+
+
+UOJ selects `uoj-gcc10-cpp20` (alias `uoj`), nominal strict C++20 with the
+actual GCC 10.3 macro `201709L`. Its approximate focal acquisition asserts no
+judge build identity. A16/A19 keep their CWG2518 gate; A18 independently
+refuses constructor removal if either judge or checking compiler is GCC 10,
+reported as `GCC 10 unverified`. Worker protocol 23 serializes
+`constrainedOutGate`, validates its states and rejects removals when refused;
+the parent rejects a worker that changes it. This conservative boundary awaits
+exact early-Concepts/tripwire evidence and does not widen approximate macro
+permissions or the GCC 13–16 integer/character-type source audits. Full UOJ
+DPROBE cannot fit the observed custom-test cap. See `data/judges/README.md`
+for the required CI-only snapshot/probe, A1 and singleton-L1c import sequence.

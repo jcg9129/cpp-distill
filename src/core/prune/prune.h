@@ -142,6 +142,9 @@ struct PruningModel {
   // Part of the serialized worker input/result identity, not a parse-target fact.
   bool assumeUninstantiatedBodies = true;
   bool assumeConstrainedOutMembers = true;
+  // GCC 10 Concepts/constructor tripwires are not certified yet. This is
+  // independent of A16/CWG2518 and is immutable across the worker boundary.
+  std::string constrainedOutGate = "applied";
   bool assumeDiscardedArms = true;
   std::string discardedArmsGate = "unverified", discardedArmsJudge = "unknown", discardedArmsChecking = "unknown";
   bool discardedArmsTargetEqual = false;
