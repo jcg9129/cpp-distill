@@ -5,14 +5,36 @@ set -eu
 if [ "${1:-}" != inside ]; then
   python3 ci/atl-sweep/profile.py host-python
   python3 ci/profiles/audit-host-python.py out/atl-sweep/host-tools/python out/atl-sweep/host-tools/python-audit.json
-  docker run --rm --platform linux/amd64 -v "$PWD:$PWD" -w "$PWD" \
+  summary="$PWD/out/atl-sweep/step-summary.md"
+  : > "$summary"
+  status=0
+  docker run --rm --user 0 --platform linux/amd64 -v "$PWD:$PWD" -w "$PWD" \
     -e ACQUISITION -e COMPILER_PROVENANCE -e SWEEP_COMPILER -e PROFILE -e JUDGE \
     -e DISTILL -e SWEEP_EXAMPLES \
-    -v "$GITHUB_STEP_SUMMARY:/tmp/atl-sweep-summary.md" -e GITHUB_STEP_SUMMARY=/tmp/atl-sweep-summary.md \
-    "$SWEEP_CONTAINER" sh ci/atl-sweep/container.sh inside
-  exit
+    -e SWEEP_HOST_UID="$(id -u)" -e SWEEP_HOST_GID="$(id -g)" \
+    -e GITHUB_STEP_SUMMARY="$summary" \
+    "$SWEEP_CONTAINER" sh ci/atl-sweep/container.sh inside || status=$?
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    cat "$summary" >> "$GITHUB_STEP_SUMMARY" || {
+      append_status=$?
+      [ "$status" -ne 0 ] || status=$append_status
+    }
+  fi
+  exit "$status"
 fi
 
+# Restore ownership even when compiler acquisition or the sweep fails. Python
+# also creates caches under ci/, so cover the whole bind-mounted workspace.
+cleanup() {
+  status=$?
+  trap - 0
+  chown -R "${SWEEP_HOST_UID:?}:${SWEEP_HOST_GID:?}" "$PWD" || {
+    chown_status=$?
+    [ "$status" -ne 0 ] || status=$chown_status
+  }
+  exit "$status"
+}
+trap cleanup 0
 unset CPATH CPLUS_INCLUDE_PATH C_INCLUDE_PATH GCC_EXEC_PREFIX COMPILER_PATH LIBRARY_PATH LD_LIBRARY_PATH PYTHONPATH PYTHONHOME CC CXX
 export PATH="$PWD/out/atl-sweep/host-tools/python/bin:$PATH"
 export DEBIAN_FRONTEND=noninteractive
@@ -38,4 +60,6 @@ fi
 "$DISTILL" --version
 python3 ci/atl-sweep/profile.py link "$PROFILE" "$SWEEP_COMPILER"
 export PATH="$PWD/out/atl-sweep/check-bin:$PATH"
-exec bash ci/atl-sweep/sweep.sh out/atl-sweep/atl "$DISTILL" out/atl-sweep/results "$JUDGE"
+LIBRARY_PATH=$(python3 ci/atl-sweep/profile.py stub-libs "$PROFILE" "$SWEEP_COMPILER")
+export LIBRARY_PATH
+bash ci/atl-sweep/sweep.sh out/atl-sweep/atl "$DISTILL" out/atl-sweep/results "$JUDGE"

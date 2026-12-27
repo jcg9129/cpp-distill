@@ -11,7 +11,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('sweep_profile', Path(__file__).with_name('profile.py'))
@@ -98,6 +98,50 @@ class ProfileTests(unittest.TestCase):
                 profile.host_python()
             self.assertFalse((work / 'out/atl-sweep/host-tools/python.tar.gz').exists())
 
+    def test_stub_only_missing_profile_libraries_and_remove_stale_stubs(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            work = Path(temp)
+            directory = work / 'out/atl-sweep/stub-libs'
+            directory.mkdir(parents=True)
+            (directory / 'libinstalled_static.a').touch()
+            data = {'link': ['-Wl,--as-needed', '-L::install_dir::/lib64',
+                             '-linstalled_static', '-linstalled_shared',
+                             '-lboost_atomic', '-ltorch', '-lboost_atomic']}
+
+            def lookup(args, **kwargs):
+                self.assertEqual(args[0], '/acquired/g++')
+                filename = args[1].removeprefix('-print-file-name=')
+                if filename in ('libinstalled_static.a', 'libinstalled_shared.so'):
+                    return '/compiler/lib/' + filename + '\n'
+                return filename + '\n'
+
+            log = io.StringIO()
+            with patch.object(profile, 'ROOT', work), \
+                 patch.object(profile, 'resolve', return_value=(None, data)) as resolve, \
+                 patch.object(profile.subprocess, 'check_output', side_effect=lookup) as query, \
+                 patch.object(profile.subprocess, 'run') as archive, patch('sys.stderr', log):
+                self.assertEqual(profile.stub_libraries('any-profile', '/acquired/g++'), directory.as_posix())
+            resolve.assert_called_once_with('any-profile')
+            self.assertFalse((directory / 'libinstalled_static.a').exists())
+            self.assertEqual(archive.call_args_list, [
+                call(['ar', 'rcs', str(directory / 'libboost_atomic.a')], check=True, timeout=30),
+                call(['ar', 'rcs', str(directory / 'libtorch.a')], check=True, timeout=30),
+            ])
+            self.assertEqual(query.call_count, 7)
+            self.assertIn('stubbed -lboost_atomic', log.getvalue())
+            self.assertIn('stubbed -ltorch', log.getvalue())
+            self.assertNotIn('stubbed -linstalled', log.getvalue())
+
+    def test_profile_without_link_libraries_needs_no_tools(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp, \
+             patch.object(profile, 'ROOT', Path(temp)), \
+             patch.object(profile, 'resolve', return_value=(None, {})), \
+             patch.object(profile.subprocess, 'check_output') as query, \
+             patch.object(profile.subprocess, 'run') as archive:
+            self.assertTrue(Path(profile.stub_libraries('cses', '/acquired/g++')).is_dir())
+            query.assert_not_called()
+            archive.assert_not_called()
+
 
 class SweepTests(unittest.TestCase):
     def fixture(self, work):
@@ -132,8 +176,14 @@ if '--help' in sys.argv:
 args = sys.argv[1:]
 with open(os.environ['DISTILL_CALLS'], 'a') as stream:
     stream.write(json.dumps(args) + '\\n')
-pathlib.Path(args[args.index('-o') + 1]).write_text('int main() {}\\n')
-pathlib.Path(args[args.index('--report') + 1]).write_text(os.environ['FAKE_REPORT'])
+output = pathlib.Path(args[args.index('-o') + 1])
+case = json.loads(os.environ.get('FAKE_CASES', '{}')).get(output.parent.name, {})
+report = case.get('report', os.environ['FAKE_REPORT'])
+if not report.startswith('distill: nothing written'):
+    output.write_text('int main() {}\\n')
+pathlib.Path(args[args.index('--report') + 1]).write_text(report)
+print(case.get('log', os.environ.get('FAKE_LOG', '')), file=sys.stderr)
+sys.exit(case.get('exit', int(os.environ.get('FAKE_EXIT', '0'))))
 ''')
         distill.chmod(0o755)
         env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'],
@@ -148,6 +198,14 @@ pathlib.Path(args[args.index('--report') + 1]).write_text(os.environ['FAKE_REPOR
             ('raw', 'check compiler unavailable: g++-15\nconfiguration g++: probe failed\n', 'check compiler unavailable: g++-15'),
             ('raw', 'configuration g++-15: compiler probe failed\nmore details\n', 'configuration g++-15: compiler probe failed'),
             ('flat', 'pruning disabled: syntax\tunsupported\r\n', 'pruning disabled: syntax unsupported'),
+            ('flat', 'arm include/top_tree_engine.hpp:1038 then: kept (pruning disabled)\n'
+             'pruning disabled: untranslated semantic option: -march=native\n'
+             'pruning disabled: external library option: -lstdc++exp\n'
+             'pruning disabled: untranslated semantic option: -march=native\n',
+             'pruning disabled: untranslated semantic option: -march=native; '
+             'pruning disabled: external library option: -lstdc++exp'),
+            ('raw', 'arm include/tree.hpp:1 then: kept (pruning disabled)\nflat rejected: build failed\n',
+             'flat rejected: build failed'),
             ('raw', 'flat rejected: build failed\n', 'flat rejected: build failed'),
             ('pruned', 'check compiler unavailable: ignored\n', ''),
         ]
@@ -174,6 +232,69 @@ pathlib.Path(args[args.index('--report') + 1]).write_text(os.environ['FAKE_REPOR
                 self.assertTrue(all(args[args.index('--judge') + 1] == str(profile.resolve('cses')[0]) for args in invocations))
                 self.assertTrue(all(str(work / 'bin/g++-13') in args and '-O2' in args for args in invocations))
 
+    def test_nothing_written_baseline_failures_have_compiler_error_and_do_not_fail_job(self):
+        cases = [
+            ('baseline: failed\n', True),
+            ('baseline: baseline build: process g++ failed (exit 1) in workspace\n', True),
+            ('baseline failed: baseline build: process g++ failed (exit 1)\n', False),
+        ]
+        for baseline, error_in_report in cases:
+            with self.subTest(baseline=baseline), tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                work = Path(temp)
+                atl, distill, env = self.fixture(work)
+                error = f"{atl}/include/top_tree_engine.hpp:916:26: error: incomplete type 'splay_engine' used in nested name specifier"
+                env.update(FAKE_EXIT='1', FAKE_LOG=error + '\nsecond error: ignored',
+                           FAKE_REPORT='distill: nothing written, runtime unknown\nprofile: fixture\n' + baseline +
+                           (error + '\nsecond error: ignored\n' if error_in_report else ''))
+                result = subprocess.run(['bash', str(ROOT / 'ci/atl-sweep/sweep.sh'), str(atl), str(distill),
+                                         str(work / 'results'), 'cses'], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                with (work / 'results/summary.tsv').open() as stream:
+                    rows = list(csv.DictReader(stream, delimiter='\t'))
+                self.assertEqual(len(rows), 5)
+                expected = 'baseline failed: ' + error.removeprefix(str(atl) + '/')
+                self.assertTrue(all(row['pruning_disabled'] == expected and row['distill_exit'] == '1' and
+                                    row['run_check'] == '-' and row['artifact'] == '-' for row in rows), rows)
+                markdown = (work / 'summary.md').read_text()
+                self.assertIn('Original fails to build with the judge compiler: 5.', markdown)
+                self.assertIn('Distill non-zero exits: 0.', markdown)
+                self.assertFalse((work / 'compiler.jsonl').exists())
+
+    def test_other_distill_failure_still_fails_with_baseline_failed_rows(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            work = Path(temp)
+            atl, distill, env = self.fixture(work)
+            env.update(FAKE_EXIT='1', FAKE_REPORT='distill: nothing written, runtime unknown\nbaseline failed: build failed\n',
+                       FAKE_CASES=json.dumps({'short': {'exit': 7, 'report':
+                           'distill: nothing written, runtime unknown\nbaseline: passed\nerror: distill failure\n'}}))
+            result = subprocess.run(['bash', str(ROOT / 'ci/atl-sweep/sweep.sh'), str(atl), str(distill),
+                                     str(work / 'results'), 'cses'], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            markdown = (work / 'summary.md').read_text()
+            self.assertIn('Original fails to build with the judge compiler: 4.', markdown)
+            self.assertIn('Distill non-zero exits: 1.', markdown)
+            self.assertIn('baseline failed: build failed', markdown)
+            self.assertIn('| 1 | error: distill failure |', markdown)
+
+    def test_reasons_strip_both_msys_and_native_windows_atl_prefixes(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            work = Path(temp)
+            atl, distill, env = self.fixture(work)
+            native = 'D:/a/cpp-distill/cpp-distill/out/atl-sweep/atl'
+            cygpath = work / 'bin/cygpath'
+            cygpath.write_text('#!/bin/sh\n[ "$1" = -m ] || exit 1\nprintf "%s\\n" "$FAKE_NATIVE_ATL"\n')
+            cygpath.chmod(0o755)
+            env.update(FAKE_NATIVE_ATL=native, FAKE_REPORT='distill: wrote raw (target) fixture.cpp\n'
+                       f'flat rejected: {native}/include/native.hpp:1: error: see {atl}/include/msys.hpp:2\n')
+            result = subprocess.run(['bash', str(ROOT / 'ci/atl-sweep/sweep.sh'), str(atl), str(distill),
+                                     str(work / 'results'), 'cses'], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with (work / 'results/summary.tsv').open() as stream:
+                rows = list(csv.DictReader(stream, delimiter='\t'))
+            self.assertTrue(all(row['pruning_disabled'] ==
+                                'flat rejected: include/native.hpp:1: error: see include/msys.hpp:2'
+                                for row in rows), rows)
+
     def test_windows_crlf_stdout_and_executable_suffix(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
             work = Path(temp)
@@ -198,6 +319,94 @@ pathlib.Path(args[args.index('--report') + 1]).write_text(os.environ['FAKE_REPOR
             self.assertIn('wrong check compiler version', result.stderr)
             self.assertFalse((work / 'distill.jsonl').exists())
             self.assertFalse((work / 'results/summary.tsv').exists())
+
+
+class ContainerTests(unittest.TestCase):
+    def fixture(self, work):
+        tools = work / 'bin'
+        tools.mkdir()
+        dispatcher = f'#!{sys.executable}\n' + '''
+import json, os, pathlib, sys
+tool, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+work = pathlib.Path.cwd()
+with open(os.environ['TOOL_CALLS'], 'a') as stream:
+    stream.write(json.dumps([tool, args, os.environ.get('LIBRARY_PATH')]) + '\\n')
+if tool == 'python3':
+    if args[-1] == 'host-python':
+        (work / 'out/atl-sweep').mkdir(parents=True)
+    elif 'stub-libs' in args:
+        print(work / 'out/atl-sweep/stub-libs')
+elif tool == 'docker':
+    summary = next(arg.split('=', 1)[1] for arg in args if arg.startswith('GITHUB_STEP_SUMMARY='))
+    pathlib.Path(summary).write_text('container summary\\n')
+    sys.exit(int(os.environ['DOCKER_EXIT']))
+elif tool == 'bash':
+    if args[0] == 'ci/profiles/install-ubuntu.sh':
+        sys.exit(int(os.environ['ACQUIRE_EXIT']))
+    assert args[0] == 'ci/atl-sweep/sweep.sh', args
+    pathlib.Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('sweep summary\\n')
+    sys.exit(int(os.environ['SWEEP_EXIT']))
+elif tool == 'distill':
+    assert args == ['--version'], args
+    sys.exit(int(os.environ['RELEASE_EXIT']))
+elif tool == 'chown':
+    sys.exit(int(os.environ['CHOWN_EXIT']))
+else:
+    assert tool == 'apt-get', tool
+'''
+        for name in ('python3', 'docker', 'bash', 'distill', 'chown', 'apt-get'):
+            executable = tools / name
+            executable.write_text(dispatcher)
+            executable.chmod(0o755)
+        env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'],
+                   TOOL_CALLS=str(work / 'tools.jsonl'), SWEEP_CONTAINER='fixture/image',
+                   GITHUB_STEP_SUMMARY=str(work / 'summary.md'), DISTILL=str(tools / 'distill'),
+                   ACQUISITION='ubuntu', COMPILER_PROVENANCE='fixture-compiler', SWEEP_COMPILER='g++',
+                   PROFILE='fixture-profile', JUDGE='fixture-judge', SWEEP_HOST_UID='1234', SWEEP_HOST_GID='5678',
+                   DOCKER_EXIT='0', ACQUIRE_EXIT='0', RELEASE_EXIT='0', SWEEP_EXIT='0', CHOWN_EXIT='0',
+                   LIBRARY_PATH='stale-library-path')
+        env.pop('BASH_ENV', None)
+        return env
+
+    def test_host_summary_is_copied_after_container_success_or_failure(self):
+        for status in (0, 17):
+            with self.subTest(status=status), tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                work = Path(temp)
+                env = self.fixture(work)
+                env['DOCKER_EXIT'] = str(status)
+                (work / 'summary.md').write_text('previous step\n')
+                result = subprocess.run(['sh', str(ROOT / 'ci/atl-sweep/container.sh')], cwd=work,
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual((work / 'summary.md').read_text(), 'previous step\ncontainer summary\n')
+                calls = [json.loads(line) for line in (work / 'tools.jsonl').read_text().splitlines()]
+                args = next(args for tool, args, _ in calls if tool == 'docker')
+                self.assertEqual(args[args.index('--user') + 1], '0')
+                self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == '-v'], [f'{work}:{work}'])
+                self.assertIn(f'SWEEP_HOST_UID={os.getuid()}', args)
+                self.assertIn(f'SWEEP_HOST_GID={os.getgid()}', args)
+                self.assertIn(f'GITHUB_STEP_SUMMARY={work}/out/atl-sweep/step-summary.md', args)
+
+    def test_container_restores_ownership_on_success_and_each_failure_path(self):
+        for acquire, release, sweep, chown, expected in (
+                (0, 0, 0, 0, 0), (19, 0, 0, 0, 19), (0, 23, 0, 0, 23),
+                (0, 0, 29, 0, 29), (0, 0, 29, 42, 29), (0, 0, 0, 42, 42)):
+            with self.subTest(acquire=acquire, release=release, sweep=sweep, chown=chown), \
+                 tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                work = Path(temp)
+                env = self.fixture(work)
+                env.update(ACQUIRE_EXIT=str(acquire), RELEASE_EXIT=str(release),
+                           SWEEP_EXIT=str(sweep), CHOWN_EXIT=str(chown))
+                result = subprocess.run(['sh', str(ROOT / 'ci/atl-sweep/container.sh'), 'inside'], cwd=work,
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                calls = [json.loads(line) for line in (work / 'tools.jsonl').read_text().splitlines()]
+                self.assertEqual(calls[-1][:2], ['chown', ['-R', '1234:5678', str(work)]])
+                if acquire == release == 0:
+                    stub = next(item for item in calls if item[0] == 'python3' and 'stub-libs' in item[1])
+                    self.assertIsNone(stub[2])
+                    run = next(item for item in calls if item[0] == 'bash' and item[1][0].endswith('sweep.sh'))
+                    self.assertEqual(run[2], str(work / 'out/atl-sweep/stub-libs'))
 
 
 class ReleaseDownloadTests(unittest.TestCase):

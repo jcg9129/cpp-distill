@@ -151,6 +151,8 @@ jobs:
           fi
           "$SWEEP_PYTHON" ci/atl-sweep/profile.py link "$PROFILE" "$SWEEP_COMPILER"
           if [[ $RUNNER_OS != Windows ]]; then export PATH="$PWD/out/atl-sweep/check-bin:$PATH"; fi
+          stub_libs=$("$SWEEP_PYTHON" ci/atl-sweep/profile.py stub-libs "$PROFILE" "$SWEEP_COMPILER")
+          export LIBRARY_PATH="${stub_libs//$'\r'/}"
           bash ci/atl-sweep/sweep.sh out/atl-sweep/atl "$DISTILL" out/atl-sweep/results "$JUDGE"
       - name: Upload sweep summary, reports and diagnostics
         if: always()

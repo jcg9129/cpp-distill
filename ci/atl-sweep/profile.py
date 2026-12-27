@@ -91,6 +91,30 @@ def configuration(selector):
     raise ValueError('no profile check compiler available; refusing sweep')
 
 
+def stub_libraries(selector, compiler):
+    _, profile = resolve(selector)
+    directory = ROOT / 'out/atl-sweep/stub-libs'
+    # Do not let a previous sweep's stubs hide newly installed real libraries.
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True)
+    for option in dict.fromkeys(profile.get('link', [])):
+        if not option.startswith('-l'):
+            continue
+        name = option[2:]
+        filenames = [f'lib{name}.a', f'lib{name}.so']
+        if any(subprocess.check_output([compiler, '-print-file-name=' + filename],
+                                       text=True, timeout=30).strip() != filename
+               for filename in filenames):
+            continue
+        # atl-cpp examples reference no symbol from these judge-only libraries,
+        # so an empty archive satisfies -l without changing the program. Any
+        # reference to a library symbol would still fail to link.
+        subprocess.run(['ar', 'rcs', str(directory / filenames[0])], check=True, timeout=30)
+        print(f'atl-sweep: stubbed {option} ({filenames[0]})', file=sys.stderr)
+    return directory.as_posix()
+
+
 def host_python():
     # Reuse focal's locked portable host Python, without building the diagnostic
     # distill: the sweep must consume the downloaded full Release binary.
@@ -112,10 +136,10 @@ def host_python():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
-    for operation in ('plan', 'configuration', 'link'):
+    for operation in ('plan', 'configuration', 'link', 'stub-libs'):
         command = sub.add_parser(operation)
         command.add_argument('judge')
-        if operation == 'link':
+        if operation in ('link', 'stub-libs'):
             command.add_argument('compiler')
     sub.add_parser('host-python')
     args = parser.parse_args()
@@ -129,6 +153,8 @@ def main():
             link_compiler(args.judge, args.compiler)
         elif args.operation == 'configuration':
             print(*configuration(args.judge), sep='\n')
+        elif args.operation == 'stub-libs':
+            print(stub_libraries(args.judge, args.compiler))
         else:
             host_python()
     except (OSError, ValueError, subprocess.SubprocessError) as error:
