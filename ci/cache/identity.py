@@ -11,7 +11,12 @@ import subprocess
 def settings():
     # hashFiles('ci/**') also includes timestamped __pycache__ files created by
     # the Linux self-tests. Hash tracked inputs only, including names/deletions.
-    names = subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0")
+    # Container jobs run as a different user than the checkout's owner; git
+    # then refuses the repository ("dubious ownership", exit 128). Trust only
+    # this checkout, only for this read-only call.
+    names = subprocess.check_output(
+        ["git", "-c", "safe.directory=" + str(Path.cwd().resolve()), "ls-files", "-z"],
+        text=True).split("\0")
     entries = []
     for name in sorted(set(names)):
         path = Path(name)
