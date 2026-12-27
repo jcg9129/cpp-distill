@@ -396,5 +396,12 @@ jobs:
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
             data/judges/${{ matrix.profile }}-regenerated.marker
-            out/focal/acquisition.json
+          if-no-files-found: error
+      # Separate artifact: adding out/ to the list above would change the common
+      # ancestor and nest the snapshot files, which comparison/import expect flat.
+      - if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact_prefix || 'snapshot' }}-${{ matrix.profile }}-acquisition
+          path: out/focal/acquisition.json
           if-no-files-found: error
