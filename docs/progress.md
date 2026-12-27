@@ -46,7 +46,7 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | D4b compatibility matrix | implemented: five-platform moved-CLI smoke, GCC × six dialects, dependency/minimum-OS audits and Codeforces MinGW cross build checks; execution requires SDK CI |
 | D5a release packaging/docs | done: five-platform release workflow, build identity, licenses/notices and user README; fixes in #27; **v0.1.0 published 2026-11-16** |
 | D4/D5 remainder | user corpus measurement (keep the user's library and solutions outside the repo and measure with `ci/measure-local.sh`) and fixes from it; any remaining checker work; see design §7 |
-| D6 judge profiles v2 | D6a names/aliases (#30), D6b probe/check (#31, #32) and the native fix (#33) done; D6c: CSES (#34), QOJ (#35), Kattis (#36), yukicoder (#42), Library Checker (#44), Timus (#48) shipped; SPOJ (#169, `spoj-gcc16-gnupp23`, alias `spoj`, 2026-12-26, approximate Ubuntu 26.10 GCC 16.2.0); `ucup` alias for QOJ with multiple aliases per profile (#168); Baekjoon (#171, `baekjoon-gcc14-gnupp23`, aliases `baekjoon`, `boj`, 2026-12-26, approximate upstream GCC 14.2.0 image); Luogu parked (see D6 section); further judges researched 2026-12-26 (see D6 section) |
+| D6 judge profiles v2 | D6a names/aliases (#30), D6b probe/check (#31, #32) and the native fix (#33) done; D6c: CSES (#34), QOJ (#35), Kattis (#36), yukicoder (#42), Library Checker (#44), Timus (#48) shipped; SPOJ (#169, `spoj-gcc16-gnupp23`, alias `spoj`, 2026-12-26, approximate Ubuntu 26.10 GCC 16.2.0); `ucup` alias for QOJ with multiple aliases per profile (#168); Baekjoon (#171, `baekjoon-gcc14-gnupp23`, aliases `baekjoon`, `boj`, 2026-12-26, approximate upstream GCC 14.2.0 image); Luogu parked (see D6 section); UOJ activation prepared (`uoj-gcc10-cpp20`, alias `uoj`); CI data imports pending (see D6 section); further judges researched 2026-12-26 (see D6 section) |
 | Profile maintenance | design §4.3.2; drift check (weekly evidence/availability, monthly reproduction) in the drift PR; no binary mirror |
 | L1c library facts | part A (#100), part B (#102), once elision (#101), flag coverage (#103); standard integer macro extension implemented, CI data import pending (2026-11-22) |
 | Pruning soundness D3d-5…7 | done (#104, 2026-11-20): instantiation-effect closure; A11 `instantiation-effects`; `--no-assume=instantiation-effects` |
@@ -61,36 +61,35 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 | GCC code-generation attributes (policy D3e-1) | done (#165, 2026-12-26): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable; an attribute nested in another attribute's tokens disables |
 
-## Current state (2026-12-26)
+## Current state (2026-12-27)
 
-main is at cd0a866 (#165); unreleased since v0.3.0: #164 (L1c data import for
-MSYS2 mingw-w64 package rebuilds: crt/headers `-2`, gcc 16.2.0-8; facts
-unchanged) and #165 (policy D3e-1: GCC `noinline`, `cold`, `flatten` and
-argument-free `malloc` no longer disable pruning; nested attributes disable).
-v0.3.0 (2026-12-06) is the first release with the
-changes below; v0.2.0 (2026-12-04) shipped D3f, A16, A18, A19 and the speed
-and shortening options.
+main is at 26b40b0 (#177). v0.4.1 is being prepared with the changes below,
+merged since v0.4.0 (tagged at 669162d):
 
-Merged since v0.2.0 (each through Codex soundness review; reviews under
-`docs/reviews/`):
-
-- #156: qualified dependent names `C<args>::name` resolve only to `C`'s
-  members (friend `operator>>`/`<<` over-reach in atl).
-- #157: L1c form A witness paths for positive library macro facts (GCC 13
-  `<chrono>`/`<format>` → `__cpp_lib_to_chars`); A9 gains the token-pasting
-  sentence; regenerated `library.json` (only unknown→known facts).
-- #158: CTAD Stage 1, CTAD argument provenance and the D3h argument-count
-  rule; A6 widened (library never spells a user name).
-- #159: CTAD Stage 2, policy D3j `arity-dead-guides`
-  (`--no-assume=arity-dead-guides`).
-- #160: per-member portability of user class template specializations.
-- #161: standard integer typedefs, `char` and `std::string` identity in
-  portable conditions (positive option allowlist, standard-library
-  provenance); closes a constrained-template soundness gap.
-- #162: A20 `requirement-bounded-operations` recorded as shelved (sound
-  version gains 0 B on atl; code on branch `a20-requirement-bounded`).
-- Also #152 (test timeout), #154/#155 (drift: per-profile reproduction,
-  Codeforces mpfr re-lock).
+- #174: Ubuntu 20.04 (focal) `g++-10` 10.3.0 acquisition for UOJ, using
+  snapshot `20230302T000000Z` and all 36 exact co-versioned/dependency
+  package versions. Modern host tools are kept separate from the captured
+  compiler, headers and runtime; acquisition, availability and A1 scanning
+  share the locked package plan. The drift workflow self-test also accepts
+  in-repo composite actions after checking that their external actions are
+  pinned; matrix workflow integration preserves the docs-only changes job.
+- #177: UOJ `uoj-gcc10-cpp20` (new alias `uoj`), approximate Ubuntu 20.04
+  GCC 10.3.0 snapshot in strict C++20 mode (`__cplusplus=201709L`).
+  CI-produced predefined macros, probe expectations, A1 inventories and
+  singleton L1c library facts are imported. Exact judge build identity is
+  unverified, and the observed custom-test output cap prevents a full
+  judge-side DPROBE check. No existing bundled alias moved since v0.4.0.
+- #177 also raises the L1c embedded-source budget from 1,200,000 to
+  1,400,000 bytes for the GCC 10 major. GCC 10.3 libstdc++ leaves
+  `__cpp_lib_to_chars` undefined pending floating-point charconv support;
+  without a definition or absence agreement, the resolver keeps it unknown.
+  The raw-string directive fixture uses line splices for GCC 10 compatibility.
+- A18 now refuses constrained-out constructor removal when either the judge
+  or checking compiler is GCC 10 (`GCC 10 unverified`); constructors are
+  retained pending certification of early-Concepts/tripwire behavior.
+  A16/A19 remain closed (`CWG2518 not listed`), and D3j retains its
+  pre-C++23 inherited-guide gate. Other pruning remains available; GCC 10
+  compiler oracles and applicable compatibility fixtures cover the new profile.
 
 The fallback ladder is: pruned → pruned without A16, A18, A19 and D3j → flat.
 
@@ -487,10 +486,23 @@ distill probe is a checker and prints no compiler version without a snapshot):
   upstream GCC 14.2.0 (gnu++23 / 202400L), glibc 2.39: shipped as
   `baekjoon-gcc14-gnupp23` (#171).
 
-UOJ needs GCC 10.3 support first (builtin registry, libstdc++ A1 scan, L1c
-data; distill covers GCC 13–16), then its profile. Codex plan:
-`~/.persist/handoff/gcc10-11-plan.md` (written for GCC 10 and 11; only 10 is
-still needed). Luogu: an official
+UOJ activation now builds on merged #172 (GCC 10.3 registry/draft dialect)
+and #174 (locked focal acquisition/host separation and A1-only scan). The
+profile/alias, authentic FAQ watch and discovery notes, exact x86_64 compiler
+oracles and applicable compatibility rows are wired. A18 conservatively
+retains constructors for GCC 10 on either judge or checking side; A16/A19
+remain closed. Singleton L1c and shipping without a full DPROBE route are
+accepted. Snapshot/probe, A1 union and complete L1c imports remain CI-only and
+are required before merge; dispatch order and expected pre-import failures
+are recorded in `data/judges/README.md`. ARM64 validation with release SDK
+23.1.5-1, Clang/LLD, RelWithDebInfo `-O1 -g0` and `-j1` built successfully.
+CTest: 106/120 passed; all 14 failures came from the missing UOJ snapshot and
+its effect on profile catalog loading. A18 constructor/gate/worker regressions
+passed. Python: 522 passed, with only drift reproduction's missing snapshot
+and the new library matrix-completeness check failing pending CI imports.
+The exact x86_64 GCC10 oracle remains for branch CI. No generated snapshot,
+probe, A1 or L1c baseline was produced locally. Codex plan:
+`~/.persist/handoff/gcc10-11-plan.md` (written for GCC 10 and 11; this activation scopes GCC 10). Luogu: an official
 "international version" is mentioned (release notes, 2025-10) without domain or
 environment; new judge machines (2026-12-15 announcement) drop -march=native.
 A one-off cloud routine re-checks Luogu on 2027-01-09.

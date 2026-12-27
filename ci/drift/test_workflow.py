@@ -97,15 +97,24 @@ class PlanningTests(unittest.TestCase):
         code = '\n'.join(line[10:] for line in code.splitlines())
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             output = Path(directory) / 'output'
-            for selection in ('baekjoon-gcc14-gnupp23', 'cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
+            for selection in ('uoj-gcc10-cpp20', 'baekjoon-gcc14-gnupp23', 'cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
                 with self.subTest(selection=selection):
                     output.write_text('')
                     env = dict(os.environ, PROFILES=selection, GITHUB_OUTPUT=str(output))
                     subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, check=True, capture_output=True)
                     rows = dict(line.split('=', 1) for line in output.read_text().splitlines())
-                    self.assertEqual(set(rows), {'runner_matrix', 'container_matrix', 'has_runner', 'has_container'})
+                    self.assertEqual(set(rows), {'runner_matrix', 'container_matrix', 'focal_matrix', 'has_runner', 'has_container', 'has_focal'})
                     matrices = []
-                    for kind in ('runner', 'container'):
+                    focal = json.loads(rows['focal_matrix'])['include']
+                    self.assertEqual(len(focal), int(selection in ('uoj-gcc10-cpp20', 'all')))
+                    if focal:
+                        self.assertEqual(focal[0]['profile'], 'uoj-gcc10-cpp20')
+                        self.assertTrue(focal[0]['host_tools'])
+                        self.assertEqual(focal[0]['cxx'], 'g++-10')
+                        self.assertEqual(focal[0]['version'], '10.3.0')
+                        self.assertEqual(focal[0]['build'], '')
+                        self.assertTrue(focal[0]['container'].startswith('ubuntu:20.04@sha256:'))
+                    for kind in ('runner', 'container', 'focal'):
                         matrix = json.loads(rows[kind + '_matrix'])['include']
                         self.assertEqual(json.loads(rows['has_' + kind]), bool(matrix))
                         matrices.extend(matrix)
@@ -125,3 +134,44 @@ class PlanningTests(unittest.TestCase):
                         self.assertEqual(spoj['acquisition'], 'ubuntu')
                         self.assertEqual(spoj['cxx'], 'g++-16')
                         self.assertTrue(spoj['container'].startswith('ubuntu:26.10@sha256:'))
+
+
+class FocalWorkflowTests(unittest.TestCase):
+    def test_workflow_boundaries_and_no_library_baseline_expansion(self):
+        workflows = {n: yaml.safe_load((ROOT / f'.github/workflows/{n}.yml').read_text())
+                     for n in ('profiles', 'extensions', 'matrix', 'profile-host-tools')}
+        profiles = workflows['profiles']['jobs']
+        self.assertEqual(profiles['focal-host-tools']['if'], "needs.plan.outputs.has_focal == 'true'")
+        self.assertEqual(profiles['snapshot-focal']['needs'], ['plan', 'focal-host-tools'])
+        self.assertEqual(profiles['snapshot']['needs'], 'plan')
+        self.assertEqual(profiles['snapshot-container']['needs'], 'plan')
+        rows = workflows['extensions']['jobs']['scan']['strategy']['matrix']['include']
+        focal, = [r for r in rows if r.get('acquisition') == 'focal']
+        self.assertEqual(focal, dict(label='uoj-gcc10', runner='ubuntu-24.04', acquisition='focal', library=False))
+        self.assertEqual([r['label'] for r in rows if r.get('library', True)],
+                         ['gcc-14', 'gcc-15', 'gcc-16', 'alma-8', 'mingw'])
+        for workflow in workflows.values():
+            for job in workflow['jobs'].values():
+                for step in job.get('steps', []):
+                    if 'uses' in step:
+                        if step['uses'].startswith('./'):
+                            # In-repo composite action: its own external uses must be pinned.
+                            local = yaml.safe_load((ROOT / step['uses'] / 'action.yml').read_text())
+                            inner = [s['uses'] for s in local['runs']['steps'] if 'uses' in s]
+                            self.assertTrue(inner)
+                            for u in inner:
+                                self.assertRegex(u, r'@[0-9a-f]{40}$')
+                            continue
+                        self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
+        runner = (ROOT / 'ci/profiles/in-focal.sh').read_text()
+        self.assertIn('--compiler /usr/bin/g++-10', runner)
+        self.assertIn('--no-library', runner)
+        self.assertNotIn('--reproduced-build', runner)
+        self.assertNotIn('cmake -S', runner)
+        self.assertIn('LD_LIBRARY_PATH', runner)
+        builder = (ROOT / 'ci/profiles/build-host-tools.sh').read_text()
+        self.assertIn('-static-libstdc++ -static-libgcc', builder)
+        self.assertIn('binary-audit.py', builder)
+        lock = json.loads((ROOT / 'ci/profiles/host-tools.json').read_text())
+        self.assertRegex(lock['image'], r'@sha256:[0-9a-f]{64}$')
+        self.assertRegex(lock['python_sha256'], r'^[0-9a-f]{64}$')

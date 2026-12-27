@@ -10,6 +10,17 @@ import subprocess
 import tempfile
 
 
+# Narrowly audited GCC 10.3 capabilities (gcc/c-family/c.opt at the release
+# tag). Existing compiler rows retain their six checks. Aliases are extra
+# observations, never a successful substitute for unsupported C++23.
+DIALECTS = ('c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++23', 'gnu++23')
+GCC10_DIALECTS = ('c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++2a', 'gnu++2a')
+
+
+def dialect_supported(version, dialect):
+    return version != '10.3.0' or dialect in GCC10_DIALECTS
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -96,6 +107,14 @@ class Smoke:
         finally:
             (self.output / "rows.json").write_text(json.dumps(self.rows, indent=2) + "\n", encoding="utf-8")
 
+    def unsupported(self, dialect):
+        self.rows.append(dict(platform=self.args.platform,
+                              gcc=f"{self.gcc} {self.version} ({self.triple})",
+                              dialect=dialect, check=dialect, result="unsupported",
+                              reason="GCC 10.3.0 has no C++23 mode", passed=None))
+        (self.output / "rows.json").write_text(json.dumps(self.rows, indent=2) + "\n", encoding="utf-8")
+        print(f"UNSUPPORTED {dialect}: GCC 10.3.0 has no C++23 mode", flush=True)
+
     def cli_case(self, name, fixture, dialect, options=(), expected=None, sample=False, strip=False):
         sample_file = self.work / "sample.in"
         sample_file.write_bytes(b"")
@@ -154,6 +173,26 @@ class Smoke:
         if not no_prune:
             self.analysis(text, artifact)
         return artifact, "fixture profile command fact resolved by moved condition worker"
+
+    def uoj(self):
+        require(self.version == "10.3.0" and self.triple == "x86_64-linux-gnu", "wrong UOJ oracle compiler")
+        fixtures = self.fixtures
+        self.fixtures = Path(__file__).with_name("fixtures").resolve()
+        sample = self.work / "uoj.in"
+        sample.write_bytes(b"")
+        try:
+            result, text, output, artifact = self.invoke("uoj-capabilities", "uoj", "c++20",
+                                                        ["--judge", "uoj", "--verify-run", str(sample)])
+        finally:
+            self.fixtures = fixtures
+        require(result.returncode == 0 and artifact == "pruned", result.stderr + text)
+        self.analysis(text, artifact)
+        require("runtime compared 1 samples" in text, "UOJ runtime comparison missing")
+        require("constrained-out gate: GCC 10 unverified" in text, "A18 refusal missing")
+        require("compiler capability: GCC 10 unverified" in text, "constructor not retained by capability gate")
+        require("GCC 10.3.0 CWG2518 not listed" in text, "A16/A19 gate widened")
+        require("unreachable constructor" in output.read_text(), "A18 removed uncertified constructor")
+        return artifact, "shipped UOJ profile; A16/A19 closed, A18 retained; compiled with exact GCC 10.3"
 
     def apple(self):
         env = dict(os.environ, PATH="/usr/bin:/bin:" + os.environ.get("PATH", ""))
@@ -234,11 +273,18 @@ class Smoke:
                             self.observe(name, dialect, lambda p=no_prune: self.profile(dialect, p))
                     if self.args.apple_default:
                         self.observe("apple-default", "default", self.apple)
+                if getattr(self.args, "uoj", False):
+                    self.observe("uoj-capabilities", "c++20", self.uoj)
                 if not self.args.smoke_only:
-                    for dialect in ("c++17", "gnu++17", "c++20", "gnu++20", "c++23", "gnu++23"):
+                    dialects = DIALECTS + (('c++2a', 'gnu++2a') if self.version == '10.3.0' else ())
+                    for dialect in dialects:
+                        if not dialect_supported(self.version, dialect):
+                            self.unsupported(dialect)
+                            continue
                         self.observe(dialect, dialect, lambda d=dialect: self.cli_case(
                             d, "stl_preprocess", d))
-        return 0 if all(row["passed"] for row in self.rows) else 1
+        return 0 if all(row["passed"] is True or (row["result"] == "unsupported" and row["passed"] is None)
+                        for row in self.rows) else 1
 
 
 if __name__ == "__main__":
@@ -254,6 +300,7 @@ if __name__ == "__main__":
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--minimum", action="store_true")
     parser.add_argument("--apple-default", action="store_true")
+    parser.add_argument("--uoj", action="store_true", help="Exact shipped UOJ profile and capability checks")
     parser.add_argument("--cross", action="store_true")
     args = parser.parse_args()
     raise SystemExit(Smoke(args).execute())

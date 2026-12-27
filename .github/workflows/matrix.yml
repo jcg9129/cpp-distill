@@ -13,8 +13,32 @@ concurrency:
 jobs:
   changes:
     uses: ./.github/workflows/changes.yml
+  # The same portable tools and locked focal acquisition serve capture,
+  # A1/A2, and the exact x86_64 GCC 10.3 oracle/compatibility leg.
+  focal-host-tools:
+    uses: ./.github/workflows/profile-host-tools.yml
+  focal-acquisition:
+    needs: focal-host-tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: profile-host-tools
+          path: out
+      - name: Focal compiler and portable tooling smoke
+        run: bash ci/profiles/focal.sh smoke
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: focal-acquisition
+          path: |
+            out/focal/acquisition.json
+            out/focal-host-tools/diagnostic-audit.json
+          if-no-files-found: error
   matrix:
-    needs: changes
+    needs: [changes, focal-host-tools]
     if: ${{ !cancelled() }}
     name: matrix (${{ matrix.platform }})
     runs-on: ${{ needs.changes.outputs.build == 'true' && matrix.runner || 'ubuntu-24.04' }}
@@ -120,6 +144,24 @@ jobs:
         if: ${{ needs.changes.outputs.build == 'true' && (!cancelled() && steps.isolate_linux.outcome == 'success') }}
         shell: bash
         run: bash ci/llvm/in-container.sh "$SDK_CONTAINER" bash ci/matrix/linux.sh smoke
+      - name: Download focal host tools
+        if: ${{ needs.changes.outputs.build == 'true' && (!cancelled() && matrix.platform == 'linux-x86_64' && steps.isolate_linux.outcome == 'success') }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: profile-host-tools
+          path: out
+      - name: Audit portable oracle binaries
+        if: ${{ needs.changes.outputs.build == 'true' && (!cancelled() && matrix.platform == 'linux-x86_64' && steps.isolate_linux.outcome == 'success') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for binary in isolated/oracles/*; do
+            python3 ci/llvm/binary-audit.py "$binary" --output "results/$(basename "$binary")-audit.json"
+          done
+      - name: Exact focal GCC 10.3 oracles and applicable dialects
+        if: ${{ needs.changes.outputs.build == 'true' && (!cancelled() && matrix.platform == 'linux-x86_64' && steps.isolate_linux.outcome == 'success') }}
+        shell: bash
+        run: bash ci/profiles/focal.sh matrix
       - name: Official GCC 14 and 15 dialects
         if: ${{ needs.changes.outputs.build == 'true' && (!cancelled() && steps.isolate_linux.outcome == 'success') }}
         shell: bash

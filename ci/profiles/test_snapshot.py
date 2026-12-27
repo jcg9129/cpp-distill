@@ -638,7 +638,7 @@ predefined = "fixture-predefined.txt"
 
     def test_matrix_selection_builds_and_bad_input(self):
         rows = matrix()['include']
-        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'baekjoon-gcc14-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'spoj-gcc16-gnupp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23'})
+        self.assertEqual({r['profile'] for r in rows}, {'atcoder-gcc15-gnupp23', 'baekjoon-gcc14-gnupp23', 'codeforces-gcc14-cpp23', 'cses-gcc13-cpp23', 'qoj-gcc15-cpp23', 'kattis-gcc15-gnupp23', 'library-checker-gcc15-cpp23', 'spoj-gcc16-gnupp23', 'timus-gcc13-cpp23', 'yukicoder-gcc16-cpp23', 'yukicoder-gcc16-gnupp23', 'uoj-gcc10-cpp20'})
         self.assertEqual(matrix('baekjoon-gcc14-gnupp23')['include'][0],
                          dict(profile='baekjoon-gcc14-gnupp23', version='14.2.0', runner='ubuntu-24.04',
                               build='', compiler='image=' + BAEKJOON_IMAGE,
@@ -722,6 +722,42 @@ predefined = "fixture-predefined.txt"
         self.assertTrue(library_checker_only['has_container'])
         self.assertEqual(library_checker_only['runner_matrix'], {'include': []})
         self.assertEqual(library_checker_only['container_matrix'], matrix('library-checker-gcc15-cpp23'))
+
+
+class FocalMatrixTests(unittest.TestCase):
+    def fixture(self, **changes):
+        return dict(compiler={'version': '10.3.0'}, triple='x86_64-linux-gnu',
+                    snapshot_compiler={'package': 'ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04'}, **changes)
+
+    def test_focal_has_a_separate_partition_and_explicit_compiler(self):
+        from matrix import UBUNTU_20_04
+        # The shared acquisition still works for synthetic profile data.
+        with patch('matrix.tomllib.loads', return_value=self.fixture()):
+            row, = matrix('cses-gcc13-cpp23')['include']
+            jobs = job_matrices('cses-gcc13-cpp23')
+        self.assertEqual(row['container'], UBUNTU_20_04)
+        self.assertEqual(row['cxx'], 'g++-10')
+        self.assertTrue(row['host_tools'])
+        self.assertEqual(row['build'], '')
+        self.assertEqual(jobs['focal_matrix'], {'include': [row]})
+        self.assertTrue(jobs['has_focal'])
+        self.assertFalse(jobs['has_container'])
+        self.assertFalse(jobs['has_runner'])
+        activated = job_matrices('uoj-gcc10-cpp20')
+        self.assertTrue(activated['has_focal'])
+        self.assertFalse(activated['has_container'])
+        self.assertFalse(activated['has_runner'])
+        self.assertEqual(activated['focal_matrix']['include'][0]['compiler'],
+                         'package=ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04')
+
+    def test_focal_refuses_unaudited_compilers_and_revisions(self):
+        for change in ({'compiler': {'version': '10.5.0'}},
+                       {'snapshot_compiler': {'package': 'ubuntu-20.04:g++-10=10.5.0-1ubuntu1~20.04'}},
+                       {'snapshot_compiler': {'package': 'ubuntu-20.04:g++-11=11.1.0-1ubuntu1'}}):
+            data = self.fixture()
+            data.update(change)
+            with patch('matrix.tomllib.loads', return_value=data), self.assertRaises(ValueError):
+                matrix('cses-gcc13-cpp23')
 
 
 if __name__ == '__main__':

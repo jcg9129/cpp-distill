@@ -3924,6 +3924,7 @@ void decideConstructors(Analysis& a, Sema& sema, Constructors& found) {
     // Canonical declaration first, then out-of-line definitions by identity.
     std::sort(result.declarations.begin(),result.declarations.end(),[](auto x,auto y) { return x.begin < y.begin; });
     if (result.declarations.empty() && declaration) result.declarations.push_back(*declaration);
+    if (reason.empty() && a.model.constrainedOutGate != "applied") reason = "compiler capability: " + a.model.constrainedOutGate;
     if (reason.empty() && found.unknownDeduction) reason = "class template argument deduction: unresolved target";
     if (reason.empty() && !isa<ClassTemplatePartialSpecializationDecl>(owner))
       if (const auto why = found.deductionReason(owner,c); !why.empty()) reason = "class template argument deduction: " + why;

@@ -1,8 +1,9 @@
 # Roots: data/names/standard-headers.txt and every ext/pb_ds/ header.
 # Limitation: computed include operands are not followed.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# A1 mingw-w64; generator ci/extensions/generate.py v2; merged 2026-11-15
+# A1 mingw-w64; generator ci/extensions/generate.py v2; merged 2026-12-27
 # Scanned: g++.exe (Rev7, Built by MSYS2 project) 16.2.0; x86_64-w64-mingw32; mingw-w64-x86_64-crt 14.0.0.r598.ge3d18511f-1; mingw-w64-x86_64-gcc 16.2.0-7; mingw-w64-x86_64-headers 14.0.0.r598.ge3d18511f-1; 62 reachable headers
+# Scanned: g++.exe (Rev9, Built by MSYS2 project) 16.2.0; x86_64-w64-mingw32; mingw-w64-x86_64-crt 14.0.0.r777.g38da246f8-2; mingw-w64-x86_64-gcc 16.2.0-9; mingw-w64-x86_64-headers 14.0.0.r777.g38da246f8-2; 61 reachable headers
 ARG_MAX
 CLK_TCK
 CLOCK_MONOTONIC

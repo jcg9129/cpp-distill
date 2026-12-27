@@ -1,9 +1,11 @@
 # Roots: data/names/standard-headers.txt and every ext/pb_ds/ header.
 # Limitation: computed include operands are not followed.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# A1 macos-libc; generator ci/extensions/generate.py v2; merged 2026-11-15
+# A1 macos-libc; generator ci/extensions/generate.py v2; merged 2026-12-27
 # Scanned: Apple clang version 17.0.0 (clang-1700.0.13.5); arm64-apple-darwin24.6.0; 15.8.2; arm64; 211 reachable headers
+# Scanned: Apple clang version 17.0.0 (clang-1700.0.13.5); arm64-apple-darwin24.6.0; 15.8.3; arm64; 211 reachable headers
 # Scanned: Apple clang version 17.0.0 (clang-1700.0.13.5); x86_64-apple-darwin24.6.0; 15.7.9; x86_64; 211 reachable headers
+# Scanned: Apple clang version 17.0.0 (clang-1700.0.13.5); x86_64-apple-darwin24.6.0; 15.8.3; x86_64; 211 reachable headers
 ACCESSX_MAX_DESCRIPTORS
 ACCESSX_MAX_TABLESIZE
 ARG_MAX

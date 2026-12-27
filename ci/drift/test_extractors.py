@@ -17,7 +17,8 @@ FIXTURES = Path(__file__).with_name('fixtures')
 WATCH = ROOT / 'data/judges/watch'
 SELECTED = sorted(p.stem for p in WATCH.glob('*.toml'))
 SOURCES = watches(SELECTED)
-PAGES = [s for s in SOURCES if s['extractor'] != 'manual_observation']
+# UOJ retains only authentic bytes; mutations are tested in memory below.
+PAGES = [s for s in SOURCES if s['extractor'] not in ('manual_observation', 'uoj')]
 
 
 def extension(source):
@@ -50,6 +51,39 @@ class ExtractorTests(unittest.TestCase):
             for variant, expected in classes.items():
                 with self.subTest(profile=source['profile'], source=source['id'], variant=variant):
                     self.assertEqual(self.check(source, fixture(source, variant).read_bytes()), expected)
+
+    def test_uoj_authentic_faq_and_in_memory_failures(self):
+        import hashlib
+        source = next(s for s in SOURCES if s['extractor'] == 'uoj')
+        data = fixture(source, 'current').read_bytes()
+        meta = json.loads((FIXTURES / 'uoj/fetch.json').read_text())
+        self.assertEqual(len(data), meta['bytes'])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), meta['sha256'])
+        self.assertEqual(meta['status'], 200)
+        self.assertEqual(meta['url'], source['url'])
+        self.assertEqual(self.check(source, data), 'same facts')
+        page = data.decode()
+        for old, new in [('g++ 10.3.0', 'g++ 10.4.0'), ('-O2', '-O3'),
+                         ('-lm -O2', '-O2 -lm'), ('-DONLINE_JUDGE', '-DONLINE_JUDGE -DONLINE_JUDGE'),
+                         ('Ubuntu 20.04', 'Ubuntu 22.04')]:
+            with self.subTest(old=old):
+                self.assertIn(old, page)
+                self.assertEqual(self.check(source, page.replace(old, new).encode()), 'different facts')
+        for old, new in [('C++的编译器是 ', 'missing compiler '),
+                         ('C++14 / C++17 / C++20 同理', 'C++14 / C++17 同理'),
+                         ('<article class="uoj-article">', '<article></article><article>'),
+                         ('<h4>3. UOJ的测评环境</h4>', '<h4>missing environment</h4>')]:
+            with self.subTest(old=old):
+                self.assertEqual(self.check(source, page.replace(old, new).encode()), 'extractor failure')
+        for substituted, expected in [(b'', 'extractor failure'),
+                                      (b'<title>Login</title>', 'fetch failure'),
+                                      (b'<title>Attention Required! | Cloudflare</title>', 'fetch failure')]:
+            self.assertEqual(self.check(source, substituted), expected)
+        self.assertEqual(self.check(source, b'', {'status': 403}), 'evidence unavailable')
+        def unavailable(*args, **kwargs):
+            raise TimeoutError('offline timeout')
+        self.assertEqual(inspect(source, unavailable)[0], 'evidence unavailable')
+        self.assertEqual(self.check(source, page.replace('\n', '\r\n').encode('utf-8-sig')), 'same facts')
 
     def test_ucup_reuses_qoj_facts_and_handles_article_redirect(self):
         qoj = next(s for s in SOURCES if s['profile'] == 'qoj-gcc15-cpp23' and s['id'] == 'qoj')

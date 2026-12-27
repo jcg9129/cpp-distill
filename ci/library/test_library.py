@@ -258,6 +258,8 @@ def test_full_matrix_versions_headers_and_schema_required():
     assert set(result['versions']) == {'14', '17'}
     assert get_agreement(result, '17', 'new')['unknown']
     assert any(b.startswith('profile-timus-') for b in expected_builds())
+    assert 'profile-uoj-gcc10-cpp20' in expected_builds()
+    assert 'extensions-uoj-gcc10' not in expected_builds()
     assert 'profile-spoj-gcc16-gnupp23' in expected_builds()
     assert 'profile-baekjoon-gcc14-gnupp23' in expected_builds()
     assert 'extensions-mingw' in expected_builds() and 'extensions-macos-arm64' not in expected_builds()
@@ -1078,3 +1080,31 @@ def test_cross_build_integer_candidate_cannot_borrow_omitted_absence():
     assert not get_classification(data, '14', 'cfloat')['macros']['FLT_EVAL_METHOD']['independent']
     # Synthetic blockers used for merging must not pollute the full evidence.
     assert b['audit']['roots']['cfloat']['macros'] == {}
+
+
+def test_committed_baseline_covers_complete_matrix():
+    # Activation requires CI evidence for every derived profile and scan build.
+    data = decode(json.loads((ROOT / 'data/library/library.json').read_text()))
+    assert set(data['builds']) == set(expected_builds())
+
+
+def test_gcc10_singleton_agreement_and_negative_evidence(trust_files):
+    def old(build='profile-uoj-gcc10-cpp20', hosted='1'):
+        data = trust_report(trust_files, build, hosted=hosted)
+        data.update(major='10', gcc='10.3.0', std='c++20', reproduced=False,
+                    provenance={'snapshot_compiler': 'package=ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04'})
+        return data
+    a = old()
+    merged = merge([a], [a['build']])
+    assert get_agreement(merged, '10', 'charconv')['defined'] == {'__cpp_lib_to_chars': '201611L'}
+    for hosted in ('0', None):
+        bad = old(hosted=hosted)
+        assert not get_agreement(merge([bad], [bad['build']]), '10', 'charconv')['defined']
+        second = old('second', hosted=hosted)
+        assert not get_agreement(merge([old(), second], [a['build'], 'second']), '10', 'charconv')['defined']
+    # Relabelling the same acquisition neither proves build independence nor
+    # bypasses a contradictory observation; current policy permits singleton.
+    b = old('same-acquisition')
+    assert get_agreement(merge([old(), b], [a['build'], b['build']]), '10', 'charconv')['defined']
+    b['headers']['charconv']['macros']['__cpp_lib_to_chars'] = '999L'
+    assert not get_agreement(merge([old(), b], [a['build'], b['build']]), '10', 'charconv')['defined']

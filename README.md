@@ -32,10 +32,10 @@ Verify the downloaded archive **before extraction**. For example, on Linux:
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
 # Require an OK result for your downloaded archive, then:
-tar -xzf distill-0.3.0-linux-x86_64.tar.gz
+tar -xzf distill-0.4.1-linux-x86_64.tar.gz
 ```
 
-On macOS use `shasum -a 256 distill-0.3.0-macos-arm64.tar.gz` and compare its
+On macOS use `shasum -a 256 distill-0.4.1-macos-arm64.tar.gz` and compare its
 hex digest with the exact filename's entry in `SHA256SUMS`. Extract it, then
 put `distill` on `PATH`. macOS may quarantine an unsigned downloaded executable;
 after verifying and trusting the download, remove its quarantine attribute:
@@ -45,7 +45,7 @@ xattr -d com.apple.quarantine /path/to/distill
 brew install gcc
 ```
 
-On Windows compare `(Get-FileHash .\distill-0.3.0-windows-x86_64.zip -Algorithm SHA256).Hash`
+On Windows compare `(Get-FileHash .\distill-0.4.1-windows-x86_64.zip -Algorithm SHA256).Hash`
 with `SHA256SUMS`, extract the ZIP, and put `distill.exe` and your real MinGW
 GCC on `PATH` (for MSYS2 UCRT64, typically `C:\msys64\ucrt64\bin`). PowerShell
 uses `.\distill.exe` to run an executable in the current directory. Source,
@@ -236,8 +236,13 @@ check can reject that candidate. See [report details](docs/design.md#49-report).
 | `qoj-gcc15-cpp23` | `qoj`, `ucup` | QOJ / Universal Cup | GCC 15.2.0 | `c++23` | Approximate |
 | `spoj-gcc16-gnupp23` | `spoj` | SPOJ | GCC 16.2.0 | `gnu++23` | Approximate |
 | `timus-gcc13-cpp23` | `timus` | Timus | GCC 13.2.0 | `c++23` | Approximate |
+| `uoj-gcc10-cpp20` | `uoj` | UOJ | GCC 10.3.0 | `c++20` (201709L) | Approximate |
 | `yukicoder-gcc16-cpp23` | `yukicoder` | yukicoder | GCC 16.2.0 | `c++23` | Approximate |
 | `yukicoder-gcc16-gnupp23` | — | yukicoder | GCC 16.2.0 | `gnu++23` | Approximate |
+
+UOJ uses GCC 10's C++20 draft value `201709L`. Its observed custom-test output
+cap prevents a full judge-side DPROBE check; see the
+[UOJ evidence and CI import checklist](data/judges/README.md#uoj-c-20-activation-and-required-ci-imports).
 
 Use `--judge codeforces-gcc14-cpp23` to pin a compiler option. Full names never
 change meaning; aliases track the newest supported GCC option and may move in
@@ -280,9 +285,10 @@ distill --judge-probe codeforces --part 1/8 > probe.cpp
 distill --judge-check codeforces part*.txt --record observations
 ```
 
-Bundled profiles use `<name>-probe-expected.txt`. Baekjoon's initial CI capture is
-pending; import its snapshot and expectation before release. Its `C++26` option
-is deferred, as for QOJ: the audited A6 ADL registry ends at C++23. `--judge-check` validates
+Bundled profiles use `<name>-probe-expected.txt`. SPOJ and Baekjoon ship CI-produced
+snapshots, probe expectations and L1c library facts; both profiles remain approximate
+because their exact judge builds are unknown. Baekjoon's `C++26` option is deferred,
+as for QOJ: the audited A6 ADL registry ends at C++23. `--judge-check` validates
 complete part manifests, headers, counts and checksums, then reports matches, mismatches,
 missing, extra and unsupported facts with checked/skipped counts. It exits 0 only when
 nothing failed. Missing expectations (e.g. in a user profile) explicitly fail.

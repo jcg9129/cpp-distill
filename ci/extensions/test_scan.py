@@ -116,5 +116,30 @@ class IdentityTests(unittest.TestCase):
                 validate_report(report, registry())
 
 
+class A1OnlyScanTests(unittest.TestCase):
+    def test_no_library_option_still_generates_inventories_and_identity_reports(self):
+        import scan
+        from subprocess import CompletedProcess
+        with tempfile.TemporaryDirectory(dir='.') as directory:
+            root = Path(directory).resolve()
+            cpp = root / 'include/c++/10/vector'
+            libc = root / 'include/features.h'
+            cpp.parent.mkdir(parents=True)
+            cpp.write_text('#define OLD_CPP_NAME 1\n')
+            libc.write_text('#define OLD_LIBC_NAME 1\n')
+            search = [cpp.parent, libc.parent]
+            output = root / 'output'
+            with patch('scan.run', return_value=CompletedProcess([], 0, '10.3.0\n', '')), \
+                    patch('scan.subprocess.run', return_value=CompletedProcess([], 0, '', '')), \
+                    patch('scan.search_paths', return_value=search), \
+                    patch('scan.reachable', return_value={cpp, libc}):
+                scan.scan('linux', '/usr/bin/g++-10', output, 'focal fixture', 'uoj-gcc10', library=False)
+            self.assertEqual({p.name for p in output.iterdir()}, {
+                'glibc.txt', 'libstdc++.txt', 'glibc-identity.json', 'libstdc++-identity.json'})
+            self.assertIn('OLD_CPP_NAME', (output / 'libstdc++.txt').read_text())
+            self.assertIn('OLD_LIBC_NAME', (output / 'glibc.txt').read_text())
+            validate_report(json.loads((output / 'glibc-identity.json').read_text()), registry())
+
+
 if __name__ == '__main__':
     unittest.main()

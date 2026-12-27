@@ -20,7 +20,8 @@ Aliases track the newest supported GCC option. D6c adds `cses-gcc13-cpp23` (alia
 `yukicoder-gcc16-cpp23` (alias `yukicoder`), `yukicoder-gcc16-gnupp23`
 (no alias), `library-checker-gcc15-cpp23` (alias `library-checker`),
 `timus-gcc13-cpp23` (alias `timus`), `spoj-gcc16-gnupp23` (alias `spoj`) and
-`baekjoon-gcc14-gnupp23` (aliases `baekjoon`, `boj`).
+`baekjoon-gcc14-gnupp23` (aliases `baekjoon`, `boj`) and
+`uoj-gcc10-cpp20` (alias `uoj`).
 Universal Cup (https://contest.ucup.ac/) runs QOJ 4.5.52 (footer checked
 2026-12-26). Its operator's [QOJ environment post](https://contest.ucup.ac/blog/221)
 redirects to `/blog/qingyu/blog/221` and matches https://qoj.ac/blog/221:
@@ -159,8 +160,9 @@ GCC 10.3 has an upstream [15-name special-builtin audit](../builtins/README.md),
 independent of judge profiles. For `std = "c++20"` or `"gnu++20"`, its snapshot
 must contain the actual `__cplusplus = 201709L`, while the profile's nominal
 edition stays C++20. `202002L` and `201703L` are rejected for that mode; strict
-and GNU modes must also agree with `__STRICT_ANSI__`. No UOJ profile or snapshot
-is bundled yet. Other GCC 10 minors and GCC 11/12 remain unregistered, and
+and GNU modes must also agree with `__STRICT_ANSI__`. The UOJ profile selects
+this mode; its snapshot/expectation pair must come from CI (see the activation
+checklist below). Other GCC 10 minors and GCC 11/12 remain unregistered, and
 the GCC 13–16 approximate identity/integer-constant audits remain unchanged.
 
 ## Snapshot format version 1
@@ -974,7 +976,7 @@ their name and digest match.
 The serialized [profile maintenance workflow](../../.github/workflows/drift.yml)
 checks evidence and complete artifact downloads weekly, and regenerates profiles
 from a cold start monthly. Dispatch can select claims and full profile names.
-All eleven profile definitions, including Baekjoon and SPOJ, participate in availability,
+All twelve profile definitions, including UOJ, Baekjoon and SPOJ, participate in availability,
 reproduction and evidence checks. Timus availability downloads the complete
 pinned WinLibs zip and verifies its SHA-256 without extraction or compiler
 execution. Monthly reproduction compares both Timus outputs byte for byte,
@@ -1054,3 +1056,118 @@ changes through `drift: <profile>: library` issues. A selected profile limits
 issue reporting, while agreement always scans the full matrix. Missing/failed
 matrix results cannot pass. As with reproduction, library alerts require human
 closure after investigation; automatic passes do not update `updated`.
+
+## UOJ C++ 20 activation and required CI imports
+
+`uoj-gcc10-cpp20` (alias `uoj`, reviewed 2026-12-26) is the twelfth profile,
+**approximate**. The official [FAQ](https://uoj.ac/faq) publishes GCC 10.3.0,
+Linux/Ubuntu 20.04 64-bit, `g++ code.cpp -o code -lm -O2 -DONLINE_JUDGE`,
+appending `-std=c++20` for this option. Thus `-O2` is published evidence.
+The actual GCC 10 macro is `__cplusplus=201709L`; its nominal edition stays
+C++20 and the mode is strict. The raw discovery chunks and fetched-page
+provenance are in
+[observations/uoj-observed-2026-12-26.md](observations/uoj-observed-2026-12-26.md).
+The real FAQ extractor/fixture watches published facts only.
+
+Acquisition reuses #174's focal image and all 36 exact package versions in
+[ci/profiles/focal.md](../../ci/profiles/focal.md), including
+`g++-10=10.3.0-1ubuntu1~20.04` and snapshot `20230302T000000Z`. Modern host
+binaries and portable Python are separate from `/usr/bin/g++-10` and its
+headers/runtime. This is snapshot provenance, not a judge build assertion;
+no `build` or `--reproduced-build` is supplied. Compare the captured library
+date, libc, fortify and PIE to the observation; a mismatch must be documented,
+not hidden by fabricated definitions. Flags are exactly `-O2 -DONLINE_JUDGE`,
+link is `-lm`, and no native model is needed. The special-builtin registry is
+`gcc-10.3`; approximate identity/integer-constant and character-type source
+audits still cover only their existing versions. PBDS remains not-covered.
+
+A16/A19 remain closed (`CWG2518 not listed`). A18 now has an independent,
+conservative `GCC 10 unverified` refusal on either judge or checking compiler:
+constructors are retained until exact early-Concepts/tripwire behavior is
+certified. The capability is serialized in worker protocol 23, immutable on
+return and enforced by model validation. Other pruning remains available.
+D3j retains the existing pre-C++23 inherited-guide gate. The x86_64 matrix
+leg tests the exact acquisition, C++17/GNU C++17/C++20/GNU C++20 and C++2a/GNU
+C++2a aliases, with explicit unsupported C++23 results. Compiler oracles use
+modern-built executables, differential resolver evaluation, nonzero token/
+location/runtime comparison counts and applicable pipeline fixtures. Shipped
+UOJ smoke checks constructor retention and closed A16/A19 gates.
+
+GCC 10 L1c is deliberately a **singleton** build,
+`profile-uoj-gcc10-cpp20`, under existing agreement/lexical-audit rules.
+`uoj-gcc10` is A1/A2 only and emits no library report. It must not be counted
+as independent L1c corroboration. Full matrix completeness, missing/error
+header distinctions and exact dialect/target/ordered-input checks still apply.
+UOJ's observed ranges `201911L` is a review target, not a handwritten fact.
+
+The observed custom-test output cap is about 100 characters. Full DPROBE
+cannot fit even its header; partitioning does not repair this. The default
+60000-byte budgets are CI/protocol limits, **not** measured UOJ limits. Shipping
+without full judge-side DPROBE is accepted. CI captures the expected diagnostic
+output, but the snippets must never be accepted as `--judge-check` evidence.
+
+Dispatch the following **on the candidate branch**, in order; this patch does
+not include locally generated snapshots, inventories or a library baseline:
+
+1. `profiles.yml`, input `profiles=uoj-gcc10-cpp20` (other inputs at defaults).
+   Review `snapshot-uoj-gcc10-cpp20`, including `acquisition.json` (exact package
+   closure), the successful `uoj-gcc10-cpp20-regenerated.marker`, and compiler,
+   dialect, builtin/native and provenance headers. Import **only**
+   `uoj-gcc10-cpp20-predefined.txt` and `uoj-gcc10-cpp20-probe-expected.txt`
+   byte for byte into `data/judges/`. Retain `uoj-gcc10-cpp20-library.json`
+   as capture evidence; do not commit it or the marker. Confirm actual
+   `201709L`, strict mode, libstdc++ 10/date and glibc, and record hardening
+   differences from the observation without adding guessed flags.
+2. `extensions.yml`, **no inputs**, full matrix. Require the exact focal
+   `extensions-uoj-gcc10` acquisition and `*-identity.json` A2 report to pass;
+   require no UOJ `*-library.json`. Review `extensions-merged` and import its
+   four `libstdc++.txt`, `glibc.txt`, `mingw-w64.txt`, `macos-libc.txt` into
+   `data/extensions/`, preserving the union and all prior names. Do not copy
+   raw per-row lists over the union. Manually audit any A2 counterexample;
+   never weaken identity policy to get a scan through.
+3. `library.yml`, **no inputs**, complete matrix including all profiles and
+   eligible scan rows. The first comparison is expected to differ. Review
+   `library-generated/library-evidence.json`, all `library-snapshot-*` and
+   eligible `extensions-*` evidence, major-10 singleton coverage, fact/unknown
+   deltas and generated C++ size (cap 1,200,000 bytes). Import **only**
+   `library-generated/library.json` byte for byte as `data/library/library.json`.
+   Never use `--allow-subset`, assemble facts by hand, or import A1-only library
+   reports. Keep full evidence and CI run URLs for review.
+4. After imports, rerun `library.yml` (**no inputs**) and require a clean
+   baseline comparison. Dispatch `matrix.yml` and `ci.yml` (**no inputs**);
+   require the exact GCC10.3 x86_64 oracle/compatibility leg and normal checks
+   to pass. `matrix-linux-x86_64` contains `uoj-acquisition.json`, oracle logs/
+   attempt counts, capability reports and dialect results. Rerun
+   `profiles.yml` with `profiles=uoj-gcc10-cpp20` if needed to verify imported
+   byte equality.
+5. Final read/check workflow: `drift.yml`, inputs
+   `profiles=uoj-gcc10-cpp20`, `claims=evidence,availability,reproduction`.
+   This checks fetched FAQ facts, package/image availability, and regenerated
+   byte equality. It is not a new judge custom-test observation. The workflow's
+   normal issue reporting is a maintainer action, not performed locally here.
+
+Until step 1, UOJ lookup/alias/listing and diagnostics fail because the real
+snapshot is missing; the unit suite's bundled UOJ/alias/catalog checks and
+`ci/drift/test_reproduction.py::test_all_shipped_outputs_are_compared_including_timus`
+fail deliberately. Until step 3,
+`ci/library/test_library.py::test_committed_baseline_covers_complete_matrix`
+fails and full `library.yml` comparison differs. Inventory verification needs
+step 2; no local test can certify missing CI scan evidence. The UOJ shipped
+compatibility smoke also requires step 1. Do not mask these failures or merge
+before imports and final green checks.
+
+Pre-import ARM64 validation used the release LLVM 23.1.5-1 SDK, Clang 22.1.8,
+LLD, RelWithDebInfo `-O1 -g0`, one build job and timeout-bounded tests. The build
+passed; CTest passed **106/120** (all 81 caide cases included). The 14 failures
+caused by the missing UOJ snapshot are: `unit`, `library_macros`,
+`library_macros_clang`, `library_macros_differential`, `resolver_clang`,
+`resolver_differential`, `resolve_cases`, `resolve_cases_clang`,
+`resolve_cases_differential`, `pipeline_cases`, `pipeline_cli`,
+`pipeline_pruning`, `pipeline_clang`, and `cli_options`. Catalog loading affects
+existing profiles too, so these failures must not be bypassed. The new
+synthetic UOJ and A18 gate tests, full constrained-constructor suite and its
+pipeline passed. Python suites passed **522 checks**, with only the two
+artifact-dependent failures named above (64/65 drift tests and 270/271 library
+tests passed). Profile (83), matrix (16), extension (19), LLVM (10), release
+(20), retry (23), CI-selection (11) and measurement (6) suites passed fully.
+Exact x86_64 GCC 10.3 oracle/compatibility execution remains a CI requirement.

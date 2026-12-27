@@ -19,8 +19,9 @@ def build(sdk_platform, release_build=False):
     subprocess.run([sys.executable, "ci/llvm/acquire.py", "--source", "release",
                     "--version", "23.1.5", "--rev", "1", "--platform", sdk_platform],
                    check=True, timeout=900)
+    oracles = sdk_platform == "linux-x86_64" and not release_build
     command = ["cmake", "-S", ".", "-B", str(BUILD), "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
+               "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=" + ("ON" if oracles else "OFF"),
                f"-DDISTILL_LLVM_DIR={WORK / 'sdk/lib/cmake/llvm'}"]
     if release_build:
         identity = json.loads((RESULTS / "release.json").read_text(encoding="utf-8"))
@@ -34,7 +35,11 @@ def build(sdk_platform, release_build=False):
         command += ["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl", "-DCMAKE_RC_COMPILER=rc"]
     else:
         command += ["-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++"]
+    if oracles:
+        command += ["-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"]
     targets = ["distill"] if release_build else ["distill", "distill_prune_worker"]
+    if oracles:
+        targets += ["distill_inline_cases", "distill_resolve_cases", "distill_pipeline_cases"]
     for name, argv in [("configure", command),
                        ("build", ["cmake", "--build", str(BUILD), "--target", *targets,
                                   "--parallel", "2", "--verbose"])]:
@@ -54,6 +59,10 @@ def isolate(release_build=False):
     suffix = ".exe" if platform.system() == "Windows" else ""
     for name in (("distill",) if release_build else ("distill", "distill_prune_worker")):
         shutil.move(BUILD / (name + suffix), isolated / (name + suffix))
+    if (BUILD / "tests/runner/distill_inline_cases").exists():
+        (isolated / "oracles").mkdir()
+        for name in ("distill_inline_cases", "distill_resolve_cases", "distill_pipeline_cases"):
+            shutil.move(BUILD / "tests/runner" / name, isolated / "oracles" / name)
     shutil.copy2(WORK / "acquisition.json", RESULTS / "acquisition.json")
     shutil.rmtree(WORK)
     # AlmaLinux sees only this directory: binaries, fixtures, harness and evidence.
