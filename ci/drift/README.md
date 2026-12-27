@@ -221,3 +221,13 @@ Issues are `drift: <profile>: library`, with the existing state block and
 transition-only comments. Like evidence/reproduction, these alerts do not
 close automatically. A passing observation never changes facts or human review
 dates. See [capture, schema and import instructions](../library/README.md).
+
+UOJ differs from the observation-only watches: `https://uoj.ac/faq` returned
+HTTP 200 and has an authentic full-page fixture with fetch time/hash in
+`fixtures/uoj/fetch.json`. The `uoj` extractor watches the published GCC
+version, Ubuntu/OS paragraph, ordered base command and the rule appending the
+strict C++20 flag. It selects exactly one environment section and C++ paragraph;
+missing/ambiguous structures fail extraction. It never uses the user's runtime
+macro observations as page facts. No login, custom-test submission or judge-side
+DPROBE is attempted. The observed ~100-character custom-test cap prevents a
+full DPROBE check; generated CI expectations are distinct from live evidence.

@@ -150,6 +150,8 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
                          (id.family == CompilerFamily::clang && id.major >= 17);
     return std::pair{std::string(name) + " " + std::to_string(id.major) + "." + std::to_string(id.minor) + "." + std::to_string(id.patch), applied};
   };
+  const auto gcc10 = [](const CompilerIdentity& id) { return id.family == CompilerFamily::gcc && id.major == 10; };
+  if (gcc10(c.probe.identity) || (judge && gcc10(judge->compiler))) m.constrainedOutGate = "GCC 10 unverified";
   auto checking = compilerGate(c.probe.identity);
   m.discardedArmsChecking = checking.first;
   if (judge) {
@@ -352,6 +354,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
         model.value().assumeUninstantiatedBodies != in.assumeUninstantiatedBodies ||
         model.value().uninstantiatedBodiesJudgeCplusplus != in.uninstantiatedBodiesJudgeCplusplus ||
         model.value().assumeConstrainedOutMembers != in.assumeConstrainedOutMembers ||
+        model.value().constrainedOutGate != in.constrainedOutGate ||
         model.value().assumeArityDeadGuides != in.assumeArityDeadGuides ||
         model.value().assumeDiscardedArms != in.assumeDiscardedArms ||
         model.value().discardedArmsGate != in.discardedArmsGate ||

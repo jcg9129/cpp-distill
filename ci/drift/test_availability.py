@@ -197,7 +197,10 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual({t['profile'] for t in tasks}, set(names))
         locked = {l for l in (availability.ROOT / 'ci/profiles/mingw-packages.txt').read_text().splitlines() if l and not l.startswith('#')}
         self.assertEqual({t['source'] for t in tasks if t['method'] == 'msys2'}, locked)
-        self.assertEqual(sum(t['method'] == 'ubuntu' for t in tasks), 27)
+        self.assertEqual(sum(t['method'] == 'ubuntu' for t in tasks), 63)
+        uoj = [t for t in tasks if t['profile'] == 'uoj-gcc10-cpp20']
+        self.assertEqual(sum(t['method'] == 'ubuntu' for t in uoj), 36)
+        self.assertEqual(sum(t['method'] == 'image' for t in uoj), 1)
         boj = [t for t in tasks if t['profile'] == 'baekjoon-gcc14-gnupp23']
         self.assertEqual(len(boj), 1)
         self.assertEqual(boj[0]['method'], 'image')

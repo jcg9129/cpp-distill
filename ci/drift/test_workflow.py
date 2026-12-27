@@ -97,7 +97,7 @@ class PlanningTests(unittest.TestCase):
         code = '\n'.join(line[10:] for line in code.splitlines())
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             output = Path(directory) / 'output'
-            for selection in ('baekjoon-gcc14-gnupp23', 'cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
+            for selection in ('uoj-gcc10-cpp20', 'baekjoon-gcc14-gnupp23', 'cses-gcc13-cpp23', 'timus-gcc13-cpp23', 'spoj-gcc16-gnupp23', 'all'):
                 with self.subTest(selection=selection):
                     output.write_text('')
                     env = dict(os.environ, PROFILES=selection, GITHUB_OUTPUT=str(output))
@@ -105,8 +105,15 @@ class PlanningTests(unittest.TestCase):
                     rows = dict(line.split('=', 1) for line in output.read_text().splitlines())
                     self.assertEqual(set(rows), {'runner_matrix', 'container_matrix', 'focal_matrix', 'has_runner', 'has_container', 'has_focal'})
                     matrices = []
-                    self.assertEqual(json.loads(rows['focal_matrix']), {'include': []})
-                    self.assertFalse(json.loads(rows['has_focal']))
+                    focal = json.loads(rows['focal_matrix'])['include']
+                    self.assertEqual(len(focal), int(selection in ('uoj-gcc10-cpp20', 'all')))
+                    if focal:
+                        self.assertEqual(focal[0]['profile'], 'uoj-gcc10-cpp20')
+                        self.assertTrue(focal[0]['host_tools'])
+                        self.assertEqual(focal[0]['cxx'], 'g++-10')
+                        self.assertEqual(focal[0]['version'], '10.3.0')
+                        self.assertEqual(focal[0]['build'], '')
+                        self.assertTrue(focal[0]['container'].startswith('ubuntu:20.04@sha256:'))
                     for kind in ('runner', 'container', 'focal'):
                         matrix = json.loads(rows[kind + '_matrix'])['include']
                         self.assertEqual(json.loads(rows['has_' + kind]), bool(matrix))

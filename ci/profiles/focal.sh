@@ -3,8 +3,8 @@
 # Shared acquisition for profile capture, A1/A2, and portability smoke.
 # Call on an amd64 Docker host after downloading profile-host-tools.tar.gz.
 set -euo pipefail
-mode=${1:?Pass smoke, scan, or profile}
-case "$mode" in smoke|scan|profile) ;; *) echo 'Unknown focal operation' >&2; exit 1 ;; esac
+mode=${1:?Pass smoke, scan, profile, or matrix}
+case "$mode" in smoke|scan|profile|matrix) ;; *) echo 'Unknown focal operation' >&2; exit 1 ;; esac
 profile=${2:-}
 if [[ $mode == profile && ! $profile =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
   echo 'Invalid profile name' >&2; exit 1

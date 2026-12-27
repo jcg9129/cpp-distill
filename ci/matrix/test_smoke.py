@@ -197,5 +197,68 @@ class Gcc10CapabilityTests(unittest.TestCase):
             self.assertEqual(displayed['passed'], '')
 
 
+
+
+class FocalOracleTests(unittest.TestCase):
+    def module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('focal_oracles', Path(__file__).with_name('focal-oracles.py'))
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        return module
+
+    def test_exact_identity_applicable_commands_and_nonzero_counts(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            summary = '1 passed, 0 failed; 1 token/location comparisons, 1 runtime comparisons'
+            with patch.object(module.subprocess, 'check_output', side_effect=['10.3.0', 'x86_64-linux-gnu']), \
+                 patch.object(module.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, summary, '')) as run:
+                module.run(output)
+            rows = json.loads((output / 'oracles.json').read_text())
+            self.assertEqual(len(rows), 10)
+            self.assertTrue(all(r['passed'] and r['attempts'] > 0 for r in rows))
+            self.assertEqual(rows[0]['runtime'], 1)
+            self.assertTrue(all(c.kwargs['env']['DISTILL_TEST_GXX'] == '/usr/bin/g++-10' for c in run.call_args_list))
+            self.assertTrue(all(c.kwargs['env']['DISTILL_TEST_EVALUATOR'] == 'differential' for c in run.call_args_list))
+            self.assertEqual([r['check'] for r in rows if r['check'].startswith('pipeline-')],
+                             ['pipeline-no_profile', 'pipeline-profile_macro_replace',
+                              'pipeline-pruned_typical_library', 'pipeline-pruned_strip_keep'])
+            self.assertTrue(all((output / (r['check'] + '.log')).exists() for r in rows))
+
+    def test_unavailable_zero_comparisons_and_wrong_identity_fail(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as temp:
+            for version, triple in [('10.5.0', 'x86_64-linux-gnu'), ('10.3.0', 'aarch64-linux-gnu')]:
+                with patch.object(module.subprocess, 'check_output', side_effect=[version, triple]), self.assertRaises(ValueError):
+                    module.run(Path(temp))
+            for summary in ['SKIP GCC unavailable', '0 passed, 0 failed',
+                            '1 passed, 0 failed; 0 token/location comparisons', 'FAIL broken']:
+                with patch.object(module.subprocess, 'check_output', side_effect=['10.3.0', 'x86_64-linux-gnu']), \
+                     patch.object(module.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, summary, '')), \
+                     self.assertRaises(ValueError):
+                    module.run(Path(temp))
+                self.assertFalse(json.loads((Path(temp) / 'oracles.json').read_text())[0]['passed'])
+
+    def test_uoj_smoke_requires_gate_and_real_runtime_evidence(self):
+        smoke = Smoke.__new__(Smoke)
+        smoke.version = '10.3.0'; smoke.triple = 'x86_64-linux-gnu'; smoke.fixtures = Path('unused')
+        with tempfile.TemporaryDirectory() as temp:
+            smoke.work = Path(temp)
+            output = Path(temp) / 'output.cpp'; output.write_text('unreachable constructor')
+            report = ('pruning analysis (does not certify an artifact)\nparse configuration: -std=c++20\n'
+                      'pruned: passed\nruntime compared 1 samples\n'
+                      'constrained-out gate: GCC 10 unverified\n'
+                      'compiler capability: GCC 10 unverified\n'
+                      'discarded-arms gate: GCC 10.3.0 CWG2518 not listed\n')
+            result = subprocess.CompletedProcess([], 0, '', '')
+            with patch.object(smoke, 'invoke', return_value=(result, report, output, 'pruned')):
+                smoke.uoj()
+            for missing in ('runtime compared 1 samples', 'compiler capability: GCC 10 unverified',
+                            'GCC 10.3.0 CWG2518 not listed'):
+                with patch.object(smoke, 'invoke', return_value=(result, report.replace(missing, ''), output, 'pruned')), \
+                     self.assertRaises(AssertionError):
+                    smoke.uoj()
+
+
 if __name__ == '__main__':
     unittest.main()

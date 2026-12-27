@@ -44,6 +44,7 @@ Result<std::string> renderPruningReport(const PruningModel& m, const PruningResu
   } else out << "pruning assumption disabled: A16 discarded-arms (--no-assume=discarded-arms)\n";
   if (m.assumeConstrainedOutMembers) {
     out << "pruning assumption: A18 constrained-out-members\n";
+    out << "constrained-out gate: " << m.constrainedOutGate << '\n';
     std::size_t count = 0, bytes = 0, kept = 0, tripwireBytes = 0;
     std::set<std::pair<std::size_t,std::string>> tripwires;
     auto removed = [&](auto i) { return std::find(r.removedConstructors.begin(),r.removedConstructors.end(),i) != r.removedConstructors.end(); };

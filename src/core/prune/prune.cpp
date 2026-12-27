@@ -180,6 +180,8 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
   if (m.inheritedCtadGate != "absent on judge" && m.inheritedCtadGate != "formed by checking compiler" && m.inheritedCtadGate != "possible")
     return invalid("invalid inherited-CTAD gate","model.inheritedCtadGate");
   if (!m.assumeDiscardedArms && !m.constexprArms.empty()) return invalid("discarded-arm opt-out has decisions","model.constexprArms");
+  if (m.constrainedOutGate != "applied" && m.constrainedOutGate != "GCC 10 unverified")
+    return invalid("invalid constrained-out gate","model.constrainedOutGate");
   if (!m.assumeConstrainedOutMembers && !m.constrainedConstructors.empty())
     return invalid("constrained-out opt-out has decisions","model.constrainedConstructors");
   if (!m.assumeUninstantiatedBodies && !m.uninstantiatedBodies.empty())
@@ -214,7 +216,7 @@ Result<bool> validatePruningModel(const PruningModel& m, std::string* invalidFie
         }) || c.deadText != m.text.substr(c.deadConjunct->begin,c.deadConjunct->end-c.deadConjunct->begin)))
       return invalid("invalid dead conjunct",field+".deadConjunct");
     if (c.reason.empty() || c.className.empty() || (!c.deadConjunct && !c.deadText.empty()) ||
-        (c.wouldRemove && (!c.deadConjunct || !c.specializationCount)))
+        (c.wouldRemove && (!c.deadConjunct || !c.specializationCount || m.constrainedOutGate != "applied")))
       return invalid("invalid constructor decision",field+".wouldRemove");
   }
   if (!m.assumeArityDeadGuides && !m.arityDeadGuides.empty())

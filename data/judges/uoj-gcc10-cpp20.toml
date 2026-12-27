@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# UOJ C++ 20, custom-test observation 2026-12-26; see observations/.
+# Published https://uoj.ac/faq: g++ 10.3.0 on Ubuntu 20.04 64-bit,
+# g++ code.cpp -o code -lm -O2 -DONLINE_JUDGE, with -std=c++20 appended.
+# Strict mode's actual __cplusplus is 201709L on GCC 10 (nominal C++20).
+# Observed libstdc++ 10 / 20210408, glibc 2.31, x86_64 Linux LP64,
+# __int128, ONLINE_JUDGE, optimization, _FORTIFY_SOURCE=2, __PIE__=2;
+# NDEBUG absent, no AVX2/AVX-512, ranges=201911L; no format/ACL/Boost/testlib.
+# Observations are comparison evidence, never additional reserved facts.
+name = "uoj-gcc10-cpp20"
+alias = "uoj"
+description = "UOJ C++ 20 (GCC 10.3.0, strict mode), approximate Ubuntu 20.04 snapshot"
+# Exact judge vendor spelling and Ubuntu package revision are unverified.
+triple = "x86_64-linux-gnu"
+compiler = { family = "gcc", version = "10.3.0" }
+std = "c++20"
+flags = ["-O2", "-DONLINE_JUDGE"]
+link = ["-lm"]
+# Acquisition only: no asserted judge build and no --reproduced-build.
+# Do not synthesize -D_FORTIFY_SOURCE=2 or PIE: compare the acquired defaults
+# to the observation. Their source on the judge remains unverified.
+snapshot_compiler = { package = "ubuntu-20.04:g++-10=10.3.0-1ubuntu1~20.04" }
+libraries = ["libstdc++", "glibc"]
+# Generated pair must be imported from profiles.yml, never authored locally.
+predefined = "uoj-gcc10-cpp20-predefined.txt"
+check = ["g++-10", "g++"]
+# Default 60000-byte DPROBE budgets are CI/protocol budgets. They DO NOT fit
+# the observed ~100-character custom-test output cap; no full judge check.
+updated = "2026-12-26"
+sources = ["https://uoj.ac/faq", "https://snapshot.ubuntu.com/ubuntu/20230302T000000Z/"]

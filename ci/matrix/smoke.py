@@ -174,6 +174,26 @@ class Smoke:
             self.analysis(text, artifact)
         return artifact, "fixture profile command fact resolved by moved condition worker"
 
+    def uoj(self):
+        require(self.version == "10.3.0" and self.triple == "x86_64-linux-gnu", "wrong UOJ oracle compiler")
+        fixtures = self.fixtures
+        self.fixtures = Path(__file__).with_name("fixtures").resolve()
+        sample = self.work / "uoj.in"
+        sample.write_bytes(b"")
+        try:
+            result, text, output, artifact = self.invoke("uoj-capabilities", "uoj", "c++20",
+                                                        ["--judge", "uoj", "--verify-run", str(sample)])
+        finally:
+            self.fixtures = fixtures
+        require(result.returncode == 0 and artifact == "pruned", result.stderr + text)
+        self.analysis(text, artifact)
+        require("runtime compared 1 samples" in text, "UOJ runtime comparison missing")
+        require("constrained-out gate: GCC 10 unverified" in text, "A18 refusal missing")
+        require("compiler capability: GCC 10 unverified" in text, "constructor not retained by capability gate")
+        require("GCC 10.3.0 CWG2518 not listed" in text, "A16/A19 gate widened")
+        require("unreachable constructor" in output.read_text(), "A18 removed uncertified constructor")
+        return artifact, "shipped UOJ profile; A16/A19 closed, A18 retained; compiled with exact GCC 10.3"
+
     def apple(self):
         env = dict(os.environ, PATH="/usr/bin:/bin:" + os.environ.get("PATH", ""))
         result, text, output, artifact = self.invoke("apple-default", "no_profile", "gnu++20",
@@ -253,6 +273,8 @@ class Smoke:
                             self.observe(name, dialect, lambda p=no_prune: self.profile(dialect, p))
                     if self.args.apple_default:
                         self.observe("apple-default", "default", self.apple)
+                if getattr(self.args, "uoj", False):
+                    self.observe("uoj-capabilities", "c++20", self.uoj)
                 if not self.args.smoke_only:
                     dialects = DIALECTS + (('c++2a', 'gnu++2a') if self.version == '10.3.0' else ())
                     for dialect in dialects:
@@ -278,6 +300,7 @@ if __name__ == "__main__":
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--minimum", action="store_true")
     parser.add_argument("--apple-default", action="store_true")
+    parser.add_argument("--uoj", action="store_true", help="Exact shipped UOJ profile and capability checks")
     parser.add_argument("--cross", action="store_true")
     args = parser.parse_args()
     raise SystemExit(Smoke(args).execute())
