@@ -579,8 +579,23 @@ TEST(resolve_library_all_bundled_profiles) {
                selector.starts_with("gcc-" + std::to_string(p.compiler.major) + "@"));
     ResolveOptions o; o.profile = &p; o.requirements.integers = integers;
     auto r = libraryResolve("#include <charconv>\n" + toCharsCheck, *e, o);
-    CHECK_EQ(r.decisions.at(0).decision, Decision::trueValue);
-    CHECK(!r.unknownInUserCode); CHECK(!r.libraryProvenance.empty());
+    // GCC 10.3 deliberately leaves this macro undefined until floating-point
+    // charconv is supported (integer overloads alone do not advertise it):
+    // https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/libstdc++-v3/include/std/charconv#L47-L48
+    // https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/libstdc++-v3/include/std/version#L164
+    // The gcc-10 capture never observes the name, so its major-wide agreement
+    // has neither a definition nor an absence fact. Resolution must stay unknown.
+    const bool unknownToChars = p.compiler.major == 10;
+    const auto toCharsDecision = r.decisions.at(0).decision;
+    CHECK_EQ(toCharsDecision, unknownToChars ? Decision::unknown : Decision::trueValue);
+    CHECK_EQ(r.unknownInUserCode, unknownToChars);
+    CHECK_EQ(r.libraryProvenance.empty(), unknownToChars);
+    if (unknownToChars) {
+      const auto* charconv = data.find(selector, "charconv");
+      CHECK(charconv);
+      if (charconv) CHECK_EQ(data.state(*charconv, "__cpp_lib_to_chars"), 1);
+      CHECK(r.text.find("#if defined(__cpp_lib_to_chars)") != std::string::npos);
+    }
     const auto* header = data.find(selector, "cfloat");
     CHECK(header); if (!header) continue;
     const auto value = data.state(*header, "FLT_EVAL_METHOD");
@@ -589,7 +604,9 @@ TEST(resolve_library_all_bundled_profiles) {
     const auto literal = value >= 2 ? std::string(data.values[value]) : "0";
     r = libraryResolve("#include <cfloat>\n#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == " + literal + "\nx\n#endif\n", *e, o);
     CHECK_EQ(r.decisions.at(0).decision, value >= 2 ? Decision::trueValue : value == 0 ? Decision::falseValue : Decision::unknown);
-    std::cout << p.name << ": selector=" << selector << ", __cpp_lib_to_chars=known, FLT_EVAL_METHOD="
+    std::cout << p.name << ": selector=" << selector << ", __cpp_lib_to_chars="
+              << (toCharsDecision == Decision::trueValue ? "true" : toCharsDecision == Decision::falseValue ? "false" : "unknown")
+              << ", FLT_EVAL_METHOD="
               << (value >= 2 ? literal : value == 0 ? "absent" : "unknown (baseline audit)") << '\n';
   }
 }

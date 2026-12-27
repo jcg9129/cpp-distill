@@ -16,8 +16,12 @@ const char16_t* d=uR"(
 const char32_t* e=UR"(
 #include "x.h"
 )";
-#define MACRO_RAW R"(first
-#include "missing.h"
+// GCC 10 rejects unspliced newlines in directives, even inside raw literals:
+// https://github.com/gcc-mirror/gcc/blob/releases/gcc-10.3.0/libcpp/lex.c#L1884-L1896
+// Splice the directive's physical lines; the raw literal still spans lines and
+// contains an include-looking line that the inliner must leave untouched.
+#define MACRO_RAW R"(first\
+#include "missing.h"\
 last)" " suffix"
 const char* macro_raw=MACRO_RAW;
 int main(){return a[0]!='\n' || macro_raw[0]!='f';}

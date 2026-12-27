@@ -41,7 +41,9 @@ def run(output=Path('results/uoj-oracles')):
         rows.append(row)
         try:
             if result.returncode or 'GCC unavailable' in text or re.search(r'\bFAIL\b', text):
-                raise ValueError('oracle failed or compiler unavailable: ' + name)
+                raise ValueError(f'oracle failed or compiler unavailable: {name} '
+                                 f'(exit {result.returncode}; log: {output / (name + ".log")})\n'
+                                 + text[-16000:])
             row['attempts'] = counts(text, r'(\d+) passed, 0 failed')
             if name == 'inline' or name.startswith('resolve-'):
                 row['tokens'] = counts(text, r'(\d+) (?:GCC )?token/location comparisons')

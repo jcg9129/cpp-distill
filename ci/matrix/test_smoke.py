@@ -239,6 +239,22 @@ class FocalOracleTests(unittest.TestCase):
                     module.run(Path(temp))
                 self.assertFalse(json.loads((Path(temp) / 'oracles.json').read_text())[0]['passed'])
 
+    def test_failed_oracle_reports_compiler_diagnostics_and_retains_log(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            diagnostic = 'FAIL raw_strings: original preprocessing failed: unterminated raw string'
+            result = subprocess.CompletedProcess([], 1, '2 passed, 1 failed', diagnostic)
+            with patch.object(module.subprocess, 'check_output', side_effect=['10.3.0', 'x86_64-linux-gnu']), \
+                 patch.object(module.subprocess, 'run', return_value=result), \
+                 self.assertRaises(ValueError) as raised:
+                module.run(output)
+            self.assertIn(diagnostic, str(raised.exception))
+            self.assertIn('exit 1', str(raised.exception))
+            self.assertIn(str(output / 'inline.log'), str(raised.exception))
+            self.assertIn(diagnostic, (output / 'inline.log').read_text())
+            self.assertFalse(json.loads((output / 'oracles.json').read_text())[0]['passed'])
+
     def test_uoj_smoke_requires_gate_and_real_runtime_evidence(self):
         smoke = Smoke.__new__(Smoke)
         smoke.version = '10.3.0'; smoke.triple = 'x86_64-linux-gnu'; smoke.fixtures = Path('unused')
