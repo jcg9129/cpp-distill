@@ -17,7 +17,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # The form A witness baseline (2026-12-05, run 47419376856) emits 1,074,038
 # bytes: more known facts share fewer rows. The budget guards silent growth;
 # raised with about 12% headroom, CI compiles it on all five platforms.
-MAX_SOURCE_BYTES = 1_200_000
+# Main before UOJ (12 bundled profiles, 2026-12-27) emits 1,083,685 bytes;
+# adding the singleton GCC 10 major (uoj-gcc10-cpp20, library.yml run
+# 52030171816) emits 1,215,676 bytes. Raised again with about 15% headroom.
+MAX_SOURCE_BYTES = 1_400_000
 VALUE = INTEGER
 NAME = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
 
