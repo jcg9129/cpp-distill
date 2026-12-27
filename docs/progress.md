@@ -61,39 +61,35 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 | GCC code-generation attributes (policy D3e-1) | done (#165, 2026-12-26): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable; an attribute nested in another attribute's tokens disables |
 
-## Current state (2026-12-26)
+## Current state (2026-12-27)
 
-main is at 1bd0cfc (#173). v0.4.0 is being prepared with the changes below,
-merged since v0.3.0 (2026-12-06):
+main is at 26b40b0 (#177). v0.4.1 is being prepared with the changes below,
+merged since v0.4.0 (tagged at 669162d):
 
-- #164: L1c data import for MSYS2 mingw-w64 package rebuilds (crt/headers
-  `-2`, gcc 16.2.0-8); library facts unchanged.
-- #165: policy D3e-1 permits GCC `noinline`, `cold`, `flatten` and
-  argument-free `malloc` on function declarations without disabling pruning.
-  Nested attributes, `malloc(deallocator)`, statement forms and `hot` still
-  disable pruning.
-- #166/#167: recorded atl `edac5c0` sweeps and the D3e-1 result; identified
-  `euler-tour-tree-basic` as a GCC 13 incompatibility (see measurements below).
-- #168: profiles accept multiple aliases; new `ucup` alias selects
-  `qoj-gcc15-cpp23`. No existing bundled alias moved since v0.3.0.
-- #169: SPOJ `spoj-gcc16-gnupp23` (alias `spoj`), approximate Ubuntu 26.10
-  GCC 16.2.0 snapshot; CI-produced predefined macros, probe expectation and
-  L1c library facts imported.
-- #170: judge round 2 documentation for SPOJ, Universal Cup and observed
-  UOJ/Baekjoon environments, plus research on further judges.
-- #171: Baekjoon `baekjoon-gcc14-gnupp23` (aliases `baekjoon`, `boj`),
-  approximate upstream GCC 14.2.0 image snapshot; CI-produced predefined
-  macros, probe expectation and L1c library facts imported. Both new judge
-  profiles lack exact judge build identities and remain approximate;
-  Baekjoon's `C++26` option is deferred, as for QOJ.
-- #172: GCC 10.3 foundations: audited registry of 15 special builtins and
-  recognition of its `__cplusplus=201709L` as nominal C++20 with
-  `-std=c++20`/`gnu++20` (including `2a` aliases). Unreviewed pruning and
-  portability gates remain closed for GCC 10; no GCC 10 judge profile,
-  acquisition, A1 inventory or L1c data ships yet.
-- #173: CI compiler-object caching with sccache, SHA256-verified LLVM SDK
-  download caching and a docs-only fast path that preserves required check
-  names; resolver phase timings added.
+- #174: Ubuntu 20.04 (focal) `g++-10` 10.3.0 acquisition for UOJ, using
+  snapshot `20230302T000000Z` and all 36 exact co-versioned/dependency
+  package versions. Modern host tools are kept separate from the captured
+  compiler, headers and runtime; acquisition, availability and A1 scanning
+  share the locked package plan. The drift workflow self-test also accepts
+  in-repo composite actions after checking that their external actions are
+  pinned; matrix workflow integration preserves the docs-only changes job.
+- #177: UOJ `uoj-gcc10-cpp20` (new alias `uoj`), approximate Ubuntu 20.04
+  GCC 10.3.0 snapshot in strict C++20 mode (`__cplusplus=201709L`).
+  CI-produced predefined macros, probe expectations, A1 inventories and
+  singleton L1c library facts are imported. Exact judge build identity is
+  unverified, and the observed custom-test output cap prevents a full
+  judge-side DPROBE check. No existing bundled alias moved since v0.4.0.
+- #177 also raises the L1c embedded-source budget from 1,200,000 to
+  1,400,000 bytes for the GCC 10 major. GCC 10.3 libstdc++ leaves
+  `__cpp_lib_to_chars` undefined pending floating-point charconv support;
+  without a definition or absence agreement, the resolver keeps it unknown.
+  The raw-string directive fixture uses line splices for GCC 10 compatibility.
+- A18 now refuses constrained-out constructor removal when either the judge
+  or checking compiler is GCC 10 (`GCC 10 unverified`); constructors are
+  retained pending certification of early-Concepts/tripwire behavior.
+  A16/A19 remain closed (`CWG2518 not listed`), and D3j retains its
+  pre-C++23 inherited-guide gate. Other pruning remains available; GCC 10
+  compiler oracles and applicable compatibility fixtures cover the new profile.
 
 The fallback ladder is: pruned → pruned without A16, A18, A19 and D3j → flat.
 
