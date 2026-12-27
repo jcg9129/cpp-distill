@@ -7,9 +7,13 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 
 ## How work is done
 
-- Every design or significant decision is challenged by Codex (`codex-run
-  ask`) before it is final. Codex writes the code (`codex-run work`), Claude
-  (Opus) reviews the diff, coordinates and reports to the user.
+- Every design or significant decision is challenged by Codex (`peer ask
+  --with codex --model gpt-6-astra --effort high`) before it is final. Codex
+  writes the code (`peer work --with codex --model gpt-6.1-sol --effort high`,
+  in its own worktree) and diffs get an independent `peer review --with codex`;
+  Claude (Opus) reviews the diff, coordinates and reports to the user. `peer`
+  replaced the older `codex-run` (user, 2026-12-27); `codex-run` in dated
+  reviews is historical.
 - Claude pushes feature branches, opens PRs and merges them when CI is green,
   as squash merges unless splitting makes sense.
 - LLVM is only ever built on GitHub runners. The development VM is shared and

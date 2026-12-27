@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_run:
-        description: Release run id (empty selects latest main run with an unexpired Linux x86_64 artifact)
+        description: Release run id (empty selects latest main run with an unexpired matching platform artifact)
         type: string
         default: ''
         required: false
@@ -26,65 +26,102 @@ on:
   pull_request:
     paths:
       - .github/workflows/atl-sweep.yml
-      - ci/atl-sweep/sweep.sh
+      - ci/atl-sweep/**
+      - ci/profiles/**
+      - data/judges/**
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: atl-sweep-${{ github.ref }}
+  group: atl-sweep-${{ github.ref }}-${{ inputs.judge || 'cses' }}
   cancel-in-progress: true
 jobs:
-  sweep:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    env:
-      ATL_REF: ${{ inputs.atl_ref || 'main' }}
-      JUDGE: ${{ inputs.judge || 'cses' }}
+    timeout-minutes: 5
+    outputs:
+      row: ${{ steps.profile.outputs.row }}
+      runner: ${{ steps.profile.outputs.runner }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Download Linux x86_64 Release binary
+      - id: profile
+        env:
+          JUDGE: ${{ inputs.judge || 'cses' }}
+        run: python3 ci/atl-sweep/profile.py plan "$JUDGE"
+  sweep:
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.runner }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      ATL_REF: ${{ inputs.atl_ref || 'main' }}
+      JUDGE: ${{ inputs.judge || 'cses' }}
+      PROFILE: ${{ fromJSON(needs.plan.outputs.row).profile }}
+      ACQUISITION: ${{ fromJSON(needs.plan.outputs.row).acquisition }}
+      COMPILER_PROVENANCE: ${{ fromJSON(needs.plan.outputs.row).compiler }}
+      SWEEP_COMPILER: ${{ fromJSON(needs.plan.outputs.row).cxx }}
+      SWEEP_CONTAINER: ${{ fromJSON(needs.plan.outputs.row).container }}
+      SWEEP_PLATFORM: ${{ fromJSON(needs.plan.outputs.row).platform }}
+      SWEEP_EXAMPLES: ${{ inputs.examples }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Download matching platform Release binary
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_RUN_INPUT: ${{ inputs.release_run }}
-        shell: bash
+        run: bash ci/atl-sweep/download-release.sh
+      - name: Check AtCoder published recipe has not changed
+        if: env.ACQUISITION == 'atcoder'
         run: |
           set -euo pipefail
-          release_run=$RELEASE_RUN_INPUT
-          if [[ -z $release_run ]]; then
-            # Do not filter by conclusion: another platform may have been cancelled.
-            run_ids=$(gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&per_page=100" \
-              --jq '.workflow_runs[].id')
-            while IFS= read -r candidate; do
-              [[ -n $candidate ]] || continue
-              artifact_ids=$(gh api --paginate \
-                "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100" \
-                --jq '.artifacts[] | select(.name == "release-platform-linux-x86_64" and .expired == false) | .id')
-              if [[ -n $artifact_ids ]]; then
-                release_run=$candidate
-                break
-              fi
-            done <<< "$run_ids"
-          fi
-          if [[ ! $release_run =~ ^[1-9][0-9]*$ ]]; then
-            echo 'No eligible Release run found, or release_run is not a positive run id.' >&2
-            exit 1
-          fi
-          echo "Using Release run $release_run"
-          mkdir -p out/atl-sweep/release out/atl-sweep/unpacked
-          gh run download "$release_run" --repo "$GITHUB_REPOSITORY" \
-            --name release-platform-linux-x86_64 --dir out/atl-sweep/release
-          mapfile -d '' -t archives < <(find out/atl-sweep/release -type f -name 'distill-*-linux-x86_64.tar.gz' -print0)
-          [[ ${#archives[@]} -eq 1 ]] || { echo 'Expected exactly one Linux x86_64 archive.' >&2; exit 1; }
-          tar -xzf "${archives[0]}" -C out/atl-sweep/unpacked
-          mapfile -d '' -t binaries < <(find "$PWD/out/atl-sweep/unpacked" -type f -name distill -executable -print0)
-          [[ ${#binaries[@]} -eq 1 ]] || { echo 'Expected exactly one distill executable.' >&2; exit 1; }
-          "${binaries[0]}" --version
-          echo "DISTILL=${binaries[0]}" >> "$GITHUB_ENV"
+          curl --fail --location --retry 3 https://img.atcoder.jp/file/language-update/2025-10/017-23_gcc_14-2-0.toml -o out/atl-sweep/atcoder-published.toml
+          echo "$(cat ci/profiles/atcoder-recipe.sha256)  out/atl-sweep/atcoder-published.toml" | sha256sum --check
+      - name: Cache GCC built from AtCoder recipe
+        if: env.ACQUISITION == 'atcoder'
+        id: gcc-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ github.workspace }}/out/atcoder-gcc
+          key: atcoder-gcc-ubuntu-24.04-${{ hashFiles('ci/profiles/atcoder-recipe.sh', 'ci/profiles/atcoder-recipe.sha256', 'ci/profiles/atcoder-source.sha512') }}
+      - name: Build GCC with AtCoder configure options
+        if: env.ACQUISITION == 'atcoder' && steps.gcc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential flex bison texinfo curl
+          bash ci/profiles/atcoder-recipe.sh "$PWD/out/atcoder-gcc" "$PWD/out/atcoder-build"
+      - name: Install exact Ubuntu compiler on runner
+        if: env.ACQUISITION == 'ubuntu' && env.SWEEP_CONTAINER == ''
+        run: bash ci/profiles/install-ubuntu.sh "$COMPILER_PROVENANCE"
+      - name: Install exact Homebrew bottle
+        if: env.ACQUISITION == 'homebrew'
+        run: python3 ci/profiles/homebrew.py "$COMPILER_PROVENANCE"
+      - name: Install exact MSYS2 compiler and dependency closure
+        if: env.ACQUISITION == 'msys2'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path C:\msys64\usr\bin\bash.exe)) { throw 'MSYS2 missing' }
+          & C:\msys64\usr\bin\bash.exe -lc 'cd "$(/usr/bin/cygpath -u "$GITHUB_WORKSPACE")" && /usr/bin/bash ci/profiles/install-mingw.sh "$COMPILER_PROVENANCE"'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install exact Timus WinLibs archive
+        if: env.ACQUISITION == 'winlibs'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:pythonLocation/python.exe" ci/profiles/winlibs.py "$env:COMPILER_PROVENANCE" --destination "$env:GITHUB_WORKSPACE/out/timus-winlibs"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check out public atl-cpp examples
-        shell: bash
         run: |
           set -euo pipefail
           git init out/atl-sweep/atl
@@ -92,11 +129,29 @@ jobs:
           git -C out/atl-sweep/atl fetch --depth 1 -- origin "$ATL_REF"
           git -C out/atl-sweep/atl checkout --detach FETCH_HEAD
           git -C out/atl-sweep/atl rev-parse HEAD
-      - name: Measure and verify all four variants
-        env:
-          SWEEP_EXAMPLES: ${{ inputs.examples }}
-        shell: bash
-        run: bash ci/atl-sweep/sweep.sh out/atl-sweep/atl "$DISTILL" out/atl-sweep/results "$JUDGE"
+      - name: Acquire container compiler, assert version and measure
+        if: env.SWEEP_CONTAINER != ''
+        run: sh ci/atl-sweep/container.sh
+      - name: Assert runner compiler version and measure
+        if: env.SWEEP_CONTAINER == ''
+        run: |
+          set -euo pipefail
+          unset CPATH CPLUS_INCLUDE_PATH C_INCLUDE_PATH GCC_EXEC_PREFIX COMPILER_PATH LIBRARY_PATH
+          export SWEEP_PYTHON=python3
+          if [[ $RUNNER_OS == Windows ]]; then
+            SWEEP_PYTHON="$(cygpath -u "${pythonLocation:?actions/setup-python is required}")/python.exe"
+            compiler_dir=$(realpath -e "$(dirname "$(cygpath -u "$SWEEP_COMPILER")")")
+            # Keep shell tools, Python and Windows runtime tools, but exclude
+            # every other runner/MSYS2 compiler and its DLLs (as profiles.yml).
+            system_dir=$(cygpath -u "${SYSTEMROOT:-${SystemRoot:?Windows system root missing}}")
+            export PATH="$compiler_dir:/usr/bin:$system_dir/System32:$system_dir"
+          fi
+          if [[ $ACQUISITION == atcoder ]]; then
+            export LD_LIBRARY_PATH="$PWD/out/atcoder-gcc/lib64:${LD_LIBRARY_PATH:-}"
+          fi
+          "$SWEEP_PYTHON" ci/atl-sweep/profile.py link "$PROFILE" "$SWEEP_COMPILER"
+          if [[ $RUNNER_OS != Windows ]]; then export PATH="$PWD/out/atl-sweep/check-bin:$PATH"; fi
+          bash ci/atl-sweep/sweep.sh out/atl-sweep/atl "$DISTILL" out/atl-sweep/results "$JUDGE"
       - name: Upload sweep summary, reports and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
