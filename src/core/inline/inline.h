@@ -33,6 +33,8 @@ std::string onceGuardName(FileIdentity, std::uint64_t salt = 0);
 struct InlineOptions {
   std::optional<std::chrono::steady_clock::time_point> deadline;
   std::size_t maxIncludeDepth = 200, maxOutputBytes = 64 * 1024 * 1024;
+  // Later uncertain copies become guarded errors rather than unbounded text.
+  std::size_t maxOnceExpansions = 16;
   NameLists names;
   std::vector<std::string> libraries;
 };

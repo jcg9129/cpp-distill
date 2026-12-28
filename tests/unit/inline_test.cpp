@@ -2,6 +2,8 @@
 #include "support.h"
 #include "core/inline/inline.h"
 #include "core/render/render.h"
+#include "core/validate/preprocess.h"
+#include "evaluate.h"
 #include <algorithm>
 using namespace distill;
 namespace {
@@ -22,6 +24,14 @@ struct Fixture {
     return run(options);
   }
 };
+ProcessResult preprocess(const Fixture& f, const std::filesystem::path& compiler, const char* file) {
+  ProcessSpec spec; spec.cwd = f.temp.path;
+  spec.argv = {pathToUtf8(compiler), "-E", "-isystem", "sys", file};
+  auto r = runProcess(spec);
+  if (!r.ok()) throw std::runtime_error(r.error().message);
+  CHECK(!r.value().timedOut && !r.value().stdoutTruncated && !r.value().stderrTruncated);
+  return std::move(r.value());
+}
 }
 TEST(inline_search_precedence_spelling_and_duplicates) {
   Fixture f({"-I", "./inc", "-iquote", "q", "-I", "inc/../inc", "-isystem", "sys", "-I", "./sys"});
@@ -90,6 +100,73 @@ TEST(inline_once_dag_output_is_bounded) {
   if (!r.ok()) return;
   CHECK_EQ(r.value().userFiles.size(), 15u);
   for (const auto& file : r.value().userFiles) CHECK_EQ(file.times, 1u);
+}
+TEST(inline_once_dag_with_found_intrin_is_bounded) {
+  Fixture f({"-isystem", "sys"});
+  std::filesystem::create_directory(f.temp.path / "sys");
+  f.temp.write("sys/intrin.h", "// Found even when the MSVC branch is inactive.\n");
+  f.temp.write("main.cpp", "#include \"h6.h\"\n");
+  for (unsigned i = 0; i <= 6; ++i) {
+    std::string header = "#pragma once\n";
+    if (i) header += "#include \"h" + std::to_string(i - 1) + ".h\"\n";
+    if (i > 1) header += "#include \"h" + std::to_string(i - 2) + ".h\"\n";
+    if (!i) header += "#if defined(_MSC_VER)\n#include <intrin.h>\n#endif\n";
+    header += "int value" + std::to_string(i) + ";\n";
+    f.temp.write("h" + std::to_string(i) + ".h", header);
+  }
+  InlineOptions options; options.maxOutputBytes = 4096; options.maxOnceExpansions = 2;
+  options.names.extensions = {{"fixture", {"FIXTURE_EXTENSION"}}};
+  const auto r = f.run(options); CHECK(r.ok());
+  if (!r.ok()) return;
+  CHECK_EQ(r.value().userFiles.size(), 8u);
+  for (const auto& file : r.value().userFiles) CHECK(file.times <= options.maxOnceExpansions);
+  CHECK(r.value().text.find("#error distill: pragma-once expansion limit exceeded") != std::string::npos);
+  if (const auto gcc = testing::testGcc()) {
+    f.temp.write("raw.cpp", r.value().text);
+    const auto original = preprocess(f, *gcc, "main.cpp"), bounded = preprocess(f, *gcc, "raw.cpp");
+    CHECK_EQ(original.exitCode, 0); CHECK_EQ(bounded.exitCode, 0);
+    CHECK(comparePreprocessed(original.stdoutText, bounded.stdoutText).ok());
+  }
+}
+TEST(inline_once_expansion_limit_checks_actual_guard_state) {
+  const auto gcc = testing::testGcc();
+  if (!gcc) throw test::Skip{"GCC unavailable"};
+  Fixture f({"-isystem", "sys"});
+  std::filesystem::create_directory(f.temp.path / "sys");
+  f.temp.write("main.cpp", "#include \"a.h\"\n#include <vendor.h>\n#include \"./a.h\"\n");
+  f.temp.write("a.h", "#pragma once\nint value;\n");
+  const auto guard = onceGuardName(fileIdentity(f.temp.path / "a.h").value());
+  for (const auto& effects : {std::string("// no effects\n"), "#undef " + guard + "\n"}) {
+    f.temp.write("sys/vendor.h", effects);
+    InlineOptions options; options.maxOnceExpansions = 1;
+    const auto r = f.run(options); CHECK(r.ok());
+    if (!r.ok()) continue;
+    // Both spellings share the same expansion budget.
+    CHECK_EQ(r.value().userFiles[1].times, 1u);
+    CHECK_EQ(r.value().userFiles[2].times, 0u);
+    f.temp.write("raw.cpp", r.value().text);
+    const auto original = preprocess(f, *gcc, "main.cpp"), bounded = preprocess(f, *gcc, "raw.cpp");
+    CHECK_EQ(original.exitCode, 0);
+    testing::GccEvaluator evaluator(*gcc, f.temp.path);
+    const auto flat = resolveConditions(r.value(), f.command, evaluator);
+    CHECK(flat.ok());
+    if (!flat.ok()) continue;
+    // Unknown system effects must keep the compiler check through resolution.
+    CHECK(flat.value().text.find("#error distill: pragma-once expansion limit exceeded") != std::string::npos);
+    f.temp.write("flat.cpp", flat.value().text);
+    const auto resolved = preprocess(f, *gcc, "flat.cpp");
+    if (effects.starts_with("#undef")) {
+      CHECK(bounded.exitCode != 0);
+      CHECK(bounded.stderrText.find("pragma-once expansion limit exceeded") != std::string::npos);
+      CHECK(resolved.exitCode != 0);
+      CHECK(resolved.stderrText.find("pragma-once expansion limit exceeded") != std::string::npos);
+    } else {
+      CHECK_EQ(bounded.exitCode, 0);
+      CHECK(comparePreprocessed(original.stdoutText, bounded.stdoutText).ok());
+      CHECK_EQ(resolved.exitCode, 0);
+      CHECK(comparePreprocessed(original.stdoutText, resolved.stdoutText).ok());
+    }
+  }
 }
 TEST(inline_system_metadata_and_missing_angle) {
   Fixture f({"-isystem", "sys"}); std::filesystem::create_directory(f.temp.path / "sys"); f.temp.write("sys/vector", "// fixture\n");
