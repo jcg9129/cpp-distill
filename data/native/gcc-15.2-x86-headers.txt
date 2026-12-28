@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Native model / libstdc++ header audit, 2026-12-28; research data, not a gate.
+# Tag: releases/gcc-15.2.0
+# Commit: 5115c7e447fc07457443df874bf57840e8316d5f
+# Source base: https://github.com/gcc-mirror/gcc/tree/releases/gcc-15.2.0/libstdc++-v3
+# Roots: include/, config/cpu/i486/, config/os/gnu-linux/.
+# Supplement: installed headers in libsupc++/ (notably new, compare,
+# atomic_lockfree_defines.h); these are absent from include/ upstream.
+# Scope: fixed x86_64 GNU/Linux LP64 (Library Checker), ISO C++23, upstream build defaults.
+# Includes inactive guarded code; comments excluded. version.def is generator input.
+# Format: macro classification entities-or-dash header:line[;header:line...]
+# Classification is the worst use (unsafe > exposes-only > internal), including
+# ATOMIC_* forwarding consumers, whose source need not spell the model macro.
+# Unsafe '-' means there is no exclusive exposed-entity whitelist for that row.
+# Internal is scoped to the ABI/build above, not to all libstdc++ configurations.
+# Model overapproximation retained: unsafe does not assert real CPUs vary a macro.
+# 363 model names checked, 55 with code references; 308 without.
+# All 211 direct token sites recorded (including generator metadata when present), plus forwarding uses.
+# No __has_builtin(__builtin_ia32_*) sites. Nonliteral __has_builtin(B):
+# include/bits/c++config:896,898; all in-tree wrapper arguments resolve to literal generic builtins.
+# Per-site classifications, arguments, reasoning, cross-checks and limitations:
+# docs/reviews/2026-12-28-native-header-audit.md
+__AVX2__ unsafe - include/experimental/bits/simd_detail.h:121
+__AVX512BITALG__ unsafe - include/experimental/bits/simd_detail.h:186
+__AVX512BW__ unsafe - include/experimental/bits/simd_detail.h:181
+__AVX512CD__ unsafe - include/experimental/bits/simd_detail.h:206
+__AVX512DQ__ unsafe - include/experimental/bits/simd_detail.h:171
+__AVX512F__ unsafe - include/experimental/bits/simd_detail.h:166
+__AVX512IFMA__ unsafe - include/experimental/bits/simd_detail.h:201
+__AVX512VBMI2__ unsafe - include/experimental/bits/simd_detail.h:191
+__AVX512VBMI__ unsafe - include/experimental/bits/simd_detail.h:196
+__AVX512VL__ unsafe - include/experimental/bits/simd_detail.h:176
+__AVX512VNNI__ unsafe - include/experimental/bits/simd_detail.h:211
+__AVX512VP2INTERSECT__ unsafe - include/experimental/bits/simd_detail.h:221
+__AVX512VPOPCNTDQ__ unsafe - include/experimental/bits/simd_detail.h:216
+__AVX__ unsafe - include/experimental/bits/simd_detail.h:116
+__BMI2__ unsafe - include/experimental/bits/simd_detail.h:131
+__BMI__ unsafe - include/experimental/bits/simd_detail.h:126
+__F16C__ unsafe - include/experimental/bits/simd_detail.h:156
+__FLT_EVAL_METHOD__ unsafe - include/c_global/cfloat:54;include/experimental/bits/simd.h:346;include/tr1/cfloat:41
+__FMA4__ unsafe - include/experimental/bits/simd_detail.h:151
+__FMA__ unsafe - include/experimental/bits/simd_detail.h:146
+__GCC_ATOMIC_BOOL_LOCK_FREE exposes-only ATOMIC_BOOL_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:108;libsupc++/atomic_lockfree_defines.h:51
+__GCC_ATOMIC_CHAR16_T_LOCK_FREE exposes-only ATOMIC_CHAR16_T_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:1037;libsupc++/atomic_lockfree_defines.h:57
+__GCC_ATOMIC_CHAR32_T_LOCK_FREE exposes-only ATOMIC_CHAR32_T_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:1061;libsupc++/atomic_lockfree_defines.h:58
+__GCC_ATOMIC_CHAR8_T_LOCK_FREE exposes-only ATOMIC_CHAR8_T_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:1012;libsupc++/atomic_lockfree_defines.h:55
+__GCC_ATOMIC_CHAR_LOCK_FREE exposes-only ATOMIC_CHAR_LOCK_FREE,__cpp_lib_atomic_lock_free_type_aliases,std::atomic<T>::is_always_lock_free,std::atomic_signed_lock_free,std::atomic_unsigned_lock_free include/bits/version.def:756;include/bits/version.h:839;include/std/atomic:734;include/std/atomic:757;include/std/atomic:780;include/std/atomic:1788;libsupc++/atomic_lockfree_defines.h:52
+__GCC_ATOMIC_INT_LOCK_FREE unsafe - include/bits/atomic_futex.h:38;include/bits/atomic_futex.h:53;include/bits/version.def:756;include/bits/version.h:839;include/std/atomic:849;include/std/atomic:872;include/std/atomic:1782;libsupc++/atomic_lockfree_defines.h:60
+__GCC_ATOMIC_LLONG_LOCK_FREE exposes-only ATOMIC_LLONG_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:941;include/std/atomic:964;libsupc++/atomic_lockfree_defines.h:62
+__GCC_ATOMIC_LONG_LOCK_FREE exposes-only ATOMIC_LONG_LOCK_FREE,__cpp_lib_atomic_lock_free_type_aliases,std::atomic<T>::is_always_lock_free,std::atomic_signed_lock_free,std::atomic_unsigned_lock_free include/bits/atomic_wait.h:69;include/bits/version.def:756;include/bits/version.h:839;include/std/atomic:895;include/std/atomic:918;include/std/atomic:1785;libsupc++/atomic_lockfree_defines.h:61
+__GCC_ATOMIC_POINTER_LOCK_FREE exposes-only ATOMIC_POINTER_LOCK_FREE,std::atomic<T*>::is_always_lock_free,std::atomic_ref<T*>::is_always_lock_free include/bits/atomic_base.h:1948;include/std/atomic:572;libsupc++/atomic_lockfree_defines.h:63
+__GCC_ATOMIC_SHORT_LOCK_FREE exposes-only ATOMIC_SHORT_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:803;include/std/atomic:826;libsupc++/atomic_lockfree_defines.h:59
+__GCC_ATOMIC_TEST_AND_SET_TRUEVAL unsafe - include/bits/atomic_base.h:179;include/bits/atomic_base.h:242;include/bits/atomic_base.h:250;include/bits/atomic_base.h:260;include/bits/atomic_base.h:308
+__GCC_ATOMIC_WCHAR_T_LOCK_FREE exposes-only ATOMIC_WCHAR_T_LOCK_FREE,std::atomic<T>::is_always_lock_free include/std/atomic:987;libsupc++/atomic_lockfree_defines.h:53
+__GCC_CONSTRUCTIVE_SIZE exposes-only std::hardware_constructive_interference_size libsupc++/new:250
+__GCC_DESTRUCTIVE_SIZE exposes-only __cpp_lib_hardware_interference_size,std::hardware_destructive_interference_size include/bits/version.def:410;include/bits/version.h:444;libsupc++/new:249
+__GCC_IEC_559 unsafe - include/experimental/bits/simd.h:267;include/experimental/bits/simd.h:268;include/experimental/bits/simd.h:343;include/experimental/bits/simd_builtin.h:2025
+__LONG_DOUBLE_128__ internal - include/bits/c++config:547;include/bits/locale_facets.h:2270;include/bits/locale_facets.h:2299;include/bits/locale_facets.h:2576;include/bits/locale_facets.h:2595;include/bits/locale_facets.tcc:722;include/bits/locale_facets.tcc:1186;include/bits/locale_facets_nonio.h:1608;include/bits/locale_facets_nonio.h:1639;include/bits/locale_facets_nonio.h:1761;include/bits/locale_facets_nonio.h:1804;include/bits/locale_facets_nonio.tcc:354;include/bits/locale_facets_nonio.tcc:582
+__LZCNT__ unsafe - include/experimental/bits/simd_detail.h:136
+__MMX__ unsafe - include/experimental/bits/simd_detail.h:76
+__POPCNT__ unsafe - include/experimental/bits/simd_detail.h:161
+__SIZEOF_FLOAT80__ internal - libsupc++/compare:728
+__SSE2__ internal - config/cpu/i486/opt/ext/opt_random.h:37;include/experimental/bits/simd_detail.h:86;include/ext/random:46;include/ext/random:196
+__SSE3__ unsafe - config/cpu/i486/opt/bits/opt_random.h:33;config/cpu/i486/opt/bits/opt_random.h:45;include/experimental/bits/simd_detail.h:91
+__SSE4A__ unsafe - include/experimental/bits/simd_detail.h:141
+__SSE4_1__ unsafe - include/experimental/bits/simd_detail.h:101
+__SSE4_2__ unsafe - include/experimental/bits/simd_detail.h:106
+__SSE_MATH__ internal - include/experimental/bits/simd_builtin.h:2013
+__SSE__ internal - include/experimental/bits/simd_detail.h:81
+__SSSE3__ unsafe - include/experimental/bits/simd_detail.h:96
+__STDCPP_BFLOAT16_T__ unsafe - include/bits/cpp_type_traits.h:346;include/bits/ostream.h:283;include/bits/std_abs.h:134;include/c_global/cmath:966;include/c_global/cmath:1725;include/c_global/cmath:3504;include/c_global/cmath:3828;include/c_global/cmath:3902;include/ext/type_traits.h:222;include/std/atomic:1741;include/std/charconv:761;include/std/charconv:918;include/std/complex:883;include/std/complex:1940;include/std/complex:2267;include/std/complex:2638;include/std/format:2827;include/std/istream:295;include/std/limits:2012;include/std/stdfloat:55;include/std/type_traits:511;libsupc++/compare:732
+__STDCPP_DEFAULT_NEW_ALIGNMENT__ unsafe - include/bits/new_allocator.h:144;include/bits/new_allocator.h:165;include/bits/stl_tempbuf.h:89;include/bits/stl_tempbuf.h:111;include/bits/stl_tempbuf.h:172;include/ext/bitmap_allocator.h:1021;include/ext/bitmap_allocator.h:1049;include/ext/mt_allocator.h:698;include/ext/mt_allocator.h:753;include/ext/pool_allocator.h:228;include/ext/pool_allocator.h:276;include/std/generator:404;include/std/generator:405
+__STDCPP_FLOAT128_T__ unsafe - include/bits/cpp_type_traits.h:337;include/bits/cpp_type_traits.h:580;include/bits/ostream.h:274;include/bits/std_abs.h:124;include/bits/std_abs.h:128;include/c_global/cmath:784;include/c_global/cmath:876;include/c_global/cmath:1674;include/c_global/cmath:3236;include/c_global/cmath:3369;include/c_global/cmath:3820;include/c_global/cmath:3894;include/ext/type_traits.h:216;include/std/atomic:1724;include/std/charconv:727;include/std/charconv:738;include/std/charconv:857;include/std/charconv:874;include/std/complex:807;include/std/complex:844;include/std/complex:1934;include/std/complex:2217;include/std/complex:2241;include/std/complex:2628;include/std/complex:2632;include/std/istream:283;include/std/numbers:221;include/std/stdfloat:51;include/std/type_traits:505
+__STDCPP_FLOAT16_T__ unsafe - include/bits/cpp_type_traits.h:310;include/bits/ostream.h:247;include/bits/std_abs.h:106;include/c_global/cmath:502;include/c_global/cmath:1521;include/c_global/cmath:2782;include/c_global/cmath:3802;include/c_global/cmath:3876;include/ext/type_traits.h:198;include/std/atomic:1673;include/std/charconv:686;include/std/charconv:812;include/std/complex:679;include/std/complex:1916;include/std/complex:2139;include/std/complex:2610;include/std/format:2739;include/std/istream:233;include/std/limits:1992;include/std/numbers:209;include/std/stdfloat:39;include/std/type_traits:487
+__STDCPP_FLOAT32_T__ unsafe - include/bits/cpp_type_traits.h:319;include/bits/cpp_type_traits.h:566;include/bits/ostream.h:256;include/bits/std_abs.h:112;include/c_global/cmath:596;include/c_global/cmath:1572;include/c_global/cmath:2966;include/c_global/cmath:3808;include/c_global/cmath:3882;include/ext/type_traits.h:204;include/std/atomic:1690;include/std/charconv:701;include/std/charconv:829;include/std/complex:729;include/std/complex:1922;include/std/complex:2165;include/std/complex:2616;include/std/istream:259;include/std/numbers:213;include/std/stdfloat:43;include/std/type_traits:493
+__STDCPP_FLOAT64_T__ unsafe - include/bits/cpp_type_traits.h:328;include/bits/cpp_type_traits.h:573;include/bits/ostream.h:265;include/bits/std_abs.h:118;include/c_global/cmath:690;include/c_global/cmath:1623;include/c_global/cmath:3101;include/c_global/cmath:3814;include/c_global/cmath:3888;include/ext/type_traits.h:210;include/std/atomic:1707;include/std/charconv:714;include/std/charconv:843;include/std/complex:768;include/std/complex:1928;include/std/complex:2191;include/std/complex:2622;include/std/istream:271;include/std/numbers:217;include/std/stdfloat:47;include/std/type_traits:499
+__XOP__ unsafe - include/experimental/bits/simd_detail.h:111
