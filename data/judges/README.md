@@ -37,7 +37,7 @@ Future alias moves belong in release notes. Required fields are
 `name`, `description`, `compiler = { family = "gcc", version = "major.minor[.patch]" }`,
 `triple`, `std`, `flags`, `libraries`, `check`, `updated` and nonempty HTTP(S)
 `sources`. Optional fields are `link`, `inert`, `build`, `snapshot_compiler`,
-`predefined`, `alias`, `probe_source_bytes`, `probe_output_bytes`.
+`predefined`, `link_audit`, `alias`, `probe_source_bytes`, `probe_output_bytes`.
 `defines`, `library` and `allowed` are obsolete and rejected.
 
 Selectors without a separator or `.toml` suffix resolve a full name or alias
@@ -64,13 +64,15 @@ The digest is lowercase SHA-256 of this byte sequence, in order:
 2. A frame containing the original TOML bytes.
 3. If `predefined` is present, a frame containing its UTF-8 filename, then a
    frame containing the original snapshot bytes.
+4. If `link_audit` is present, a frame containing its UTF-8 filename, then a
+   frame containing its original audit bytes.
 
 A frame is the ASCII decimal byte length (no leading zeroes), a colon, then
 exactly those bytes; no separator or terminator follows a frame. Preserve BOM,
 comments, whitespace and line endings. Hash the same bytes that were parsed,
 without rereading files. The TOML's location and selector are excluded, so
-moving a profile or selecting its alias preserves the digest. `predefined` is
-the schema's explicit data-file reference. Embedded compiler registries, native
+moving a profile or selecting its alias preserves the digest. `predefined` and `link_audit` are
+the schema's explicit data-file references. Embedded compiler registries, native
 models, allow-lists and extension inventories belong to the distill version,
 not this profile content digest. No snapshot is regenerated to obtain a digest.
 The renamed shipped snapshots have no profile-name header; their contents are
@@ -84,6 +86,29 @@ in `inert`; this never excuses a rejected option. `link` contains linker-only
 options, excluded from snapshots. `libraries` selects separate A1 sets: a macro
 is protected only when absent from every selected set. A missing/empty selected
 inventory grants no protection. Without a selection, the union of all sets applies.
+
+`link_audit = "<profile>-link.txt"` optionally certifies profile `-l` libraries
+for pruning. Generate it only with the acquired judge compiler:
+
+```sh
+python3 ci/profiles/link_audit.py data/judges/<profile>.toml --cxx /path/to/judge/g++
+```
+
+The deterministic LF file lists library basenames and SHA-256 hashes, followed
+by sorted non-reserved undefined/weak symbol binds. Every library line must
+match a `-l<name>` in `link`; other libraries still block pruning. Binds retain
+qualified function overload families or unmangled global variables, and protect
+their names from shortening. See design §4.1 for the reservation rules and
+soundness assumptions. The per-profile MSYS2 job uploads the Codeforces audit
+with its snapshots; reproduction drift compares audit bytes where shipped.
+`codeforces-gcc14-cpp23-link.txt` is deliberately marked
+`PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT`: it certifies no libraries. The reviewer
+must replace it with the first successful `snapshot-codeforces-gcc14-cpp23`
+artifact's `-link.txt` (and refresh diagnostic expectations, whose profile
+digest includes the audit) before enabling Codeforces pruning. The placeholder
+must differ from generated output and fail reproduction drift until replaced.
+Codeforces still has an approximate MSYS2 compiler identity; auditing its
+snapshot compiler does not establish an exact judge package revision.
 
 `build` has exactly one key: `package` (exact package and revision) or `recipe`
 (the published source/configure recipe URL). Reproduction relies on amended A4,

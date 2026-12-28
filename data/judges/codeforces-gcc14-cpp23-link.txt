@@ -1,0 +1,3 @@
+# PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT: replace from snapshot-codeforces-gcc14-cpp23.
+# No library is certified yet: -lstdc++exp continues to block pruning.
+# The generated library basename and sha256 must come from the exact MSYS2 job.

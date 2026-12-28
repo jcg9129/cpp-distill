@@ -1584,10 +1584,20 @@ UOJ selects `uoj-gcc10-cpp20` (alias `uoj`), nominal strict C++20 with the
 actual GCC 10.3 macro `201709L`. Its approximate focal acquisition asserts no
 judge build identity. A16/A19 keep their CWG2518 gate; A18 independently
 refuses constructor removal if either judge or checking compiler is GCC 10,
-reported as `GCC 10 unverified`. Worker protocol 23 serializes
+reported as `GCC 10 unverified`. Worker protocol 24 serializes
 `constrainedOutGate`, validates its states and rejects removals when refused;
 the parent rejects a worker that changes it. This conservative boundary awaits
 exact early-Concepts/tripwire evidence and does not widen approximate macro
 permissions or the GCC 13–16 integer/character-type source audits. Full UOJ
 DPROBE cannot fit the observed custom-test cap. See `data/judges/README.md`
 for the required CI-only snapshot/probe, A1 and singleton-L1c import sequence.
+
+
+Profile link audits carry non-reserved library symbol binds through
+`preparePruning` and immutable worker protocol 24 input. Extraction records
+qualified function-family names and global variable names separately from the
+lexical name index. Retention reports `never removed: judge link library binds
+<name>` and shortening excludes identifier components of a bind and type
+names encoded in its mangled signature. See
+design §4.1 and `ci/profiles/link_audit.py`; the Codeforces audit placeholder
+certifies no library until the exact-toolchain CI artifact is imported.

@@ -462,6 +462,9 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
     else if (f.externCDefinition) why = "never removed: extern C definition";
     else if (f.systemSpecialization && f.associatedTypes.empty()) why = "never removed: system specialization without user type";
     else if (f.memberOf == noFamily && std::any_of(f.callableNames.begin(), f.callableNames.end(), [&](const auto& name) { return adl.contains(name); })) why = "never removed: ADL name (A6)";
+    else if (const auto bind = std::find_if(m.judgeLinkBinds.begin(), m.judgeLinkBinds.end(), [&](const auto& b) {
+      return b.symbol.starts_with("_Z") ? f.linkFunctionNames.contains(b.name) : f.linkGlobalVariables.contains(b.name);
+    }); bind != m.judgeLinkBinds.end()) why = "never removed: judge link library binds " + bind->name;
     else if (!f.root.empty()) why = "root: " + f.root;
     else if (f.kind == FamilyKind::assertion) why = "root: namespace static_assert";
     else if (f.kind == FamilyKind::instantiation) why = "root: explicit instantiation";

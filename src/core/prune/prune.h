@@ -33,6 +33,9 @@ struct PruneFamily {
   // in memberName, so effect indexing can use the whole-record boundary while
   // preserving any nonmember names discovered in its text.
   std::set<std::string, std::less<>> names, callableNames, dependentNames;
+  // Exact link identities, separate from the unqualified lexical name index.
+  // Sets also cover hidden friends sharing a record's structural family.
+  std::set<std::string, std::less<>> linkFunctionNames, linkGlobalVariables;
   std::vector<EditRange> ranges;
   // Written declarations represented by this row, independent of byte-range
   // partitioning (e.g. carving member spellings out of an enclosing function).
@@ -200,6 +203,7 @@ struct PruningModel {
   // option, response file, or search-path environment variable).
   std::vector<std::string> commandIncludeRoots;
   bool standardProvenanceRefused = false;
+  std::vector<LinkBind> judgeLinkBinds;
   MacroFacts judgeInitial; // Effective initial judge facts, not checking-compiler facts.
   std::optional<LiteralWidths> parseWidths; // Set by the worker from Clang's TargetInfo.
   bool judgeProfile = false, judgeComplete = false;

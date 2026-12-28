@@ -89,7 +89,7 @@ struct Schema {
   Profile parse(const std::filesystem::path& path, const SnapshotReader& reader) const {
     for (const auto& [key, entry] : doc) {
       (void)entry;
-      if (key != "name" && key != "alias" && key != "description" && key != "triple" && key != "compiler" && key != "std" && key != "flags" && key != "link" && key != "inert" && key != "build" && key != "snapshot_compiler" && key != "libraries" && key != "predefined" && key != "check" && key != "updated" && key != "sources" && key != "probe_source_bytes" && key != "probe_output_bytes") fail(key, "unknown key");
+      if (key != "name" && key != "alias" && key != "description" && key != "triple" && key != "compiler" && key != "std" && key != "flags" && key != "link" && key != "link_audit" && key != "inert" && key != "build" && key != "snapshot_compiler" && key != "libraries" && key != "predefined" && key != "check" && key != "updated" && key != "sources" && key != "probe_source_bytes" && key != "probe_output_bytes") fail(key, "unknown key");
     }
     Profile p;
     for (const auto* key : {"probe_source_bytes", "probe_output_bytes"}) if (doc.contains(key)) {
@@ -211,6 +211,48 @@ struct Schema {
       if (!encoding.ok()) fail("predefined", encoding.error().message);
       auto parsed = parseProfileSnapshot(p, contents.value());
       if (!parsed.ok()) fail("predefined", pathToUtf8(snapshotPath) + ": " + parsed.error().message);
+    }
+    if (doc.contains("link_audit")) {
+      p.linkAudit = string("link_audit");
+      if (*p.linkAudit == "." || *p.linkAudit == ".." || p.linkAudit->find_first_of("/\\:") != p.linkAudit->npos)
+        fail("link_audit", "must be a file name relative to the profile");
+      const auto auditPath = path.parent_path() / pathFromUtf8(*p.linkAudit);
+      if (!reader) fail("link_audit", "audit missing: " + pathToUtf8(auditPath));
+      auto contents = reader(auditPath);
+      if (!contents.ok()) fail("link_audit", "audit missing or unreadable: " + pathToUtf8(auditPath));
+      auto encoding = validateProfileUtf8(contents.value(), pathToUtf8(auditPath));
+      if (!encoding.ok()) fail("link_audit", encoding.error().message);
+      std::istringstream input(contents.value());
+      std::string line;
+      std::set<std::string> symbols;
+      while (std::getline(input, line)) {
+        if (line.empty() || line.starts_with('#')) continue;
+        if (!clean(line)) fail("link_audit", "invalid control character");
+        std::vector<std::string> fields;
+        std::size_t begin = 0;
+        for (;;) {
+          auto end = line.find('|', begin);
+          fields.push_back(line.substr(begin, end == line.npos ? end : end - begin));
+          if (end == line.npos) break;
+          begin = end + 1;
+        }
+        if (fields[0] == "library" && fields.size() == 4) {
+          const auto& name = fields[1];
+          if (name.empty() || std::find(p.link.begin(), p.link.end(), "-l" + name) == p.link.end())
+            fail("link_audit", "library must name a -l item in link: " + name);
+          if (fields[2].empty() || fields[2] == "." || fields[2] == ".." || fields[2].find_first_of("/\\:") != line.npos ||
+              !matches(fields[3], "sha256:[0-9a-f]{64}")) fail("link_audit", "invalid library basename or sha256");
+          // Shared objects can be preempted by executable definitions that the
+          // undefined/weak inventory does not list: only archives are audited.
+          if (fields[2].size() <= 2 || !fields[2].ends_with(".a") || fields[2].ends_with(".dll.a"))
+            fail("link_audit", "library must be a static archive (.a): " + fields[2]);
+          if (!p.auditedLinkLibraries.insert(name).second) fail("link_audit", "duplicate library: " + name);
+        } else if (fields[0] == "bind" && fields.size() == 3 && !fields[1].empty() && !fields[2].empty()) {
+          if (!symbols.insert(fields[2]).second) fail("link_audit", "duplicate bind symbol: " + fields[2]);
+          if (!fields[2].starts_with("_Z") && fields[1] != fields[2]) fail("link_audit", "unmangled bind name must equal symbol");
+          p.linkBinds.push_back({fields[1], fields[2]});
+        } else fail("link_audit", "expected library|name|basename|sha256:hex or bind|name|symbol");
+      }
     }
     consistency(p);
     return p;

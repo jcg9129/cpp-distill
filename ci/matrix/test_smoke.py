@@ -69,6 +69,7 @@ class AcceptanceTests(unittest.TestCase):
                               'configuration check: triple=x86_64-w64-mingw32\n')
                     return subprocess.CompletedProcess([], 0, '', ''), report, output, 'raw'
                 profile = self.load_profile_fixture(options)
+                self.assertNotIn('link_audit', profile)
                 self.assertEqual(profile['predefined'], 'codeforces-gcc14-cpp23-predefined.txt')
                 self.assertEqual((self.smoke.work / profile['predefined']).read_bytes(),
                                  Path('data/judges/codeforces-gcc14-cpp23-predefined.txt').read_bytes())

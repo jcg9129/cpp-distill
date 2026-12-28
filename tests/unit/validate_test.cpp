@@ -351,7 +351,7 @@ TEST(validate_profile_link_options_use_command_pruning_policy) {
       {"-Wl,-s", false}, {"-Wl,--strip-all", false}, {"-Wl,--as-needed", false},
       {"-Wl,--no-as-needed", false}, {"-Wl,--as-needed,--no-as-needed,--strip-all", false},
       {"-Wl,--stack,67108864,-s", false}, {"-Wl,--stack=0", false}, {"-Wl,--stack=0012", false},
-      {"-lssl", true}, {"-Llocal", true}, {"-Wl,-u,_IO_wfile_doallocate", true},
+      {"-lssl", true}, {"-Llocal", true}, {"-Wl,-u,_IO_wfile_doallocate", false},
       {"-Wl,--whole-archive", true}, {"-Wl,--no-whole-archive", true},
       {"-Wl,-R/x", true}, {"-Wl,-R,/x", true}, {"-Wl,-rpath,/x", true}, {"-Wl,--rpath=/x", true},
       {"-Wl,--stack=", true}, {"-Wl,--stack=12a", true}, {"-Wl,--stack=-12", true},
@@ -536,4 +536,33 @@ TEST(validate_verify_options_and_compiler_boundary) {
       {"--verify=all","--judge-probe","cses"}, {"--verify=final","--judge-check","cses","result.txt"}})
     CHECK(!parseDistillOptions(args).ok());
   CHECK(distillHelp().find("--verify=all|final") != std::string::npos);
+}
+
+TEST(validate_audited_profile_libraries_and_forced_symbols) {
+  const auto local = parseCompileCommand({"g++", "main.cpp"}, std::filesystem::current_path()).value();
+  Profile p; p.dialect = {"c++23",false,202302};
+  p.linkAudit = "judge-link.txt"; p.auditedLinkLibraries.insert("stdc++exp");
+  p.linkBinds = {{"handle_contract_violation", "_Z25handle_contract_violationv"}, {"hook_variable", "hook_variable"}};
+  for (const auto& [flag, harmless] : std::vector<std::pair<std::string,bool>>{
+      {"-lstdc++exp", true}, {"-lother", false}, {"-Llocal", false},
+      {"-Wl,-u,_IO_wfile_doallocate", true}, {"-Wl,-u,__reserved", true},
+      {"-Wl,-u,_ZNSt6vectorIiSaIiEE5beginEv", true},
+      {"-Wl,-u,_ZTVSt9exception", true}, {"-Wl,-u,_ZNKRSt6vectorIiSaIiEE5beginEv", true}, {"-Wl,-u,_ZN9__gnu_cxx3fooEv", true},
+      {"-Wl,-u,_Z25handle_contract_violationv", true}, {"-Wl,-s,-u,hook_variable,--as-needed", true},
+      {"-Wl,-u,handle_contract_violation", false}, {"-Wl,-u,_Z1fSt9exception", false},
+      {"-Wl,-u,_ZN3foo3std1fEv", false}, {"-Wl,-u,missing", false}, {"-Wl,-u", false}, {"-Wl,-u,", false},
+      {"-Wl,-u,__reserved,--whole-archive", false}, {"-Wl,-u,__reserved,-u,missing", false},
+      {"-Wl,--whole-archive", false}}) {
+    p.link = {flag};
+    const auto command = flatCommand(local, &p, "g++", true).value();
+    CHECK_EQ(command.args.back().classification, harmless ? Class::harmless : Class::libraries);
+    const auto argv = command.buildArgv("flat.cpp", "program", true, {});
+    CHECK(std::find(argv.begin(),argv.end(),flag) != argv.end());
+  }
+  p.linkAudit.reset(); p.auditedLinkLibraries.clear();
+  for (const auto* flag : {"-lstdc++exp", "-Wl,-u,hook_variable", "-Wl,-u,_Z25handle_contract_violationv"}) {
+    p.link = {flag}; CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::libraries);
+  }
+  p.link = {"-Wl,-u,__reserved"};
+  CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
 }

@@ -176,6 +176,7 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
   else if (inheritedGuides(c.probe.identity,c.probe.dialect.cplusplus) == std::optional<bool>{true}) m.inheritedCtadGate = "formed by checking compiler";
   m.judgeProfile = judge != nullptr; m.judgeComplete = judge && judge->reproduced;
   if (judge) {
+    m.judgeLinkBinds = judge->linkBinds;
     for (const auto* name : {"__CHAR_UNSIGNED__","__SIZEOF_INT128__"}) m.judgeInitial[name] = judge->initialState(name);
     for (const auto& [name,fact] : judge->snapshotFacts) { (void)fact; m.judgeInitial[name] = judge->initialState(name); }
     for (const auto& [name,macro] : judge->judgeMacros) { (void)macro; m.judgeInitial[name] = judge->initialState(name); }
@@ -344,6 +345,7 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
     if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories ||
         model.value().commandIncludeRoots != in.commandIncludeRoots || model.value().standardProvenanceRefused != in.standardProvenanceRefused || model.value().lineMap != in.lineMap || model.value().generatedMarkers != in.generatedMarkers ||
         model.value().sourceDirectives != in.sourceDirectives || model.value().includes != in.includes ||
+        model.value().judgeLinkBinds != in.judgeLinkBinds ||
         model.value().keepNames != in.keepNames || model.value().keepOffsets != in.keepOffsets || model.value().dialect != in.dialect ||
         model.value().unknownInUserCode != in.unknownInUserCode ||
         model.value().shortenNames != in.shortenNames ||

@@ -65,11 +65,11 @@ TEST(prune_without_instantiation_effects_identity_and_report) {
   const auto assumed = serializePruningModel(b.m).value();
   b.m.assumeInstantiationEffects = false;
   const auto encoded = serializePruningModel(b.m).value();
-  CHECK(assumed != encoded); CHECK(encoded.starts_with("DISTILL-PRUNE-23 "));
+  CHECK(assumed != encoded); CHECK(encoded.starts_with("DISTILL-PRUNE-24 "));
   CHECK(!parsePruningModel(encoded).value().assumeInstantiationEffects);
   CHECK(parsePruningModel(assumed).value().assumeInstantiationEffects);
   CHECK(!parsePruningModel("DISTILL-PRUNE-2 ").ok());
-  for (const auto version : {"10", "11", "12"}) {
+  for (const auto version : {"10", "11", "12", "23"}) {
     auto previous = assumed;
     previous.replace(0,16,std::string("DISTILL-PRUNE-") + version);
     CHECK(!parsePruningModel(previous).ok());
@@ -447,18 +447,18 @@ TEST(prune_model_protocol_roundtrip_and_rejections) {
   CHECK(rejected.error().message.find("invalid pruning protocol version") != std::string::npos);
   CHECK(!parsePruningModel(encoded.value()+" garbage").ok());
   CHECK(!parsePruningModel(encoded.value().substr(0,encoded.value().size()/2)).ok());
-  CHECK(!parsePruningModel("DISTILL-PRUNE-23").ok());
+  CHECK(!parsePruningModel("DISTILL-PRUNE-24").ok());
   b.m.families[0].edges = {100}; CHECK(!computeRetention(b.m).ok()); b.m.families[0].edges.clear();
   b.m.families[1].ranges = b.m.families[0].ranges; CHECK(!computeRetention(b.m).ok());
 }
 TEST(prune_protocol_errors_locate_field_and_line) {
   for (const auto* value : {"oops", "11", "65"}) {
-    auto r = parsePruningModel(std::string("DISTILL-PRUNE-23 \"first\nsecond\" \"c++20\" 1 ") + value);
+    auto r = parsePruningModel(std::string("DISTILL-PRUNE-24 \"first\nsecond\" \"c++20\" 1 ") + value);
     CHECK(!r.ok()); CHECK(r.error().message.find("field model.families[0].kind, line 2") != std::string::npos);
   }
-  auto string = parsePruningModel("DISTILL-PRUNE-23 unquoted");
+  auto string = parsePruningModel("DISTILL-PRUNE-24 unquoted");
   CHECK(!string.ok()); CHECK(string.error().message.find("field model.text, line 1") != std::string::npos);
-  auto truncated = parsePruningModel("DISTILL-PRUNE-23 \"first\nsecond");
+  auto truncated = parsePruningModel("DISTILL-PRUNE-24 \"first\nsecond");
   CHECK(!truncated.ok()); CHECK(truncated.error().message.find("field model.text, line 2") != std::string::npos);
   PruningModel m; m.text = "first\n" + std::string(1000,' '); m.keepOffsets = {987};
   auto encoded = serializePruningModel(m); CHECK(encoded.ok());
@@ -826,4 +826,40 @@ TEST(prune_shortenNames_and_a15_worker_identity) {
   CHECK(extractPruning(b.m,o).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
   b.m.assumeLibrarySpelledNames = true; b.m.shortenNames = false;
   CHECK(extractPruning(b.m,o).value().disabledReasons.back().starts_with("pruning worker changed immutable input"));
+}
+
+TEST(prune_judge_link_binds_root_exact_function_and_global_variable_names) {
+  Model b;
+  const auto hook = b.add("handle_contract_violation", "void handle_contract_violation(){}");
+  const auto overload = b.add("handle_contract_violation", "void handle_contract_violation(int){}");
+  const auto qualified = b.add("ns::f", "namespace ns { template<class T> void f(T){} }");
+  const auto other = b.add("other::f", "namespace other { void f(){} }");
+  const auto global = b.add("hook_variable", "int hook_variable;", FamilyKind::variable);
+  const auto cxx = b.add("function_only", "void function_only(){}");
+  const auto scoped = b.add("ns::hook_variable", "namespace ns { int hook_variable; }", FamilyKind::variable);
+  for (auto id : {hook,overload,qualified,other,cxx}) b.m.families[id].linkFunctionNames.insert(b.m.families[id].label);
+  b.m.families[global].linkGlobalVariables.insert("hook_variable");
+  for (const auto& f : b.run().families) CHECK(!f.kept);
+  b.m.judgeLinkBinds = {{"handle_contract_violation", "_Z25handle_contract_violationv"},
+                       {"ns::f", "_ZN2ns1fEi"}, {"hook_variable", "hook_variable"}, {"function_only", "function_only"}};
+  const auto r = b.run();
+  for (auto id : {hook,overload,qualified,global}) CHECK(r.families[id].kept);
+  for (auto id : {other,cxx,scoped}) CHECK(!r.families[id].kept);
+  CHECK_EQ(r.families[hook].reason, "never removed: judge link library binds handle_contract_violation");
+  CHECK_EQ(r.families[global].reason, "never removed: judge link library binds hook_variable");
+  const auto roundtrip = parsePruningModel(serializePruningModel(b.m).value()).value();
+  CHECK_EQ(roundtrip.judgeLinkBinds,b.m.judgeLinkBinds);
+  CHECK_EQ(roundtrip.families[qualified].linkFunctionNames,b.m.families[qualified].linkFunctionNames);
+  test::TempDirectory temp; PruneWorkerOptions o; o.temporaryRoot = temp.path; o.executable = test::helper;
+  o.runner = [&](const ProcessSpec&) -> Result<ProcessResult> {
+    auto changed = b.m; changed.judgeLinkBinds.clear();
+    ProcessResult response; response.exitCode = 0; response.stdoutText = serializePruningModel(changed).value(); return response;
+  };
+  const auto rejected = extractPruning(b.m,o).value();
+  CHECK(rejected.disabledReasons.back().starts_with("pruning worker changed immutable input"));
+  Configuration c; c.command = parseCompileCommand({"g++","main.cpp"}, std::filesystem::current_path()).value();
+  c.probe.triple = "aarch64-linux-gnu"; c.probe.dialect = {"c++23",false,202302};
+  Profile judge; judge.linkBinds = b.m.judgeLinkBinds;
+  ResolveResult flat; flat.text = b.m.text;
+  CHECK_EQ(preparePruning(c,{},flat,&judge).value().judgeLinkBinds,judge.linkBinds);
 }

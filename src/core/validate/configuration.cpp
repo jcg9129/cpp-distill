@@ -6,22 +6,28 @@
 
 namespace distill {
 namespace {
-bool harmlessProfileLinkOption(std::string_view flag) {
+bool harmlessProfileLinkOption(std::string_view flag, const Profile& profile) {
   if (!flag.starts_with("-Wl,")) return false;
   flag.remove_prefix(4);
-  bool stackValue = false;
+  bool stackValue = false, symbolValue = false;
   for (;;) {
     const auto comma = flag.find(',');
     const auto item = flag.substr(0, comma);
-    if (stackValue || item.starts_with("--stack=")) {
+    if (symbolValue) {
+      if (item.empty() || (!reservedLinkSymbol(item) && (!profile.linkAudit ||
+          std::none_of(profile.linkBinds.begin(), profile.linkBinds.end(), [&](const auto& bind) { return bind.symbol == item; }))))
+        return false;
+      symbolValue = false;
+    } else if (stackValue || item.starts_with("--stack=")) {
       const auto number = stackValue ? item : item.substr(8);
       if (number.empty() || !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }))
         return false;
       stackValue = false;
-    } else if (item == "--stack") stackValue = true;
+    } else if (item == "-u") symbolValue = true;
+    else if (item == "--stack") stackValue = true;
     else if (item != "-s" && item != "--strip-all" && item != "--as-needed" && item != "--no-as-needed")
       return false;
-    if (comma == flag.npos) return !stackValue;
+    if (comma == flag.npos) return !stackValue && !symbolValue;
     flag.remove_prefix(comma + 1);
   }
 }
@@ -108,7 +114,8 @@ Result<CompileCommand> flatCommand(const CompileCommand& local, const Profile* p
   // Only the explicit profile-only -Wl allowlist bypasses that parser's
   // rejection. Opaque options retain the external-library classification.
   if (result.ok() && p && check) for (const auto& flag : p->link) {
-    if (harmlessProfileLinkOption(flag)) {
+    if (harmlessProfileLinkOption(flag, *p) ||
+        (flag.starts_with("-l") && p->auditedLinkLibraries.contains(flag.substr(2)))) {
       result.value().args.push_back({{flag}, Class::harmless, flag, {}});
       continue;
     }

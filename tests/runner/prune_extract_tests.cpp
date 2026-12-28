@@ -18,11 +18,11 @@ PruningModel extracted(const PruningModel& input, const PruneWorkerOptions& o) {
   }
   return m;
 }
-PruningModel extract(std::string text, const PruneWorkerOptions& o, bool assumeInstantiationEffects = true) {
+PruningModel extract(std::string text, const PruneWorkerOptions& o, bool assumeInstantiationEffects = true, const Profile* judge = nullptr) {
   Configuration c; c.probe.triple = "x86_64-unknown-linux-gnu"; c.probe.dialect = {"c++20",false,202002};
   ResolveResult flat; flat.text = std::move(text);
   for (std::size_t i = 0, line = 1; i < flat.text.size(); ++i) if (i == 0 || flat.text[i-1] == '\n') flat.lineMap.push_back(SourceLocation{"original.hpp",line++});
-  auto m = take(preparePruning(c,{},flat));
+  auto m = take(preparePruning(c,{},flat,judge));
   m.assumeInstantiationEffects = assumeInstantiationEffects;
   return extracted(m,o);
 }
@@ -93,6 +93,30 @@ int main(int argc, char** argv) {
                     << (id < r.families.size() ? r.families[id].reason : "retention unavailable") << '\n';
       }
     };
+    run("judge link binds root extracted qualified families", [&] {
+      const std::string source =
+          "void handle_contract_violation(){}\nvoid handle_contract_violation(int){}\n"
+          "namespace ns { template<class T> void hook(T){} int hook_variable; }\n"
+          "namespace other { void hook(){} }\nint hook_variable;\nint main(){}\n";
+      m = extract(source,o); r = take(computeRetention(m));
+      check(!kept("handle_contract_violation"),"unreferenced hook removed without audit");
+      check(!kept("hook_variable"),"unreferenced global removed without audit");
+      m.judgeLinkBinds = {{"handle_contract_violation","_Z25handle_contract_violationv"},
+                          {"ns::hook","_ZN2ns4hookIiEEvT_"}, {"hook_variable","hook_variable"}};
+      r = take(computeRetention(m));
+      check(kept("handle_contract_violation"),"hook overload family kept");
+      check(kept("ns::hook"),"qualified function template kept");
+      check(kept("hook_variable"),"unmangled global variable kept");
+      // The lexical name closure may keep same-spelled declarations too;
+      // only the matching qualified functions/global variables are bind roots.
+      check(family(m,"ns::hook_variable").linkGlobalVariables.empty(),"namespaced variable has no C bind identity");
+      check(!family(m,"other::hook").linkFunctionNames.contains("ns::hook"),"qualified function identities stay distinct");
+      check(family(m,"ns::hook").linkFunctionNames.contains("ns::hook"),"qualified name certificate");
+      // Exercise the immutable bind input through the real worker too.
+      Profile judge; judge.linkBinds = m.judgeLinkBinds;
+      m = extract(source,o,true,&judge); r = take(computeRetention(m));
+      check(kept("handle_contract_violation"),"worker preserves bind roots");
+    });
     run("cc1 translated language options", [&] {
       for (const auto* triple : {"x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu"}) {
         Configuration c; c.probe.triple = triple; c.probe.dialect = {"c++20",false,202002};

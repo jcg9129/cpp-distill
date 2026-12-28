@@ -171,6 +171,27 @@ From the atl sweep at 68ab30e (judge compilers), first of the pruning-gate items
   suites (normal and fork) and 551 Python tests pass locally. Windows and SDK
   runs come from CI. Codex review: no findings.
 
+## Audited judge link libraries (2026-12-28)
+
+Second pruning-gate item from the atl sweep at 68ab30e: Codeforces' `-lstdc++exp`.
+- Profile key `link_audit`. `ci/profiles/link_audit.py` inventories the undefined
+  and weak symbols of each non-default `-l` static archive, using the judge
+  toolchain's `nm`/`c++filt`. An audited `-l` and `-Wl,-u,SYM` (when SYM is reserved
+  or a bind) become harmless. Each non-reserved bind is never removed (all
+  overloads of a mangled function; global variables for an unmangled name) and
+  excluded from name shortening. Worker protocol 24.
+- Limits: static archives only (shared objects can be preempted by executable
+  definitions); the generator fails on a non-reserved mangled data or special-name
+  bind, which distill cannot root. Soundness: design.md §4.1.
+- Codeforces ships with `PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT`, which certifies
+  nothing, so pruning stays blocked. **Next:** import `codeforces-gcc14-cpp23-link.txt`
+  and its `-probe-expected.txt` from the first `snapshot-codeforces-gcc14-cpp23`
+  artifact of profiles.yml, review its binds, commit; drift fails until then.
+- Verified locally: Release build, 11 CTest suites, 286 Python tests (incl. a
+  real GCC 15 `libstdc++exp.a` audit). ci/library pytest, SDK extraction and
+  MSYS2 generation: CI. Implementation Codex (gpt-6.1-sol); archive-only and
+  data-bind limits added in review.
+
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,

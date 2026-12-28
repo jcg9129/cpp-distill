@@ -1279,8 +1279,16 @@ TEST(profile_digest_sha256_vectors_and_exact_input_bytes) {
   CHECK_EQ(detail::sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   CHECK_EQ(detail::sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
-  CHECK_EQ(lookupProfile("codeforces").value().provenance.contentDigest,
-           "95171947eee3866811e9991b7bb409663dd3bbf2a26583ab4901f45723dc1668");
+  // The Codeforces audit is imported from CI independently; cover its complete
+  // framing without pinning this test to the temporary audit placeholder.
+  const auto& files = embeddedProfileFiles();
+  std::string input = "distill-profile-v1\n";
+  auto append = [&](const std::string& value) { input += std::to_string(value.size()) + ":" + value; };
+  append(files.at("codeforces-gcc14-cpp23.toml"));
+  for (const auto* name : {"codeforces-gcc14-cpp23-predefined.txt", "codeforces-gcc14-cpp23-link.txt"}) {
+    append(name); append(files.at(name));
+  }
+  CHECK_EQ(lookupProfile("codeforces").value().provenance.contentDigest,detail::sha256(input));
   CHECK_EQ(lookupProfile("atcoder").value().provenance.contentDigest,
            "26a21770a045edf07df92a474347be1b16e7fcd0fbe0d4ebf206ac157585e14a");
   const auto text = test::read(profileFixture("mingw-gcc14-cpp23.toml"));
@@ -1353,4 +1361,38 @@ TEST(profile_staleness_note) {
       "distill: note: judge profile test-gcc15-cpp23 was last reviewed 2024-02-29 (181 days ago); consider --judge-check\n");
   CHECK(profileStalenessNote(profile, reviewed).empty());
   CHECK(profileStalenessNote(profile, reviewed - std::chrono::days{1}).empty());
+}
+
+TEST(profile_link_audit_loading_validation_and_digest) {
+  const auto text = allowProfile() + "\nlink = [\"-lstdc++exp\"]\nlink_audit = \"judge-link.txt\"\n";
+  const auto audit = std::string("# fixture\nlibrary|stdc++exp|libstdc++exp.a|sha256:") + std::string(64, 'a') +
+      "\nbind|handle_contract_violation|_Z25handle_contract_violationv\nbind|hook_variable|hook_variable\n";
+  auto parsed = synthetic(text, audit);
+  CHECK(parsed.ok()); if (!parsed.ok()) return;
+  const auto& p = parsed.value();
+  CHECK_EQ(p.linkAudit.value(), "judge-link.txt"); CHECK(p.auditedLinkLibraries.contains("stdc++exp"));
+  CHECK_EQ(p.linkBinds.size(), 2u); CHECK_EQ(p.linkBinds.front().name, "handle_contract_violation");
+  CHECK(p.provenance.contentDigest != synthetic(text, audit + "# changed\n").value().provenance.contentDigest);
+  CHECK(!parseProfile(text, "mingw-gcc14-cpp23.toml").ok());
+  for (const auto* path : {".", "..", "../judge-link.txt", "sub/judge-link.txt", "sub\\judge-link.txt", "C:judge-link.txt"})
+    CHECK(!synthetic(replace(text, "judge-link.txt", path), audit).ok());
+  for (const auto& invalid : {
+      replace(audit, "library|stdc++exp|", "library|other|"),
+      replace(audit, "libstdc++exp.a|", "../libstdc++exp.a|"),
+      replace(audit, "libstdc++exp.a|", "libstdc++exp.so|"),
+      replace(audit, "libstdc++exp.a|", "libstdc++exp.dll.a|"),
+      replace(audit, "libstdc++exp.a|", ".a|"),
+      replace(audit, "sha256:", "md5:"),
+      replace(audit, "bind|hook_variable|hook_variable", "bind|wrong|hook_variable"),
+      audit + "library|stdc++exp|x.a|sha256:" + std::string(64, 'a') + "\n",
+      audit + "bind|hook_variable|hook_variable\n",
+      std::string("library|stdc++exp|missing-hash\n"),
+      std::string("garbage\n")}) {
+    auto result = synthetic(text, invalid); CHECK(!result.ok());
+    if (!result.ok()) CHECK(result.error().message.find("link_audit") != std::string::npos);
+  }
+  CHECK(synthetic(text, "bind|hook_variable|hook_variable\n").ok());
+  auto placeholder = synthetic(text, "# PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT\n");
+  CHECK(placeholder.ok()); CHECK(placeholder.value().auditedLinkLibraries.empty());
+  CHECK(lookupProfile("codeforces").value().linkAudit.has_value());
 }

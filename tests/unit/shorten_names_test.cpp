@@ -251,3 +251,26 @@ TEST(shorten_names_ascii_case_and_non_ascii_bytes) {
   CHECK(out.text.find("\xc3\x89") != out.text.npos);
   CHECK(take(shortenNamesInvariant(text,out.text,out.renames)));
 }
+
+TEST(shorten_names_excludes_judge_link_binds_and_their_namespaces) {
+  auto m = model();
+  m.judgeLinkBinds = {{"contract_namespace::handle_contract_violation", "_ZN18contract_namespace25handle_contract_violationEv"},
+                      {"contract_variable", "contract_variable"}};
+  const std::string text = "namespace contract_namespace { void handle_contract_violation(){} } int contract_variable; int unreferenced_variable;\n";
+  const auto out = take(shortenNamesSource(text,m));
+  for (const auto* name : {"contract_namespace", "handle_contract_violation", "contract_variable"}) CHECK(!out.renames.contains(name));
+  CHECK(out.renames.contains("unreferenced_variable"));
+}
+
+TEST(shorten_names_preserves_type_names_in_judge_link_signatures) {
+  auto m = model();
+  m.judgeLinkBinds = {{"contract_namespace::handle_contract_violation",
+      "_ZN18contract_namespace25handle_contract_violationEN18argument_namespace17contract_argumentE"}};
+  const std::string text = "namespace argument_namespace { struct contract_argument {}; } "
+      "namespace contract_namespace { void handle_contract_violation(argument_namespace::contract_argument){} } "
+      "int unreferenced_variable;\n";
+  const auto out = take(shortenNamesSource(text,m));
+  for (const auto* name : {"contract_namespace", "handle_contract_violation", "argument_namespace", "contract_argument"})
+    CHECK(!out.renames.contains(name));
+  CHECK(out.renames.contains("unreferenced_variable"));
+}

@@ -1,0 +1,10 @@
+_Z25handle_contract_violationRKNSt12experimental18contract_violationE|handle_contract_violation(std::experimental::contract_violation const&)
+_ZNSt6vectorIiSaIiEE5beginEv|std::vector<int, std::allocator<int> >::begin()
+_ZN9__gnu_cxx3fooEv|__gnu_cxx::foo()
+_ZN10__cxxabiv13fooEv|__cxxabiv1::foo()
+_ZTVSt9exception|vtable for std::exception
+_ZN2ns6__impl3fooEv|ns::__impl::foo()
+_ZN2ns1fERKSt9exception|ns::f(std::exception const&)
+_Znam|operator new[](unsigned long)
+_ZdlPv|operator delete(void*)
+_ZN2ns4hookIiEEPFvvEv|ns::hook<int>
