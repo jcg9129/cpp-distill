@@ -268,6 +268,12 @@ The changes are unstaged and uncommitted against `b84bb88`. No jobs remain.
 Builds and CTest logs remain under `build/` and `build/fork/`; temporary probes
 and the worktree-local Python environment were removed.
 
+Snapshots recaptured in profile CI (L1c run 52301449710) and imported:
+`timus-gcc13-cpp23` and `library-checker-gcc15-cpp23` predefined and probe
+expectations. Diff checked: only `unknown native-model` states of retired names
+changed, each to its baseline-fixed value or to absent (40 definitions per profile;
+MinGW `__code_model_medium__ 1`).
+
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,
