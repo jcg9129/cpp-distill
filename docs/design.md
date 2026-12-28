@@ -272,6 +272,11 @@ these, and only these; the report lists each one an output depended on, and
   this assumption can remove a name from the native dependency model.
   The model's audited CPU-independent section records those proofs and values;
   explicit command options still determine the ordinary snapshot state.
+  The removals hold for the default `-mfpmath` and long-double format only:
+  with explicit `-mfpmath=`/`-mlong-double-*`, `__FLT_EVAL_METHOD__` and
+  `__FP_FAST_FMAL` can follow CPU features again, so such options are never
+  admitted under A21 without a separate audit. Independent verification:
+  [reviews/2026-12-28-native-baseline-verification.md](reviews/2026-12-28-native-baseline-verification.md).
 
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).

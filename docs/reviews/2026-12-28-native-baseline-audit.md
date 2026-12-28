@@ -162,7 +162,7 @@ all combinations are jointly achievable. No named-CPU sweep narrows it.
 | V2 | Architecture-name switch in i386-c.cc; native CPU identification can select different 64-bit processors. |
 | V3 | Tune-name switch in i386-c.cc; native identification/default tuning can select different 64-bit processors. |
 | V4 | TS evaluation method: AVX512FP16 changes 0 to 16; the C11 clamp applies only to the other macro. |
-| V5 | BIGGEST_ALIGNMENT: AVX/AVX512 change 16 to 32/64 bytes (GCC 15 also uses EVEX512). |
+| V5 | BIGGEST_ALIGNMENT: AVX/AVX512 change 16 to 32/64 bytes (GCC 14 and 15 also require EVEX512 for the 64-byte branch). |
 | V6 | Scalar SF/DF FMA needs FMA/FMA4/AVX512F; float32x uses DF. The frontend emits no HF/BF fast-FMA macro. |
 | V7 | 16-byte CAS needs CX16. A hypervisor may mask it independently of the approved baseline. |
 
@@ -402,8 +402,8 @@ names with no libstdc++ occurrence; it is not just the header-positive subset.
 | `__code_model_32__` | — | `B12:absent` | — |
 | `__code_model_kernel__` | — | `B12:absent` | — |
 | `__code_model_large__` | — | `B12:absent` | — |
-| `__code_model_medium__` | — | `B12:absent` | — |
-| `__code_model_small__` | — | `B12:1` | — |
+| `__code_model_medium__` | — | `B12:linux absent, mingw 1` | — |
+| `__code_model_small__` | — | `B12:linux 1, mingw absent` | — |
 | `__cooperlake` | V2 | V2 | V2 |
 | `__cooperlake__` | V2 | V2 | V2 |
 | `__core2` | V2 | V2 | V2 |

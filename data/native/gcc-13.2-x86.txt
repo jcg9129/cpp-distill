@@ -94,8 +94,8 @@
 # baseline-fixed __code_model_32__ absent B12 A21
 # baseline-fixed __code_model_kernel__ absent B12 A21
 # baseline-fixed __code_model_large__ absent B12 A21
-# baseline-fixed __code_model_medium__ absent B12 A21
-# baseline-fixed __code_model_small__ 1 B12 A21
+# baseline-fixed __code_model_medium__ target:linux=absent,mingw=1 B12 A21
+# baseline-fixed __code_model_small__ target:linux=1,mingw=absent B12 A21
 # baseline-fixed __geode absent B11 A21
 # baseline-fixed __geode__ absent B11 A21
 # baseline-fixed __i486 absent B11 A21
