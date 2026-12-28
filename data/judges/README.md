@@ -101,12 +101,12 @@ qualified function overload families or unmangled global variables, and protect
 their names from shortening. See design §4.1 for the reservation rules and
 soundness assumptions. The per-profile MSYS2 job uploads the Codeforces audit
 with its snapshots; reproduction drift compares audit bytes where shipped.
-`codeforces-gcc14-cpp23-link.txt` is deliberately marked
-`PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT`: it certifies no libraries. The reviewer
-must replace it with the first successful `snapshot-codeforces-gcc14-cpp23`
-artifact's `-link.txt` (and refresh diagnostic expectations, whose profile
-digest includes the audit) before enabling Codeforces pruning. The placeholder
-must differ from generated output and fail reproduction drift until replaced.
+`codeforces-gcc14-cpp23-link.txt` was imported on 2026-12-28 from the
+`library-snapshot-codeforces-gcc14-cpp23` artifact of L1c run 52287215030
+(MSYS2 GCC 14.2 `libstdc++exp.a`, sha256 `fdcbf9a1…`), together with the
+refreshed probe expectations whose profile digest includes the audit. Its binds
+are 25 C library functions, `handle_contract_violation` and global
+`operator new`/`operator delete`; reviewed, no data or std-specialization binds.
 Codeforces still has an approximate MSYS2 compiler identity; auditing its
 snapshot compiler does not establish an exact judge package revision.
 

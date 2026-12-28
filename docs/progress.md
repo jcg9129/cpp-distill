@@ -183,10 +183,10 @@ Second pruning-gate item from the atl sweep at 68ab30e: Codeforces' `-lstdc++exp
 - Limits: static archives only (shared objects can be preempted by executable
   definitions); the generator fails on a non-reserved mangled data or special-name
   bind, which distill cannot root. Soundness: design.md §4.1.
-- Codeforces ships with `PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT`, which certifies
-  nothing, so pruning stays blocked. **Next:** import `codeforces-gcc14-cpp23-link.txt`
-  and its `-probe-expected.txt` from the first `snapshot-codeforces-gcc14-cpp23`
-  artifact of profiles.yml, review its binds, commit; drift fails until then.
+- Codeforces audit imported from the first CI artifact (L1c run 52287215030):
+  `libstdc++exp.a` certified; binds are 25 libc functions,
+  `handle_contract_violation` and global `operator new`/`delete`. Codeforces prunes
+  once this merges (confirm with an atl sweep).
 - Verified locally: Release build, 11 CTest suites, 286 Python tests (incl. a
   real GCC 15 `libstdc++exp.a` audit). ci/library pytest, SDK extraction and
   MSYS2 generation: CI. Implementation Codex (gpt-6.1-sol); archive-only and
