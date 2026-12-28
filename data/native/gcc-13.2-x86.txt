@@ -1,42 +1,146 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Audited overapproximation for x86 C++ native CPU dependencies, fixed x86_64 ABI.
-# Sources (tag releases/gcc-13.2.0), audited 2026-11-17:
-# https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.2.0/gcc/config/i386/i386-c.cc
-# https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.2.0/gcc/c-family/c-cppbuiltin.cc
-# https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.2.0/gcc/config/i386/driver-i386.cc
-# https://github.com/gcc-mirror/gcc/blob/releases/gcc-13.2.0/gcc/cppbuiltin.cc
-# i386-c.cc:61-682 enumerates architecture/tune/ISA literals; 790-847 adds
-# FPU/layout/atomic/CET names. c-cppbuiltin.cc:118-326,664-792,1112,
-# 1211-1290,1572 adds FP/FMA, atomics, interference, alignment and speculation.
-# cppbuiltin.cc:186-214 adds biggest alignment and floating word order.
-# driver-i386.cc:host_detect_local_cpu emits each CPUID ISA bit independently
-# (including -mshstk) and cache parameters, not just a named CPU preset.
-# isa includes target capability dependencies; tune includes scheduling/cache.
-# All model names are unknown under -march=native unless fixed by -D/-U.
-# Named-CPU sweeps plus the host run check variation outside this source bound;
-# they never establish a feature's presence or absence on the judge.
-# Audited CPU-independent (not in model; ordinary snapshot state):
-# __amd64: i386-c.cc:798, TARGET_64BIT
-# __amd64__: i386-c.cc:799, TARGET_64BIT
-# __x86_64: i386-c.cc:800, TARGET_64BIT
-# __x86_64__: i386-c.cc:801, TARGET_64BIT
-# _ILP32: i386-c.cc:804,813, x32 / 32-bit
-# __ILP32__: i386-c.cc:805,814, x32 / 32-bit
-# __code_model_small__: i386-c.cc:462, ix86_cmodel
-# __code_model_medium__: i386-c.cc:466, ix86_cmodel
-# __code_model_large__: i386-c.cc:470, ix86_cmodel
-# __code_model_32__: i386-c.cc:473, ix86_cmodel
-# __code_model_kernel__: i386-c.cc:476, ix86_cmodel
-# __SEG_FS: i386-c.cc:843, unconditional
-# __SEG_GS: i386-c.cc:844, unconditional
-# __SIZEOF_FLOAT128__: i386-c.cc:829, unconditional 16
-# Fixed x86_64 ABI also fixes scalar type sizes/formats and integer limits;
-# language/optimization/OS macros follow explicit flags or build configuration.
-# MinGW OS/CRT/thread/SEH facts do not derive from -march; approximate filtering
-# still applies to them. SSE baseline macros stay isa (VMs can mask CPUID bits).
-# __SIZEOF_FLOAT80__ stays isa pending a layout audit. FMA suffix aliases are
-# conservatively included; BF16 and floatN availability remain isa too.
-_SOFT_FLOAT isa
+# Audited x86 C++ native dependency overapproximation, fixed x86_64 ABI.
+# Audit revision: 2 (2026-12-28); trust assumption A21 (docs/design.md §1.3).
+# Sources: https://github.com/gcc-mirror/gcc/tree/releases/gcc-13.2.0/gcc
+# Paths below are relative to gcc/; i386 files live in config/i386/,
+# i386-common.cc, i386-isas.h and cpuinfo.h in common/config/i386/,
+# c-cppbuiltin.cc, c-common.cc and c-opts.cc in c-family/; decl.cc/init.cc in cp/.
+# isa covers capabilities; tune covers processor scheduling. All rows remain
+# unknown under -march=native unless explicit -D/-U fixes them.
+# Native emits independent -m/-mno- flags, so named CPU sweeps do not prove
+# completeness. Only successful fixed-ABI outcomes on A21 CPUs are in scope.
+# Audited CPU-independent (ordinary snapshot state, outside the model).
+# Values below are C++23 defaults for GNU/Linux/MinGW x86_64; explicit ABI,
+# language, math, CF-protection and alignment flags still determine snapshots.
+# Evidence chains (all also rely on the driver/option-mask chain B1):
+# B1: i386-c.cc:486-500; i386-c.cc:586-587; i386-c.cc:594-597; i386-c.cc:638-639; i386.h:52; i386.h:249-250; i386-options.cc:2581-2615; i386-common.cc:191-217; i386-common.cc:483-508; i386-isas.h:51-55; i386-isas.h:123; cpuinfo.h:698-707; driver-i386.cc:840-861.
+# B2: i386-c.cc:817-829; i386-options.cc:2218-2266; i386-options.cc:2424-2436; i386-options.cc:2865-2880; i386-modes.def:37; cppbuiltin.cc:186-189; targhooks.cc:609-612; defaults.h:925-927; i386.h:696.
+# B3: c-cppbuiltin.cc:665-792; sync.md:371-416; i386-options.cc:721-726; i386-options.cc:2199-2206; target.def:6801-6805.
+# B4: c-cppbuiltin.cc:823-909; i386.cc:23958-23965.
+# B5: c-cppbuiltin.cc:1109-1114; decl.cc:4809-4812; init.cc:2933-2936; c-common.cc:8680-8687; defaults.h:825-827; i386-modes.def:37-38.
+# B6: c-cppbuiltin.cc:1246-1276; tree.cc:9496-9531; targhooks.cc:493-574; i386.cc:22473-22485; i386.cc:22489-22499; i386-modes.def:25-28.
+# B7: c-cppbuiltin.cc:1227-1230; c-opts.cc:832-839; c-common.cc:8898-8963; i386.cc:24286-24339; c-common.cc:8964-8975.
+# B8: i386-options.cc:2684-2697; c-cppbuiltin.cc:771-784; driver-i386.cc:45-62; driver-i386.cc:434-449.
+# B9: i386-c.cc:831-847; i386.h:2874-2875; c-cppbuiltin.cc:1571-1572; targhooks.cc:2555-2563; i386.md:25310-25315; i386-c.cc:862-863; i386-c.cc:846-847; i386-options.cc:2983-2991; c/c-decl.cc:12993-13007.
+# B10: c-cppbuiltin.cc:71-106; c-cppbuiltin.cc:315-320; c-cppbuiltin.cc:1263-1268; sse.md:5245-5265; tree.cc:9285-9295.
+# B11: i386-c.cc:54-457; i386-options.cc:2199-2206; i386-options.cc:2319-2338; i386-common.cc:1991-2276.
+# B12: i386-c.cc:458-483; i386-c.cc:794-817; i386-c.cc:843-844; i386-c.cc:829.
+# The baseline-fixed comment records are also a compatibility
+# inventory for older snapshots: only their unknown native records may survive.
+# No values are inferred by the loader from these comments.
+# baseline-fixed _ILP32 absent B12 A21
+# baseline-fixed _SOFT_FLOAT absent B2 A21
+# baseline-fixed __ATOMIC_HLE_ACQUIRE 65536 B9 A21
+# baseline-fixed __ATOMIC_HLE_RELEASE 131072 B9 A21
+# baseline-fixed __CET__ absent B9 A21
+# baseline-fixed __FLOAT_WORD_ORDER__ __ORDER_LITTLE_ENDIAN__ B2 A21
+# baseline-fixed __FLT_EVAL_METHOD__ 0 B7 A21
+# baseline-fixed __FP_FAST_FMABF16 absent B10 A21
+# baseline-fixed __FP_FAST_FMAF128 absent B10 A21
+# baseline-fixed __FP_FAST_FMAF128X absent B10 A21
+# baseline-fixed __FP_FAST_FMAF128x absent B10 A21
+# baseline-fixed __FP_FAST_FMAF16 absent B10 A21
+# baseline-fixed __FP_FAST_FMAF32X absent B10 A21
+# baseline-fixed __FP_FAST_FMAF64X absent B10 A21
+# baseline-fixed __FP_FAST_FMAF64x absent B10 A21
+# baseline-fixed __FP_FAST_FMAL absent B10 A21
+# baseline-fixed __FXSR__ 1 B1 A21
+# baseline-fixed __GCC_ASM_FLAG_OUTPUTS__ 1 B9 A21
+# baseline-fixed __GCC_ATOMIC_BOOL_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR16_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR32_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR8_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_INT_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_LLONG_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_LONG_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_POINTER_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_SHORT_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1 B3 A21
+# baseline-fixed __GCC_ATOMIC_WCHAR_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_CONSTRUCTIVE_SIZE 64 B8 A21
+# baseline-fixed __GCC_DESTRUCTIVE_SIZE 64 B8 A21
+# baseline-fixed __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 1 B3 A21
+# baseline-fixed __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 1 B3 A21
+# baseline-fixed __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1 B3 A21
+# baseline-fixed __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 1 B3 A21
+# baseline-fixed __GCC_IEC_559 2 B4 A21
+# baseline-fixed __GCC_IEC_559_COMPLEX 2 B4 A21
+# baseline-fixed __HAVE_SPECULATION_SAFE_VALUE 1 B9 A21
+# baseline-fixed __ILP32__ absent B12 A21
+# baseline-fixed __LONG_DOUBLE_128__ absent B2 A21
+# baseline-fixed __LONG_DOUBLE_64__ absent B2 A21
+# baseline-fixed __MMX_WITH_SSE__ 1 B1 A21
+# baseline-fixed __MMX__ 1 B1 A21
+# baseline-fixed __SEG_FS 1 B12 A21
+# baseline-fixed __SEG_GS 1 B12 A21
+# baseline-fixed __SIZEOF_FLOAT128__ 16 B12 A21
+# baseline-fixed __SIZEOF_FLOAT80__ 16 B2 A21
+# baseline-fixed __SSE2_MATH__ 1 B1 A21
+# baseline-fixed __SSE2__ 1 B1 A21
+# baseline-fixed __SSE_MATH__ 1 B1 A21
+# baseline-fixed __SSE__ 1 B1 A21
+# baseline-fixed __STDCPP_BFLOAT16_T__ 1 B6 A21
+# baseline-fixed __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16 B5 A21
+# baseline-fixed __STDCPP_FLOAT128_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT16_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT32_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT64_T__ 1 B6 A21
+# baseline-fixed __amd64 1 B12 A21
+# baseline-fixed __amd64__ 1 B12 A21
+# baseline-fixed __athlon absent B11 A21
+# baseline-fixed __athlon__ absent B11 A21
+# baseline-fixed __athlon_sse__ absent B11 A21
+# baseline-fixed __code_model_32__ absent B12 A21
+# baseline-fixed __code_model_kernel__ absent B12 A21
+# baseline-fixed __code_model_large__ absent B12 A21
+# baseline-fixed __code_model_medium__ target:linux=absent,mingw=1 B12 A21
+# baseline-fixed __code_model_small__ target:linux=1,mingw=absent B12 A21
+# baseline-fixed __geode absent B11 A21
+# baseline-fixed __geode__ absent B11 A21
+# baseline-fixed __i486 absent B11 A21
+# baseline-fixed __i486__ absent B11 A21
+# baseline-fixed __i586 absent B11 A21
+# baseline-fixed __i586__ absent B11 A21
+# baseline-fixed __i686 absent B11 A21
+# baseline-fixed __i686__ absent B11 A21
+# baseline-fixed __iamcu absent B11 A21
+# baseline-fixed __iamcu__ absent B11 A21
+# baseline-fixed __k6 absent B11 A21
+# baseline-fixed __k6_2__ absent B11 A21
+# baseline-fixed __k6_3__ absent B11 A21
+# baseline-fixed __k6__ absent B11 A21
+# baseline-fixed __pentium absent B11 A21
+# baseline-fixed __pentium4 absent B11 A21
+# baseline-fixed __pentium4__ absent B11 A21
+# baseline-fixed __pentium__ absent B11 A21
+# baseline-fixed __pentium_mmx__ absent B11 A21
+# baseline-fixed __pentiumpro absent B11 A21
+# baseline-fixed __pentiumpro__ absent B11 A21
+# baseline-fixed __seg_fs absent B9 A21
+# baseline-fixed __seg_gs absent B9 A21
+# baseline-fixed __tune_athlon__ absent B11 A21
+# baseline-fixed __tune_athlon_sse__ absent B11 A21
+# baseline-fixed __tune_geode__ absent B11 A21
+# baseline-fixed __tune_i386__ absent B11 A21
+# baseline-fixed __tune_i486__ absent B11 A21
+# baseline-fixed __tune_i586__ absent B11 A21
+# baseline-fixed __tune_i686__ absent B11 A21
+# baseline-fixed __tune_k6_2__ absent B11 A21
+# baseline-fixed __tune_k6_3__ absent B11 A21
+# baseline-fixed __tune_k6__ absent B11 A21
+# baseline-fixed __tune_lakemont__ absent B11 A21
+# baseline-fixed __tune_pentium2__ absent B11 A21
+# baseline-fixed __tune_pentium3__ absent B11 A21
+# baseline-fixed __tune_pentium4__ absent B11 A21
+# baseline-fixed __tune_pentium__ absent B11 A21
+# baseline-fixed __tune_pentium_mmx__ absent B11 A21
+# baseline-fixed __tune_pentiumpro__ absent B11 A21
+# baseline-fixed __x86_64 1 B12 A21
+# baseline-fixed __x86_64__ 1 B12 A21
+# baseline-fixed i386 absent B11 A21
+# Full proof, per-name disposition and remaining variation:
+# docs/reviews/2026-12-28-native-baseline-audit.md
 __3dNOW_A__ isa
 __3dNOW__ isa
 __ABM__ isa
@@ -47,8 +151,6 @@ __AMX_COMPLEX__ isa
 __AMX_FP16__ isa
 __AMX_INT8__ isa
 __AMX_TILE__ isa
-__ATOMIC_HLE_ACQUIRE isa
-__ATOMIC_HLE_RELEASE isa
 __AVX2__ isa
 __AVX5124FMAPS__ isa
 __AVX5124VNNIW__ isa
@@ -76,7 +178,6 @@ __AVX__ isa
 __BIGGEST_ALIGNMENT__ isa
 __BMI2__ isa
 __BMI__ isa
-__CET__ isa
 __CLDEMOTE__ isa
 __CLFLUSHOPT__ isa
 __CLWB__ isa
@@ -85,60 +186,22 @@ __CMPCCXADD__ isa
 __CRC32__ isa
 __ENQCMD__ isa
 __F16C__ isa
-__FLOAT_WORD_ORDER__ isa
 __FLT_EVAL_METHOD_TS_18661_3__ isa
-__FLT_EVAL_METHOD__ isa
 __FMA4__ isa
 __FMA__ isa
 __FP_FAST_FMA isa
-__FP_FAST_FMABF16 isa
 __FP_FAST_FMAF isa
-__FP_FAST_FMAF128 isa
-__FP_FAST_FMAF128X isa
-__FP_FAST_FMAF128x isa
-__FP_FAST_FMAF16 isa
 __FP_FAST_FMAF32 isa
-__FP_FAST_FMAF32X isa
 __FP_FAST_FMAF32x isa
 __FP_FAST_FMAF64 isa
-__FP_FAST_FMAF64X isa
-__FP_FAST_FMAF64x isa
-__FP_FAST_FMAL isa
 __FSGSBASE__ isa
-__FXSR__ isa
-__GCC_ASM_FLAG_OUTPUTS__ isa
-__GCC_ATOMIC_BOOL_LOCK_FREE isa
-__GCC_ATOMIC_CHAR16_T_LOCK_FREE isa
-__GCC_ATOMIC_CHAR32_T_LOCK_FREE isa
-__GCC_ATOMIC_CHAR8_T_LOCK_FREE isa
-__GCC_ATOMIC_CHAR_LOCK_FREE isa
-__GCC_ATOMIC_INT_LOCK_FREE isa
-__GCC_ATOMIC_LLONG_LOCK_FREE isa
-__GCC_ATOMIC_LONG_LOCK_FREE isa
-__GCC_ATOMIC_POINTER_LOCK_FREE isa
-__GCC_ATOMIC_SHORT_LOCK_FREE isa
-__GCC_ATOMIC_TEST_AND_SET_TRUEVAL isa
-__GCC_ATOMIC_WCHAR_T_LOCK_FREE isa
-__GCC_CONSTRUCTIVE_SIZE tune
-__GCC_DESTRUCTIVE_SIZE tune
-__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 isa
 __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 isa
-__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 isa
-__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 isa
-__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 isa
-__GCC_IEC_559 isa
-__GCC_IEC_559_COMPLEX isa
 __GFNI__ isa
-__HAVE_SPECULATION_SAFE_VALUE isa
 __HRESET__ isa
 __KL__ isa
 __LAHF_SAHF__ isa
-__LONG_DOUBLE_128__ isa
-__LONG_DOUBLE_64__ isa
 __LWP__ isa
 __LZCNT__ isa
-__MMX_WITH_SSE__ isa
-__MMX__ isa
 __MOVBE__ isa
 __MOVDIR64B__ isa
 __MOVDIRI__ isa
@@ -160,22 +223,11 @@ __SERIALIZE__ isa
 __SGX__ isa
 __SHA__ isa
 __SHSTK__ isa
-__SIZEOF_FLOAT80__ isa
-__SSE2_MATH__ isa
-__SSE2__ isa
 __SSE3__ isa
 __SSE4A__ isa
 __SSE4_1__ isa
 __SSE4_2__ isa
-__SSE_MATH__ isa
-__SSE__ isa
 __SSSE3__ isa
-__STDCPP_BFLOAT16_T__ isa
-__STDCPP_DEFAULT_NEW_ALIGNMENT__ isa
-__STDCPP_FLOAT128_T__ isa
-__STDCPP_FLOAT16_T__ isa
-__STDCPP_FLOAT32_T__ isa
-__STDCPP_FLOAT64_T__ isa
 __TBM__ isa
 __TSXLDTRK__ isa
 __UINTR__ isa
@@ -193,9 +245,6 @@ __alderlake isa
 __alderlake__ isa
 __amdfam10 isa
 __amdfam10__ isa
-__athlon isa
-__athlon__ isa
-__athlon_sse__ isa
 __atom isa
 __atom__ isa
 __bdver1 isa
@@ -226,8 +275,6 @@ __corei7 isa
 __corei7__ isa
 __corei7_avx isa
 __corei7_avx__ isa
-__geode isa
-__geode__ isa
 __goldmont isa
 __goldmont__ isa
 __goldmont_plus isa
@@ -238,22 +285,10 @@ __graniterapids isa
 __graniterapids__ isa
 __haswell isa
 __haswell__ isa
-__i486 isa
-__i486__ isa
-__i586 isa
-__i586__ isa
-__i686 isa
-__i686__ isa
-__iamcu isa
-__iamcu__ isa
 __icelake_client isa
 __icelake_client__ isa
 __icelake_server isa
 __icelake_server__ isa
-__k6 isa
-__k6_2__ isa
-__k6_3__ isa
-__k6__ isa
 __k8 isa
 __k8__ isa
 __knl isa
@@ -266,21 +301,12 @@ __nehalem isa
 __nehalem__ isa
 __nocona isa
 __nocona__ isa
-__pentium isa
-__pentium4 isa
-__pentium4__ isa
-__pentium__ isa
-__pentium_mmx__ isa
-__pentiumpro isa
-__pentiumpro__ isa
 __rocketlake isa
 __rocketlake__ isa
 __sandybridge isa
 __sandybridge__ isa
 __sapphirerapids isa
 __sapphirerapids__ isa
-__seg_fs isa
-__seg_gs isa
 __sierraforest isa
 __sierraforest__ isa
 __silvermont isa
@@ -297,8 +323,6 @@ __tremont isa
 __tremont__ isa
 __tune_alderlake__ tune
 __tune_amdfam10__ tune
-__tune_athlon__ tune
-__tune_athlon_sse__ tune
 __tune_atom__ tune
 __tune_bdver1__ tune
 __tune_bdver2__ tune
@@ -314,34 +338,19 @@ __tune_core2__ tune
 __tune_core_avx2__ tune
 __tune_corei7__ tune
 __tune_corei7_avx__ tune
-__tune_geode__ tune
 __tune_goldmont__ tune
 __tune_goldmont_plus__ tune
 __tune_grandridge__ tune
 __tune_graniterapids__ tune
 __tune_haswell__ tune
-__tune_i386__ tune
-__tune_i486__ tune
-__tune_i586__ tune
-__tune_i686__ tune
 __tune_icelake_client__ tune
 __tune_icelake_server__ tune
-__tune_k6_2__ tune
-__tune_k6_3__ tune
-__tune_k6__ tune
 __tune_k8__ tune
 __tune_knl__ tune
 __tune_knm__ tune
-__tune_lakemont__ tune
 __tune_lujiazui__ tune
 __tune_nehalem__ tune
 __tune_nocona__ tune
-__tune_pentium2__ tune
-__tune_pentium3__ tune
-__tune_pentium4__ tune
-__tune_pentium__ tune
-__tune_pentium_mmx__ tune
-__tune_pentiumpro__ tune
 __tune_rocketlake__ tune
 __tune_sandybridge__ tune
 __tune_sapphirerapids__ tune
@@ -364,4 +373,3 @@ __znver3 isa
 __znver3__ isa
 __znver4 isa
 __znver4__ isa
-i386 isa

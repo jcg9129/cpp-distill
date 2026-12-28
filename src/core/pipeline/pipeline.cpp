@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/pipeline/pipeline.h"
 #include "core/report/report.h"
+#include "core/prune/native_gate.h"
 #include "core/render/render.h"
 #include "core/render/shorten_names.h"
 #include "core/validate/preprocess.h"
@@ -280,6 +281,10 @@ struct Pipeline {
         worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
           result.processes.push_back({currentStep,spec}); return runner(spec);
         };
+        auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
+        nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
+        const auto nativeStatus = applyNativeGate(m,*flatConfiguration,options.profile,nativeOptions);
+        if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
         if (worker.executable.empty()) m.disabledReasons.push_back("pruning worker executable unavailable");
         else m = take(extractPruning(m,worker));
         result.pruningModel = std::move(m);
@@ -454,6 +459,10 @@ struct Pipeline {
       worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
         result.processes.push_back({currentStep,spec}); return runner(spec);
       };
+      auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
+      nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
+      const auto nativeStatus = applyNativeGate(input,*flatConfiguration,options.profile,nativeOptions);
+      if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
       const auto model = take(extractPruning(input,worker));
       if (!model.disabledReasons.empty()) throw Error{"shorten-names analysis: " + model.disabledReasons.front()};
       const auto candidate = take(shortenNamesSource(original,model));

@@ -915,3 +915,30 @@ TEST(resolve_library_reproduced_profile_identity_and_own_snapshot) {
   const auto r = libraryResolve("#include <thread>\n#ifdef __cpp_lib_jthread\nx\n#endif\n", *e, o);
   CHECK_EQ(r.decisions[0].decision, Decision::trueValue);
 }
+
+TEST(resolve_recaptured_native_snapshots_know_baseline_fixed_names) {
+  Fake evaluator;
+  for (const auto* name : {"timus-gcc13-cpp23", "library-checker-gcc15-cpp23"}) {
+    auto loaded = lookupProfile(name); CHECK(loaded.ok()); if (!loaded.ok()) continue;
+    auto p = loaded.value();
+    CHECK_EQ(p.initialState("__GCC_ATOMIC_INT_LOCK_FREE").state,MacroState::unknown);
+    CHECK(!nativeDependencies(p.compiler).contains("__GCC_ATOMIC_INT_LOCK_FREE"));
+    ResolveOptions options; options.profile = &p;
+    const auto source = "#if __GCC_ATOMIC_INT_LOCK_FREE == 2\nint yes;\n#else\nint no;\n#endif\n";
+    auto before = resolve(source,evaluator,options);
+    CHECK(before.unknownInUserCode); CHECK(before.text.find("#if") != std::string::npos);
+    // A hypothetical compiler capture, not an audit-derived production fact.
+    p.snapshotFacts["__GCC_ATOMIC_INT_LOCK_FREE"] = {MacroState::known,Macro{false,{},false,"2"},{FactOrigin::compilerBuiltin}};
+    auto after = resolve(source,evaluator,options);
+    // These profiles remain approximate after recapture: atomic defaults are
+    // outside approximate-allowlist.txt, so a new stored fact alone cannot help.
+    CHECK(after.unknownInUserCode);
+    CHECK_EQ(p.initialState("__GCC_ATOMIC_INT_LOCK_FREE").state,MacroState::unknown);
+    const auto sizes = "#if __SIZEOF_FLOAT80__ == 16\nint yes;\n#else\nint no;\n#endif\n";
+    // Recaptured snapshots (2026-12-28) store the baseline-fixed value.
+    CHECK_EQ(p.initialState("__SIZEOF_FLOAT80__").state,MacroState::known);
+    after = resolve(sizes,evaluator,options);
+    CHECK(!after.unknownInUserCode); CHECK(after.text.find("#if") == std::string::npos);
+    CHECK(after.text.find("int yes;") != std::string::npos); CHECK(after.text.find("int no;") == std::string::npos);
+  }
+}

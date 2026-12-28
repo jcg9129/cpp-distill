@@ -18,6 +18,21 @@ BAEKJOON_IMAGE = 'docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d7
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_native_gate_profiles_keep_exact_ci_recapture_and_import_paths(self):
+        # profiles.yml already regenerates these snapshots from scratch; guard
+        # both routes so the reduced-model recapture can be imported, never
+        # reconstructed from audit constants in the shipped snapshot loader.
+        workflow = (ROOT / '.github/workflows/profiles.yml').read_text()
+        rows = matrix('timus-gcc13-cpp23,library-checker-gcc15-cpp23')['include']
+        self.assertEqual([r['acquisition'] for r in rows], ['winlibs', 'image'])
+        self.assertEqual(rows[1]['cxx'], 'g++')
+        self.assertTrue(rows[1]['native'])
+        self.assertIn('ci/profiles/snapshot.py "data/judges/$env:PROFILE.toml" --compiler "$compiler"', workflow)
+        self.assertIn('ci/profiles/snapshot.py "data/judges/$PROFILE.toml" --compiler "$SNAPSHOT_CXX"', workflow)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-predefined.txt'), 2)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-probe-expected.txt'), 2)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-regenerated.marker'), 2)
+
     def test_gcc103_audited_registry_and_unsupported_releases(self):
         expected = {'_Pragma', '__BASE_FILE__', '__COUNTER__', '__DATE__', '__FILE__',
                     '__INCLUDE_LEVEL__', '__LINE__', '__STDC__', '__TIMESTAMP__', '__TIME__',
@@ -318,6 +333,8 @@ predefined = "fixture-predefined.txt"
                 self.assertIn('# command-operation #define ' + name + ' 1', output)
             for line in data('native', 'gcc-15.2-x86'):
                 self.assertIn('# state ' + line.split()[0] + ' unknown native-model\n', output)
+            self.assertIn('\n#define __SSE2__ 1\n', output)
+            self.assertNotIn('# state __SSE2__', output)
             cpus.assert_called_once_with('/synthetic/g++', '-march')
             self.assertEqual([a[6] for a in calls if '-dM' in a],
                              ['-march=native', '-march=x86-64', '-march=haswell'])
@@ -383,6 +400,8 @@ predefined = "fixture-predefined.txt"
             self.assertIn('# command-operation #define ONLINE_JUDGE 1', output)
             for line in data('native', 'gcc-13.2-x86'):
                 self.assertIn('# state ' + line.split()[0] + ' unknown native-model\n', output)
+            self.assertIn('\n#define __SSE2__ 1\n', output)
+            self.assertNotIn('# state __SSE2__', output)
             # Includes host-only SHSTK, always-present SSE2 and always-absent AVX512F.
             self.assertEqual([a[5] for a in calls if '-dM' in a],
                              ['-march=native', '-march=x86-64', '-march=haswell'])
@@ -484,13 +503,21 @@ predefined = "fixture-predefined.txt"
             model = dict(x.split() for x in data('native', key + '-x86'))
             for n in ['__AVX2__', '__znver4', '__znver4__', '__k8', '__FP_FAST_FMA', '__FP_FAST_FMAF32x']:
                 self.assertEqual(model[n], 'isa')
-            for n in ['__tune_znver4__', '__GCC_DESTRUCTIVE_SIZE', '__GCC_CONSTRUCTIVE_SIZE']:
-                self.assertEqual(model[n], 'tune')
-            if key in ('gcc-13.2', 'gcc-15.2'):
-                for n in ['__amd64', '__amd64__', '__x86_64', '__x86_64__', '_ILP32', '__ILP32__',
-                          '__code_model_small__', '__code_model_medium__', '__code_model_large__',
-                          '__code_model_32__', '__code_model_kernel__', '__SEG_FS', '__SEG_GS', '__SIZEOF_FLOAT128__']:
-                    self.assertNotIn(n, model)
+            self.assertEqual(model['__tune_znver4__'], 'tune')
+            for n in ['__SSE__', '__SSE2__', '__SSE_MATH__', '__SSE2_MATH__', '__MMX__',
+                      '__MMX_WITH_SSE__', '__FXSR__', '__SIZEOF_FLOAT80__', '__LONG_DOUBLE_128__',
+                      '__GCC_ATOMIC_INT_LOCK_FREE', '__GCC_ATOMIC_TEST_AND_SET_TRUEVAL',
+                      '__GCC_IEC_559', '__GCC_IEC_559_COMPLEX', '__FLT_EVAL_METHOD__',
+                      '__FP_FAST_FMAF16', '__tune_pentium2__', '__tune_pentium3__',
+                      '__STDCPP_DEFAULT_NEW_ALIGNMENT__', '__STDCPP_FLOAT16_T__',
+                      '__STDCPP_BFLOAT16_T__', '__GCC_DESTRUCTIVE_SIZE', '__GCC_CONSTRUCTIVE_SIZE',
+                      '__amd64', '__amd64__', '__x86_64', '__x86_64__', '_ILP32', '__ILP32__',
+                      '__code_model_small__', '__code_model_medium__', '__code_model_large__',
+                      '__code_model_32__', '__code_model_kernel__', '__SEG_FS', '__SEG_GS', '__SIZEOF_FLOAT128__']:
+                self.assertNotIn(n, model)
+            for n in ['__SSE3__', '__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16', '__BIGGEST_ALIGNMENT__',
+                      '__FLT_EVAL_METHOD_TS_18661_3__']:
+                self.assertEqual(model[n], 'isa')
         self.assertEqual(len(data('builtins', 'gcc-13.2')), 17)
         model13 = dict(x.split() for x in data('native', 'gcc-13.2-x86'))
         for n in ['__SHSTK__', '__AVX512F__', '__AVX512ER__', '__AVX512PF__', '__knl__', '__knm__']:

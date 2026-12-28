@@ -531,7 +531,8 @@ TEST(prune_prepare_cc1_translation_table) {
     expected.push_back("flat.cpp");
     CHECK_EQ(m.value().parseArgv,expected);
     auto reasons = c.command.pruningAllowed().reasons;
-    if (!row.disabled.empty()) reasons.push_back("untranslated semantic option: " + row.disabled);
+    if (!row.disabled.empty()) reasons.push_back(row.disabled == "-march=native" || row.disabled == "-mcpu=native"
+        ? "native gate: pending" : "untranslated semantic option: " + row.disabled);
     CHECK_EQ(m.value().disabledReasons,reasons);
   }
 }

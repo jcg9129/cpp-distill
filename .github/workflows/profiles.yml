@@ -202,6 +202,9 @@ jobs:
           $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           & "$env:pythonLocation/python.exe" ci/profiles/probe.py data/judges/codeforces-gcc14-cpp23.toml --compiler C:/msys64/mingw64/bin/g++.exe --distill out/profile-probe/distill.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # A21 native gate: this must remain a full snapshot.py recapture. It
+      # replaces retired revision-1 native unknowns with compiler observations;
+      # upload predefined/probe-expected plus the regenerated marker below.
       - name: Install, verify and snapshot Timus WinLibs compiler (approximate)
         if: matrix.acquisition == 'winlibs'
         shell: pwsh
@@ -334,6 +337,8 @@ jobs:
           set -euo pipefail
           TIMEFORMAT='Ubuntu diagnostic output: %R seconds'
           time python3 ci/profiles/probe.py "data/judges/$PROFILE.toml" --compiler "/usr/bin/${SNAPSHOT_CXX:-g++-15}" --distill out/profile-probe/distill
+      # Includes library-checker-gcc15-cpp23: the full capture below regenerates
+      # retired native records under A21; never patch them from audit constants.
       - name: Record native container CPU
         if: matrix.acquisition == 'image' && matrix.native
         run: |

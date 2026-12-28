@@ -416,7 +416,9 @@ TEST(validate_atcoder_flat_pruning_remaining_reasons_and_link_provenance) {
     "untranslated semantic option: -fconstexpr-ops-limit=2097152",
     "untranslated semantic option: -fmodules",
     "untranslated semantic option: -ftrivial-auto-var-init=zero",
-    "untranslated semantic option: -march=native",
+    // Preparation leaves the native option pending; the ISO C++23 inventory
+    // gate will still refuse this GNU-dialect profile before extraction.
+    "native gate: pending",
     "untranslated semantic option: -fopenmp"};
   ResolveResult flat; flat.text = "int main(){}\n";
   for (const bool libraries : {false, true}) for (const bool check : {false, true}) {

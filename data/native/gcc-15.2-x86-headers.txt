@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Native model / libstdc++ header audit, 2026-12-28; research data, not a gate.
+# Tag: releases/gcc-15.2.0
+# Commit: 5115c7e447fc07457443df874bf57840e8316d5f
+# Source base: https://github.com/gcc-mirror/gcc/tree/releases/gcc-15.2.0/libstdc++-v3
+# Roots: include/, config/cpu/i486/, config/os/gnu-linux/.
+# Supplement: installed headers in libsupc++/ (notably new, compare,
+# atomic_lockfree_defines.h); these are absent from include/ upstream.
+# Scope: fixed x86_64 GNU/Linux LP64 (Library Checker), ISO C++23, upstream build defaults.
+# Includes inactive guarded code; comments excluded. version.def is generator input.
+# Format: macro classification entities-or-dash header:line[;header:line...]
+# Classification is the worst use (unsafe > exposes-only > internal), including
+# ATOMIC_* forwarding consumers, whose source need not spell the model macro.
+# Unsafe '-' means there is no exclusive exposed-entity whitelist for that row.
+# Internal is scoped to the ABI/build above, not to all libstdc++ configurations.
+# Revision 2: reduced native model under A21 (2026-12-28).
+# 265 model names checked, 27 with code references; 238 without.
+# 29 remaining sites; no remaining forwarding consumers.
+# 28 former positive rows are baseline-fixed (not active unsafe sites).
+# See the baseline source audit and report Appendix A for their exact sites.
+# No __has_builtin(__builtin_ia32_*) sites. Nonliteral __has_builtin(B):
+# include/bits/c++config:896,898; all in-tree wrapper arguments resolve to literal generic builtins.
+# Per-site classifications, arguments, reasoning, cross-checks and limitations:
+# docs/reviews/2026-12-28-native-header-audit.md
+# Baseline source proof: docs/reviews/2026-12-28-native-baseline-audit.md
+# The remaining positive rows are unsafe via experimental/simd; SSE3 also
+# reaches GNU normal_distribution<double>::__generate via bits/opt_random.h.
+# baseline-fixed __FLT_EVAL_METHOD__ 0 B7 A21
+# baseline-fixed __GCC_ATOMIC_BOOL_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR16_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR32_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR8_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_CHAR_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_INT_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_LLONG_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_LONG_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_POINTER_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_SHORT_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1 B3 A21
+# baseline-fixed __GCC_ATOMIC_WCHAR_T_LOCK_FREE 2 B3 A21
+# baseline-fixed __GCC_CONSTRUCTIVE_SIZE 64 B8 A21
+# baseline-fixed __GCC_DESTRUCTIVE_SIZE 64 B8 A21
+# baseline-fixed __GCC_IEC_559 2 B4 A21
+# baseline-fixed __LONG_DOUBLE_128__ absent B2 A21
+# baseline-fixed __MMX__ 1 B1 A21
+# baseline-fixed __SIZEOF_FLOAT80__ 16 B2 A21
+# baseline-fixed __SSE2__ 1 B1 A21
+# baseline-fixed __SSE_MATH__ 1 B1 A21
+# baseline-fixed __SSE__ 1 B1 A21
+# baseline-fixed __STDCPP_BFLOAT16_T__ 1 B6 A21
+# baseline-fixed __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16 B5 A21
+# baseline-fixed __STDCPP_FLOAT128_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT16_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT32_T__ 1 B6 A21
+# baseline-fixed __STDCPP_FLOAT64_T__ 1 B6 A21
+__AVX2__ unsafe - include/experimental/bits/simd_detail.h:121
+__AVX512BITALG__ unsafe - include/experimental/bits/simd_detail.h:186
+__AVX512BW__ unsafe - include/experimental/bits/simd_detail.h:181
+__AVX512CD__ unsafe - include/experimental/bits/simd_detail.h:206
+__AVX512DQ__ unsafe - include/experimental/bits/simd_detail.h:171
+__AVX512F__ unsafe - include/experimental/bits/simd_detail.h:166
+__AVX512IFMA__ unsafe - include/experimental/bits/simd_detail.h:201
+__AVX512VBMI2__ unsafe - include/experimental/bits/simd_detail.h:191
+__AVX512VBMI__ unsafe - include/experimental/bits/simd_detail.h:196
+__AVX512VL__ unsafe - include/experimental/bits/simd_detail.h:176
+__AVX512VNNI__ unsafe - include/experimental/bits/simd_detail.h:211
+__AVX512VP2INTERSECT__ unsafe - include/experimental/bits/simd_detail.h:221
+__AVX512VPOPCNTDQ__ unsafe - include/experimental/bits/simd_detail.h:216
+__AVX__ unsafe - include/experimental/bits/simd_detail.h:116
+__BMI2__ unsafe - include/experimental/bits/simd_detail.h:131
+__BMI__ unsafe - include/experimental/bits/simd_detail.h:126
+__F16C__ unsafe - include/experimental/bits/simd_detail.h:156
+__FMA4__ unsafe - include/experimental/bits/simd_detail.h:151
+__FMA__ unsafe - include/experimental/bits/simd_detail.h:146
+__LZCNT__ unsafe - include/experimental/bits/simd_detail.h:136
+__POPCNT__ unsafe - include/experimental/bits/simd_detail.h:161
+__SSE3__ unsafe - config/cpu/i486/opt/bits/opt_random.h:33;config/cpu/i486/opt/bits/opt_random.h:45;include/experimental/bits/simd_detail.h:91
+__SSE4A__ unsafe - include/experimental/bits/simd_detail.h:141
+__SSE4_1__ unsafe - include/experimental/bits/simd_detail.h:101
+__SSE4_2__ unsafe - include/experimental/bits/simd_detail.h:106
+__SSSE3__ unsafe - include/experimental/bits/simd_detail.h:96
+__XOP__ unsafe - include/experimental/bits/simd_detail.h:111

@@ -280,12 +280,15 @@ TEST(profile_embedded_shipped_atcoder_snapshot) {
     CHECK_EQ(fact.state, MacroState::known);
     CHECK(fact.definition.has_value());
   }
-  // Every native-model spelling is unknown under -march=native (design §4.3).
+  // The old captured overapproximation retains unknowns for retired names;
+  // no compiler definitions are reconstructed from the source audit.
   for (const auto* name : {"__SSE2__", "__SHSTK__", "__GCC_DESTRUCTIVE_SIZE"}) {
     const auto fact = p.initialState(name);
     CHECK_EQ(fact.state, MacroState::unknown);
     CHECK_EQ(fact.provenance, (std::vector{FactOrigin::nativeModel}));
   }
+  CHECK(!nativeDependencies(p.compiler).contains("__SSE2__"));
+  CHECK(!nativeDependencies(p.compiler).contains("__GCC_DESTRUCTIVE_SIZE"));
   const auto win32 = p.initialState("_WIN32");
   CHECK_EQ(win32.state, MacroState::undefined);
   CHECK_EQ(win32.provenance, (std::vector{FactOrigin::a4}));
@@ -970,13 +973,25 @@ TEST(profile_native_model_states_and_missing_records) {
   snapshot = replace(snapshot, "# flag: -DONLINE_JUDGE", "# flag: -DONLINE_JUDGE\n# flag: -mtune=native");
   snapshot = replace(snapshot, "# native-model: none", "# native-model: gcc-14.2-x86");
   for (const auto& [name, scope] : nativeDependencies({CompilerFamily::gcc, 14, 2, 0})) if (scope == "tune") snapshot += "# state " + name + " undefined native-model\n";
-  snapshot = replace(snapshot, "# state __GCC_DESTRUCTIVE_SIZE undefined native-model", "# state __GCC_DESTRUCTIVE_SIZE defined-unknown native-model");
+  snapshot = replace(snapshot, "# state __tune_znver4__ undefined native-model", "# state __tune_znver4__ defined-unknown native-model");
   auto r = synthetic(text, snapshot); CHECK(r.ok()); if (!r.ok()) return;
-  CHECK_EQ(r.value().initialState("__GCC_DESTRUCTIVE_SIZE").state, MacroState::definedUnknown);
-  CHECK_EQ(r.value().initialState("__GCC_DESTRUCTIVE_SIZE").provenance.front(), FactOrigin::nativeModel);
+  CHECK_EQ(r.value().initialState("__tune_znver4__").state, MacroState::definedUnknown);
+  CHECK_EQ(r.value().initialState("__tune_znver4__").provenance.front(), FactOrigin::nativeModel);
   CHECK_EQ(r.value().initialState("__x86_64__").state, MacroState::known);
-  CHECK(!synthetic(text, replace(snapshot, "# state __GCC_CONSTRUCTIVE_SIZE undefined native-model", "")).ok());
+  CHECK(!synthetic(text, replace(snapshot, "# state __tune_znver3__ undefined native-model", "")).ok());
   CHECK(!synthetic(text, snapshot + "# state __NOT_IN_MODEL unknown native-model\n").ok());
+  // A new capture records fixed macros as ordinary compiler facts. Legacy
+  // unknown native records remain accepted, but cannot supply stronger facts.
+  auto fresh = synthetic(text, snapshot + "#define __SSE2__ 1\n#define __GCC_DESTRUCTIVE_SIZE 64\n");
+  CHECK(fresh.ok()); if (fresh.ok()) {
+    CHECK_EQ(fresh.value().initialState("__SSE2__").state, MacroState::known);
+    CHECK_EQ(fresh.value().initialState("__GCC_DESTRUCTIVE_SIZE").definition->replacement, "64");
+    CHECK_EQ(fresh.value().initialState("__SSE2__").provenance.front(), FactOrigin::compilerBuiltin);
+  }
+  CHECK(synthetic(text, snapshot + "# state __SSE2__ unknown native-model\n").ok());
+  for (const auto* state : {"undefined", "defined-unknown"})
+    CHECK(!synthetic(text, snapshot + "# state __SSE2__ " + state + " native-model\n").ok());
+  CHECK(!synthetic(text, snapshot + "# native-model #define __SSE2__ 1\n").ok());
 }
 TEST(profile_command_snapshot_must_agree_and_only_link_flags_are_accepted) {
   auto text = test::read(profileFixture("mingw-gcc14-cpp23.toml")), snapshot = test::read(profileFixture("mingw-predefined.txt"));

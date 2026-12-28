@@ -279,6 +279,16 @@ names are probed with `#ifdef` under that same argv. The x86 native model cites
 GCC's target, common frontend and native-driver source for each audited release.
 Names audited as depending only on ABI options or nothing, listed in the model
 file header, are outside the model and keep their ordinary snapshot state.
+Audit revision 2 (2026-12-28) also excludes facts proved fixed under A21's
+x86-64 baseline assumption, including scalar atomics, SSE/SSE2, extended-float
+availability and the two 64-byte interference constants. The model headers
+record per-version source lines; the complete disposition is in
+[`native-baseline-audit.md`](../../docs/reviews/2026-12-28-native-baseline-audit.md).
+Older authentic snapshots retain unknown native records for retired names
+until exact-toolchain CI recapture. The loader accepts only these unknown
+records from the audited compatibility inventory; it reconstructs no definitions
+and rejects stronger out-of-model native records. The row/wire formats and
+profile digests do not change; native audit data belongs to the distill release.
 For native flags, the compiler's option diagnostic supplies every CPU spelling;
 each ABI-compatible `-march`/`-mtune` combination replaces native **in place**,
 retaining later options and macro operations. Any variation outside the model
