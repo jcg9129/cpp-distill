@@ -8,9 +8,11 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
 ## How work is done
 
 - Every design or significant decision is challenged by Codex (`peer ask
-  --with codex --model gpt-6-astra --effort high`) before it is final. Codex
-  writes the code (`peer work --with codex --model gpt-6.1-sol --effort high`,
-  in its own worktree) and diffs get an independent `peer review --with codex`;
+  --with codex --model gpt-6-astra --effort high --timeout 1200`) before it is
+  final. Codex writes the code (`peer work --with codex --model gpt-6.1-sol
+  --effort high --timeout 3600`, in its own worktree) and diffs get an
+  independent `peer review --with codex ... --timeout 1200`. `--timeout` is
+  required, in seconds (30–14400) per attempt;
   Claude (Opus) reviews the diff, coordinates and reports to the user. `peer`
   replaced the older `codex-run` (user, 2026-12-27); `codex-run` in dated
   reviews is historical.
