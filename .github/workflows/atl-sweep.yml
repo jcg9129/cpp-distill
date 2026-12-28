@@ -106,6 +106,17 @@ jobs:
       - name: Install exact Homebrew bottle
         if: env.ACQUISITION == 'homebrew'
         run: python3 ci/profiles/homebrew.py "$COMPILER_PROVENANCE"
+      - name: Install Homebrew binutils for the run check
+        # GCC 16 emits .base64, which the runner's binutils 2.42 assembler rejects.
+        # The bottle's own Homebrew dependency; only the run check assembles.
+        if: env.ACQUISITION == 'homebrew'
+        run: |
+          set -euo pipefail
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_ANALYTICS=1 \
+            /home/linuxbrew/.linuxbrew/bin/brew install binutils
+          prefix=$(/home/linuxbrew/.linuxbrew/bin/brew --prefix binutils)
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          "$prefix/bin/as" --version | head -1
       - name: Install exact MSYS2 compiler and dependency closure
         if: env.ACQUISITION == 'msys2'
         shell: pwsh
@@ -122,11 +133,19 @@ jobs:
           & "$env:pythonLocation/python.exe" ci/profiles/winlibs.py "$env:COMPILER_PROVENANCE" --destination "$env:GITHUB_WORKSPACE/out/timus-winlibs"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check out public atl-cpp examples
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git init out/atl-sweep/atl
           git -C out/atl-sweep/atl remote add origin https://github.com/jcg9129/atl-cpp.git
-          git -C out/atl-sweep/atl fetch --depth 1 -- origin "$ATL_REF"
+          ref=$ATL_REF
+          # A fetch accepts full object names only; resolve an abbreviated commit id first.
+          if [[ $ref =~ ^[0-9a-f]{4,39}$ ]]; then
+            ref=$(gh api "repos/jcg9129/atl-cpp/commits/$ref" --jq .sha)
+            echo "atl_ref $ATL_REF resolved to $ref"
+          fi
+          git -C out/atl-sweep/atl fetch --depth 1 -- origin "$ref"
           git -C out/atl-sweep/atl checkout --detach FETCH_HEAD
           git -C out/atl-sweep/atl rev-parse HEAD
       - name: Acquire container compiler, assert version and measure
