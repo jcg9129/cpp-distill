@@ -57,7 +57,8 @@ class LinkAuditTests(unittest.TestCase):
                 'bind|ns::f|_ZN2ns1fERKSt9exception', 'bind|operator new[]|_Znam',
                 'bind|ns::hook|_ZN2ns4hookIiEEPFvvEv',
                 'bind|operator delete|_ZdlPv', 'bind|malloc|malloc', 'bind|chdir|chdir',
-                'bind|hook_variable|hook_variable', 'bind|common_variable|common_variable']))
+                'bind|hook_variable|hook_variable', 'bind|common_variable|common_variable',
+                'bind|small_common_variable|small_common_variable']))
             self.assertNotIn(b'\r', actual)
             self.assertTrue(actual.endswith(b'\n'))
 

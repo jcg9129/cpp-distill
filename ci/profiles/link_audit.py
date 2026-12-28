@@ -51,7 +51,7 @@ def symbols(output):
         fields = entry.split()
         if not separator or len(fields) < 2 or len(fields[1]) != 1:
             raise ValueError('unrecognized nm output: ' + line)
-        if fields[1] in {'U', 'w', 'v', 'W', 'V', 'C'}:
+        if fields[1] in {'U', 'w', 'v', 'W', 'V', 'C', 'c'}:  # c: small common
             found.add(fields[0])
     return sorted(found)
 

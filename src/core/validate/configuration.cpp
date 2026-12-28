@@ -9,7 +9,13 @@ namespace {
 bool prefixedWindowsSymbols(const Profile& profile) {
   const std::string_view triple = profile.triple;
   const bool i386 = triple.size() > 4 && triple[0] == 'i' && triple[1] >= '3' && triple[1] <= '6' && triple.substr(2, 3) == "86-";
-  return i386 && (triple.find("mingw32") != triple.npos || triple.find("cygwin") != triple.npos || triple.find("windows") != triple.npos);
+  const bool windows = triple.find("mingw32") != triple.npos || triple.find("cygwin") != triple.npos || triple.find("windows") != triple.npos;
+  // The effective ABI, not the triple alone: a 64-bit Windows driver with
+  // -m32/-m16 also emits underscore-prefixed symbols.
+  const auto narrow = [](const std::vector<std::string>& options) {
+    return std::any_of(options.begin(), options.end(), [](const auto& o) { return o == "-m32" || o == "-m16"; });
+  };
+  return windows && (i386 || narrow(profile.flags) || narrow(profile.link));
 }
 bool harmlessProfileLinkOption(std::string_view flag, const Profile& profile) {
   if (!flag.starts_with("-Wl,")) return false;

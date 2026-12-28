@@ -420,8 +420,9 @@ when SYM is reserved under the link-audit rule below, or the profile has a
 `link_audit` containing SYM as a raw `bind` symbol. Every mangled (`_Z`)
 symbol needs a bind, including std entities: the mangling can name a permitted
 user specialization. Only unmangled `__*`, `_[A-Z]*` and `DW.ref.*` names
-qualify for the reserved shortcut. On i386–i686 Windows targets (triples
-containing `mingw32`, `cygwin` or `windows`), neither this shortcut nor audit
+qualify for the reserved shortcut. On 32-bit Windows targets (triples
+containing `mingw32`, `cygwin` or `windows` that are i386–i686, or whose profile
+`flags`/`link` contain `-m32` or `-m16`), neither this shortcut nor audit
 acceptance is available: the symbol prefix can disguise a user name as reserved.
 Those forced-symbol and audited-library options remain libraries. Empty items,
 malformed numbers and every other item keep the whole option classified as
@@ -456,7 +457,7 @@ a missing or nonempty `__USER_LABEL_PREFIX__` makes generation fail. It fails
 for any other library kind. Profile loading likewise rejects a `library` line
 whose basename is not a `.a` (or is a `.dll.a` import library). The generator
 runs that toolchain's `nm` and `c++filt` and inventories every undefined
-(`U`, `w`, `v`), weakly defined (`W`, `V`) or common (`C`) symbol. It drops
+(`U`, `w`, `v`), weakly defined (`W`, `V`) or common (`C`, small-common `c`) symbol. It drops
 reserved unmangled `__*`/`_[A-Z]*` names, `DW.ref.*`, and Itanium entities in
 `std::`, `__gnu_cxx::`, `__cxxabiv1::` or a namespace beginning `__`, including
 their typeinfo/vtable/VTT/guard/construction-vtable special names.

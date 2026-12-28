@@ -17,3 +17,4 @@ C:/judge/libstdc++exp.a[contract.o]: strong T 0 10
 C:/judge/libstdc++exp.a[other.o]: malloc U
 /fixture/lib.a[hook.o]: _ZN2ns4hookIiEEPFvvEv W 0 1
 /fixture/lib.a[common.o]: common_variable C 4 4
+/fixture/lib.a[common.o]: small_common_variable c 4 4

@@ -607,4 +607,18 @@ TEST(validate_i386_windows_symbol_prefix_keeps_libraries_and_forced_symbols_bloc
       CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
     }
   }
+  // The effective ABI counts: a 64-bit Windows driver with -m32/-m16 also
+  // prefixes symbols, whether the option sits in flags or link.
+  for (const auto* os : {"w64-mingw32", "pc-linux-gnu"}) {
+    p.triple = std::string("x86_64-") + os;
+    const auto expected = std::string_view(os) == "w64-mingw32" ? Class::libraries : Class::harmless;
+    for (const auto* narrow : {"-m32", "-m16"}) {
+      p.flags = {narrow};
+      p.link = {"-static", "-Wl,-u,__Z4hookv"};
+      CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,expected);
+      p.flags.clear();
+      p.link = {narrow, "-static", "-lexternal"};
+      CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,expected);
+    }
+  }
 }
