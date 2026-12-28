@@ -1795,25 +1795,59 @@ existing meaning.
 
 Scan user parts of the resolved flat TU as preprocessing tokens, including
 macro definitions and any remaining directives. Reject every remaining-model
-identifier, target intrinsics (`_mm*`, `__m64`, `__m128*`, `__m256*`, `__m512*`,
-`__mmask*`), `__builtin_ia32_*`, `__builtin_cpu_*`, `__has_builtin`, target /
-target_clones / optimize attributes (including GNU underscored spellings),
-inline assembly, vector_size and mode attributes (mode can name a vector mode),
-the `aligned` attribute (bare, it means `__BIGGEST_ALIGNMENT__`), the
+identifier, the CPU-derived glibc names `FP_FAST_FMA`, `FP_FAST_FMAF` and
+`FP_FAST_FMAL` (below), target intrinsics and the reserved names the SSE3
+intrinsic headers declare (`_mm*`, `_m_*`, `__m<digit>*`, `__mmask*`,
+`__v<digit>*`, `_MM_*`, `_CMP_*`, `__DISABLE_*`, `*INTRIN_H_INCLUDED`,
+`__x86_float_u`, `__x86_double_u`), `__builtin_ia32_*`, `__builtin_cpu_*`,
+`__has_builtin`, inline assembly, the
 `__atomic_always_lock_free`/`__atomic_is_lock_free` builtins (16-byte answers may follow CX16), `_Float16`, `__bf16`, `__float128`,
 `_Float128`, `__fp16`, `__float80`, extended floating suffixes f16/bf16/q/w,
-and `__generate`. Attribute names are conservatively forbidden as identifiers
-even outside attributes. Comments, string contents and identifier substrings do
-not match. GCC target/optimize pragmas are accepted by the ordinary pragma
-allowlist but explicitly forbidden here, including expanded `_Pragma` output.
+and `__generate`. Comments, string contents and identifier substrings do
+not match.
+
+**Attributes in context (revision 2, 2026-12-29).** `target`, `target_clones`,
+`optimize`, `mode`, `vector_size` and `aligned`, each also in its `__x__`
+spelling, are forbidden only as attribute names: elements of a
+`__attribute__((...))`/`__attribute((...))` list, of `__declspec(...)`, and
+of `[[...]]` with or without a `gnu::`/`__gnu__::` (or any) namespace or a
+`using NS:` prefix (digraphs included). `aligned` is forbidden only bare or with
+an empty argument list: with an argument the alignment is the argument's, fixed
+by the target ABI; `aligned` and `aligned()` mean `__BIGGEST_ALIGNMENT__`. `mode` is forbidden with every argument (it can name a
+vector mode). Identifiers elsewhere, such as `uint64 const target` or a member
+`mode`, are not attributes and cannot change code generation; the Library
+Checker sweep (GCC 15.2, run 52368494742) blocked 66 examples on them. The check
+runs on the raw user token stream (across lines; macro definitions as their own
+sequence) and again on the expanded user tokens of `-E -dD`, so attributes
+supplied by user or system macros are caught where they are used. On MinGW
+`__declspec(x)` is the predefined macro `__attribute__((x))`
+(`timus-gcc13-cpp23-predefined.txt`), so its expansion is covered too; on other
+targets the `__declspec(...)` context itself is checked. In the macro-dependency
+closure a definition is dangerous for attributes only when its own tokens contain
+such an attribute context; a fragment that becomes an attribute only after
+substitution appears in the expanded tokens of its use. GCC target/optimize
+pragmas are accepted by the ordinary pragma allowlist but explicitly forbidden
+here: any `#pragma` naming one of the target/optimize attribute words, in user
+source or in the expanded output (`_Pragma`), and any `_Pragma` whose string
+mentions `target` or `optimize`. All user token-pasting stays blocked.
 
 Run that same check compiler on the flat TU with its effective profile flags,
 first `-E -dU`, then `-E -dD`, under the pipeline's process/deadline/output limits.
 Line markers attribute consultation records and expanded tokens to their files;
 check both the reported macro name and its replacement tokens, since an alias
 to an undefined model name can be the only consultation record emitted.
-Only compiler-search system directories, excluding command include roots and
-known user files, can supply trusted system sites. Reject experimental/simd and
+GCC queues `-dU` records and prints them at the next text line or `#define`
+(`gcc/c-family/c-ppoutput.cc`, `do_line_change`/`before_define`), so a record
+can appear inside the header included next (`opt_random.h:33`'s `__SSE3__` is
+printed at `pmmintrin.h:1`) or back in the includer. An audited name's own
+record is therefore accepted when its audited site was active since the last
+text line; the raw scan below establishes what those sites spell. Aliases (a
+model name in the replacement) are never accepted.
+Compiler-search system directories, including GCC-internal ones (`stddef.h`,
+`float.h`, `limits.h`, intrinsics), excluding command include roots and known
+user files, supply trusted system files; their expanded tokens are not scanned
+as user tokens (the sweep blocked 58 examples on `max_align_t`'s
+`__attribute__((__aligned__(__alignof__(long long))))`). Reject experimental/simd and
 experimental/bits/simd*.h wherever they occur in either include trace, including
 through another header. Direct bits/opt_random.h is excluded. Its only allowed
 remaining-model consultation is `__SSE3__` inside installed bits/opt_random.h
@@ -1822,6 +1856,94 @@ Baseline names are outside the remaining model. Other system consultations
 block; existing nonstandard-system-header restrictions also remain in force.
 Scan expanded user tokens from `-E -dD` for the same forbidden constructs, covering
 macro-generated attributes, intrinsic names, member access and aliases.
+
+**The SSE3 branch of `<random>` (revision 2).** `opt_random.h` includes
+`<pmmintrin.h>` under `#ifdef __SSE3__`, which on GCC 13.2 and 15.2 includes
+`emmintrin.h`, `xmmintrin.h`, `mmintrin.h`, `mwaitintrin.h` and `mm_malloc.h`;
+`mm_malloc.h` includes `<stdlib.h>`. The audited installed copies are byte-equal
+to upstream `releases/gcc-15.2.0` / `gcc-13.2.0` `gcc/config/i386/*` (GCC 13.2's
+MinGW `mm_malloc.h` is `gmm_malloc.h`, GCC 15.2's Linux one `pmm_malloc.h`).
+Apart from `pmmintrin.h`'s `#ifndef __SSE3__` (never taken there) they spell no
+model name; their own conditions use baseline names and `__MWAIT__`, which GCC
+15.2 never predefines. What the branch adds is declarations: reserved intrinsic
+names (forbidden above) and, on GNU/Linux, the libstdc++ `<stdlib.h>` wrapper if
+it was not included before. That wrapper's `using std::abs; using std::div;`
+adds the C++ overloads (`abs(long)`, `abs(double)`, ..., `div(long,long)`,
+`div(long long,long long)`) to the global namespace, so `::abs(2.5)`,
+unqualified `abs` without `using namespace std`, ADL through global classes and
+global redeclarations differ between an SSE3 and a non-SSE3 CPU; its other
+using-declarations name the same C entities. In the MinGW `<bits/stdc++.h>`
+trace the CRT `assert.h` already includes the wrapper before `<random>`.
+Therefore: every intrinsic header (`*intrin.h`) in either
+trace must be beneath `opt_random.h` under `<random>`; every file entered beneath
+`opt_random.h` must be one of those six GCC-internal headers or the wrapper
+beside `<random>`; if the wrapper is first entered there, any expanded user
+`abs`/`div` not written `std::abs`/`std::div` or as member access blocks; and
+when `opt_random.h` is entered but no `pmmintrin.h` follows (an analysis host
+without SSE3), the gate blocks, because that host cannot show the branch.
+
+**System-header raw scan (revision 2).** `-dU` omits undefined names tested in
+`#if`/`#ifdef`. For libstdc++ the static header inventory covers this; for C/CRT
+(glibc, MinGW-w64), GCC-internal and other system headers it did not, so a test
+of a model name undefined on the analysis host went unseen while a judge CPU
+with the feature took the other branch. After both runs, read every system file
+named by a line marker of either trace (unreadable files block) and scan its
+raw bytes, after line splicing, comments and inactive groups included, for
+maximal identifier-character runs equal to a model or derived name. Each hit
+must be an audited site, classified by a second tokenization: the counts of
+identifier and comment hits must add up (a hit inside a literal, header name or
+pp-number blocks). The audited sites, verified against the gcc:15.2 image
+(digest in the Library Checker profile; glibc 2.41) and the WinLibs GCC 13.2.0
+r4 archive (SHA-256 in the Timus profile) on 2026-12-29:
+
+| Site (path suffix, directory) | Allowed hits | Evidence |
+|---|---|---|
+| `bits/opt_random.h`, trusted, `<random>` ancestry, inventory row present | up to two `#ifdef __SSE3__`; `__SSE3__` in comments | inventory revision 2; installed file byte-equal to upstream `libstdc++-v3/config/cpu/i486/opt/bits/opt_random.h` for both versions |
+| `pmmintrin.h`, GCC-internal, beneath `opt_random.h` | one `#ifndef __SSE3__`; comment `__SSE3__` | byte-equal to upstream `gcc/config/i386/pmmintrin.h`; reached only when `__SSE3__` is defined |
+| `bits/fp-fast.h` (glibc) | the whole comment-free token sequence must equal glibc's: `#ifdef __FP_FAST_FMA{,F,L}` each guarding only `#define FP_FAST_FMA{,F,L} 1` under `__USE_ISOC99` | installed file byte-equal to glibc 2.41 `bits/fp-fast.h` (GitHub mirror bminor/glibc tag `glibc-2.41`, tree `74f59e92`, and sourceware); x86 has no `sysdeps` override (only aarch64 and powerpc do) |
+| `math.h` | `FP_FAST_FMA{,F,L}` in comments only | glibc 2.41 `math/math.h` byte-equal; the names occur only in its documentation comment |
+| `float.h`, GCC-internal | `__FLT_EVAL_METHOD_TS_18661_3__` in comments and in one `#define FLT_EVAL_METHOD __FLT_EVAL_METHOD_TS_18661_3__` | byte-equal to upstream `gcc/ginclude/float.h` (MinGW appends `#include_next <float.h>`); selected only under `__STDC_WANT_IEC_60559_TYPES_EXT__`, see below |
+
+The plain `<bits/stdc++.h>` traces contain no other hit (Linux GCC 15.2: 496
+files without SSE3, 502 with; MinGW GCC 13.2: 366/370); MinGW-w64 CRT headers
+spell no model name. These traces were emulated: a local GCC 15.2 run with
+`-undef -nostdinc`, the profile snapshot's predefined macros, the judge's
+search order over the extracted trees and either no, only SSE3 or every ISA
+macro. The gate itself run on those emulated traces passes, and blocks a global
+`abs` on GNU/Linux only. Every other hit blocks with its file and
+line, as does any change to an audited file's hits. The derived names
+`FP_FAST_FMA*` are CPU-dependent (defined iff GCC predefines the FMA macros);
+no system file consults them (only `fp-fast.h` defines them and `math.h`
+mentions them in a comment), user code cannot name them, and their `-dU`
+record blocks wherever it appears, so their definedness is unobservable.
+`fp-fast.h`'s own consultations are accepted by `-dU` for `__FP_FAST_FMA` and
+`__FP_FAST_FMAF` (`__FP_FAST_FMAL` is baseline-fixed); the sweep blocked 43
+examples there. Any `-dD` definition in a trusted system file whose replacement
+contains a model name blocks: float.h's definition is only an inactive
+alternative, and becomes a block once a user's
+`__STDC_WANT_IEC_60559_TYPES_EXT__` selects it.
+
+The raw scan is an additional layer: the libstdc++ inventory check (row
+presence, ancestry, `-dU` records) stays. The inventory proves where libstdc++
+upstream consults model names, including inactive code; the raw scan checks the
+installed files actually included, so it also catches a different installed
+copy and non-libstdc++ headers. A system header can also consult a model name
+it does not spell, through a macro built elsewhere. If the macro's body spells
+the name, the body is in some traced system file (raw scan) or on the command
+line / in user code (its `-dU` record carries the name in its replacement, and
+the dependency closure marks it for user uses). The only remaining way is to
+generate the name: `##` pasting (stringizing cannot make identifiers), or a
+builtin query. So the raw scan also tokenizes every traced system file and, in
+each `#if`/`#elif`/`#include`/`#include_next` (inactive ones too; operands of
+`defined` excluded), blocks any `__builtin_ia32_*`/`__builtin_cpu_*`, any macro whose `-dD`
+definition or dependency closure names such a builtin (e.g.
+`#if HAS(CPU_NAME)` with `CPU_NAME` → `__builtin_ia32_addps256`), and any
+macro whose definition, or a definition in its dependency closure, has a
+`##` group that could spell a model, derived or CPU-builtin name. Literal first
+and last operands bound the result's prefix and suffix; parameter operands are
+unknown. glibc's `__GLIBC_USE(F)` (`__GLIBC_USE_ ## F`) cannot spell one; no
+directive of the audited traces uses a risky macro. `__has_builtin` with a
+nonliteral libstdc++ argument resolves to literal generic builtins (inventory).
 
 `-dU` is not a complete negative trace: GCC 15.2 locally omits an undefined
 identifier in `#if __AVX2__` and does not report it through `#define ALIAS
@@ -1842,14 +1964,19 @@ than the excluded SIMD and the separately forbidden GNU bulk API.
 
 Soundness uses A21, the [baseline source audit](reviews/2026-12-28-native-baseline-audit.md),
 its [independent verification](reviews/2026-12-28-native-baseline-verification.md),
-and the [revision-2 header audit](reviews/2026-12-28-native-header-audit.md#final-forbidden-construct-list-for-the-gate-a21-revision-2).
+and the [revision-2 header audit](reviews/2026-12-28-native-header-audit.md#final-forbidden-construct-list-for-the-gate-a21-revision-2)
+with its revision-3 note on C/CRT coverage.
 Consider the first CPU-dependent consultation on any successful native CPU.
 Before it, all controlling decisions and macro expansions depend on identical
 non-CPU inputs, so it is reached identically on every CPU. Thus absence of a
 forbidden consultation on the analysis host establishes absence on every CPU,
 provided undefined controlling operands and generated queries are covered by
-the conservative source checks. The sole admitted SSE3 branch can affect only
-the forbidden `__generate` API; the audit establishes that ordinary scalar
+the conservative source checks: user files by the user token checks, system
+files by the raw scan and its paste/builtin check. The sole admitted
+consultations then are the SSE3 branch, whose difference is confined to the
+forbidden `__generate` API, reserved intrinsic names and (GNU/Linux) the global
+`abs`/`div` overloads handled above, and the derived FMA names, which nothing
+consults. The audit establishes that ordinary scalar
 `normal_distribution::operator()` and other admitted library surfaces do not
 escape that branch's implementation difference. Direct semantic constructs
 are excluded independently of preprocessing. This proves CPU independence of

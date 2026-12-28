@@ -372,6 +372,34 @@ A21. This does not bypass unrelated gate rules for builtins, unsupported types
 or headers. The source audit does not enable pruning, recapture snapshots,
 expand supported libraries, or prove that arbitrary user headers obey A1/A6.
 
+### Revision 3 note (2026-12-29): C/CRT coverage via the gate's raw scan
+
+The list above deliberately excludes C/CRT, compiler-resource and third-party
+headers. The gate (design §4.7, "System-header raw scan") now covers them
+dynamically: every system file in the judge trace is read and every spelling of
+a model name or of the derived glibc names `FP_FAST_FMA{,F,L}` (comments and
+inactive code included) must be an audited site; system directives that could
+paste such a name or query a CPU builtin block. The sites found in the plain
+`<bits/stdc++.h>` traces of the two audited toolchains (gcc:15.2 image with
+glibc 2.41; WinLibs GCC 13.2.0 r4 with MinGW-w64 11.0.1), each checked byte for
+byte against upstream: `bits/opt_random.h` (this inventory's two SSE3 guards),
+GCC `pmmintrin.h` (`#ifndef __SSE3__`, reached only from the SSE3 branch),
+glibc `bits/fp-fast.h` (`__FP_FAST_FMA{,F,L}` → `FP_FAST_FMA{,F,L}`; whole file
+matched), glibc `math.h` (comment only) and GCC `float.h`
+(`__FLT_EVAL_METHOD_TS_18661_3__`, only under
+`__STDC_WANT_IEC_60559_TYPES_EXT__`; the gate blocks if it is selected).
+MinGW-w64 CRT headers have no site.
+
+Correction to item 3: the SSE3 branch is not confined to `__generate`. Its
+`#include <pmmintrin.h>` brings `emmintrin.h`, `xmmintrin.h`, `mmintrin.h`,
+`mwaitintrin.h` and `mm_malloc.h`, i.e. reserved intrinsic names, and on
+GNU/Linux GCC 15.2 the libstdc++ `<stdlib.h>` wrapper, whose `using std::abs;`
+and `using std::div;` add C++ overloads to the global namespace only on SSE3
+CPUs (in the MinGW `<bits/stdc++.h>` trace the CRT `assert.h` of `<cassert>`
+already includes the wrapper). The gate
+forbids those reserved names, confines intrinsic headers to this branch, and
+blocks global `abs`/`div` uses when the wrapper first appears there.
+
 ## Historical local GCC 15 cross-check (step 1 inventory)
 
 Compiler: `g++-15 (Ubuntu 15.2.0-16ubuntu1) 15.2.0`, target
