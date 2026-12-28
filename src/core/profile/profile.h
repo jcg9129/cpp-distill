@@ -30,8 +30,8 @@ struct LinkBind {
   std::string name, symbol;
   bool operator==(const LinkBind&) const = default;
 };
-// Recognizes reserved C names and reserved Itanium namespace prefixes. Unknown
-// mangling forms remain blocking unless explicitly present in an audit.
+// Recognizes only reserved unmangled names. Every Itanium mangled forced
+// symbol remains blocking unless explicitly present in an audit.
 bool reservedLinkSymbol(std::string_view symbol);
 struct Profile {
   std::string name, description, triple, compilerVersion;

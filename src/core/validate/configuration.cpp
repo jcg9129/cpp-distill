@@ -6,6 +6,11 @@
 
 namespace distill {
 namespace {
+bool prefixedWindowsSymbols(const Profile& profile) {
+  const std::string_view triple = profile.triple;
+  const bool i386 = triple.size() > 4 && triple[0] == 'i' && triple[1] >= '3' && triple[1] <= '6' && triple.substr(2, 3) == "86-";
+  return i386 && (triple.find("mingw32") != triple.npos || triple.find("cygwin") != triple.npos || triple.find("windows") != triple.npos);
+}
 bool harmlessProfileLinkOption(std::string_view flag, const Profile& profile) {
   if (!flag.starts_with("-Wl,")) return false;
   flag.remove_prefix(4);
@@ -14,7 +19,7 @@ bool harmlessProfileLinkOption(std::string_view flag, const Profile& profile) {
     const auto comma = flag.find(',');
     const auto item = flag.substr(0, comma);
     if (symbolValue) {
-      if (item.empty() || (!reservedLinkSymbol(item) && (!profile.linkAudit ||
+      if (prefixedWindowsSymbols(profile) || item.empty() || (!reservedLinkSymbol(item) && (!profile.linkAudit ||
           std::none_of(profile.linkBinds.begin(), profile.linkBinds.end(), [&](const auto& bind) { return bind.symbol == item; }))))
         return false;
       symbolValue = false;
@@ -115,7 +120,9 @@ Result<CompileCommand> flatCommand(const CompileCommand& local, const Profile* p
   // rejection. Opaque options retain the external-library classification.
   if (result.ok() && p && check) for (const auto& flag : p->link) {
     if (harmlessProfileLinkOption(flag, *p) ||
-        (flag.starts_with("-l") && p->auditedLinkLibraries.contains(flag.substr(2)))) {
+        (flag.starts_with("-l") && !prefixedWindowsSymbols(*p) &&
+         std::find(p->link.begin(), p->link.end(), "-static") != p->link.end() &&
+         p->auditedLinkLibraries.contains(flag.substr(2)))) {
       result.value().args.push_back({{flag}, Class::harmless, flag, {}});
       continue;
     }

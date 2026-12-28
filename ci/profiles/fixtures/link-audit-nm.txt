@@ -3,7 +3,7 @@ C:/judge/libstdc++exp.a[contract.o]: _ZNSt6vectorIiSaIiEE5beginEv U
 C:/judge/libstdc++exp.a[contract.o]: _ZN9__gnu_cxx3fooEv w
 C:/judge/libstdc++exp.a[contract.o]: _ZN10__cxxabiv13fooEv U
 C:/judge/libstdc++exp.a[contract.o]: _ZTVSt9exception V 0 28
-C:/judge/libstdc++exp.a[contract.o]: _ZN2ns6__impl3fooEv U
+C:/judge/libstdc++exp.a[contract.o]: _ZN6__impl3fooEv U
 C:/judge/libstdc++exp.a[contract.o]: _ZN2ns1fERKSt9exception U
 C:/judge/libstdc++exp.a[contract.o]: _Znam U
 C:/judge/libstdc++exp.a[contract.o]: _ZdlPv U
@@ -16,3 +16,4 @@ C:/judge/libstdc++exp.a[contract.o]: DW.ref.__gxx_personality_v0 V 0 8
 C:/judge/libstdc++exp.a[contract.o]: strong T 0 10
 C:/judge/libstdc++exp.a[other.o]: malloc U
 /fixture/lib.a[hook.o]: _ZN2ns4hookIiEEPFvvEv W 0 1
+/fixture/lib.a[common.o]: common_variable C 4 4

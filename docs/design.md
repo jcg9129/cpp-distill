@@ -417,7 +417,13 @@ Profile `link` options beginning with `-Wl,` are also harmless when every
 comma-separated item is `-s`, `--strip-all`, `--as-needed`, `--no-as-needed`,
 or `--stack=<decimal digits>` (also `--stack,<decimal digits>`), or `-u,<SYM>`
 when SYM is reserved under the link-audit rule below, or the profile has a
-`link_audit` containing SYM as a raw `bind` symbol. Empty items,
+`link_audit` containing SYM as a raw `bind` symbol. Every mangled (`_Z`)
+symbol needs a bind, including std entities: the mangling can name a permitted
+user specialization. Only unmangled `__*`, `_[A-Z]*` and `DW.ref.*` names
+qualify for the reserved shortcut. On i386–i686 Windows targets (triples
+containing `mingw32`, `cygwin` or `windows`), neither this shortcut nor audit
+acceptance is available: the symbol prefix can disguise a user name as reserved.
+Those forced-symbol and audited-library options remain libraries. Empty items,
 malformed numbers and every other item keep the whole option classified as
 libraries. Search paths (`-L`, `-Wl,-R`, `-rpath`) remain outside this allowlist:
 they can shadow otherwise harmless libraries. Compile commands still reject
@@ -433,20 +439,43 @@ do: their members are pulled only when referenced.
 **Audited judge libraries (R4-K).** An optional profile `link_audit` names a
 UTF-8 file next to the profile, with the same filename-only validation and
 embedding as `predefined`. Each `library|<name>|<basename>|sha256:<hex>` line
-must name a `-l<name>` in `link`; only those occurrences become harmless.
+must name a `-l<name>` in `link`; only those occurrences become harmless,
+and only when `link` also contains `-static` and the target passes the symbol
+prefix gate above. Without `-static`, the linker could select a shared object
+instead of the audited archive.
 Unaudited `-l` options and `--whole-archive` continue to block pruning. All
 build arguments retain their original spelling and order.
 
 `ci/profiles/link_audit.py <profile.toml> --cxx <exact-judge-compiler>` locates
 the static archive (`lib<name>.a`) with the compiler's `-print-file-name` and
-fails for any other kind. Profile loading likewise rejects a `library` line
+passes the profile's machine (`-m*`) options, including `-m32`, `-m64`,
+`-march=` and `-mabi=`, in their original order so it selects the same multilib.
+The dialect is irrelevant to this lookup. The generator requires `-static` in
+`link` and queries `<cxx> <machine-options> -dM -E -x c++ -` with empty input;
+a missing or nonempty `__USER_LABEL_PREFIX__` makes generation fail. It fails
+for any other library kind. Profile loading likewise rejects a `library` line
 whose basename is not a `.a` (or is a `.dll.a` import library). The generator
 runs that toolchain's `nm` and `c++filt` and inventories every undefined
-(`U`, `w`, `v`) or weakly defined (`W`, `V`) symbol. It drops
+(`U`, `w`, `v`), weakly defined (`W`, `V`) or common (`C`) symbol. It drops
 reserved unmangled `__*`/`_[A-Z]*` names, `DW.ref.*`, and Itanium entities in
 `std::`, `__gnu_cxx::`, `__cxxabiv1::` or a namespace beginning `__`, including
-their typeinfo/vtable/VTT/guard/construction-vtable special names. Global
-`operator new`/`operator delete` remain binds and are already never removed.
+their typeinfo/vtable/VTT/guard/construction-vtable special names.
+Before dropping a mangled reserved symbol, it tokenizes its `c++filt -p`
+demangling, which removes the top-level function parameter list but keeps
+every template argument list (and the types nested in it). It fails if any
+name there (including a single-component name like `Key`) starts outside
+builtin type keywords or reserved scopes (`std`, `__*`). A user can provide a
+reserved-scope entity only by specializing a template, and the user type then
+appears in a template argument: `std::hash<Key>::operator()` and
+`std::function<void (Key)>::operator()` fail. A non-template std function
+cannot be user-defined, so its parameter types are irrelevant:
+`std::experimental::filesystem::equiv_files(char const*, stat const&, ...)`
+is dropped. Anonymous namespaces, lambdas and local names are accepted only
+under reserved owners, with their own arguments still checked. Unrecognized
+demangler annotations or syntax fail closed, so permitted user
+specializations in std are never silently discarded.
+
+Global `operator new`/`operator delete` remain binds and are already never removed.
 Each remaining `bind|<qualified-name-without-parameters>|<raw-symbol>` roots
 all overloads/function templates of that qualified function name. An unmangled
 bind roots global-namespace variables with that name; C-linkage definitions
@@ -455,10 +484,11 @@ components and type names encoded in the raw mangled signature, are also
 excluded from identifier shortening.
 
 Soundness: an audited static archive can only reach user code
-through the symbols it references or weakly defines (or through pointers
-passed by retained user code, covered by the dependency closure). Reserved
-names cannot be user definitions. Every remaining name is kept, so pruning
-removes nothing the library can reach. The audit pins each library by SHA-256
+through the symbols it references, weakly defines or defines as common (or
+through pointers passed by retained user code, covered by the dependency
+closure). Reserved names without user type arguments cannot be user
+definitions. Every remaining name is kept, so pruning removes nothing the
+library can reach. The audit pins each library by SHA-256
 and CI drift compares the generated file as raw bytes against the judge
 toolchain. This relies on A4's compiler/library identity, including for
 approximate profiles; an audit does not upgrade reproduction status. Libraries
@@ -470,7 +500,11 @@ which an undefined/weak inventory does not list. Roots cover mangled function
 families and unmangled global variables: a non-reserved mangled bind that is not
 a function (its `c++filt` and `c++filt -p` demanglings are equal: a namespaced
 variable, or a vtable/typeinfo/guard of a user type) makes the generator fail,
-so no such library can be certified.
+so no such library can be certified. A non-reserved conversion operator also
+makes generation fail: erasing its destination type's template arguments would
+not match the extraction spelling. An unmangled common definition becomes a
+variable bind; a non-reserved mangled common data definition fails like other
+unsupported data binds.
 
 `-D`/`-U` in the compile command are local settings (e.g. `-DLOCAL`): they
 apply to the baseline and the `raw` checks only; configurations that check

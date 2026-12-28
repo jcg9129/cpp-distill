@@ -546,14 +546,14 @@ TEST(validate_audited_profile_libraries_and_forced_symbols) {
   for (const auto& [flag, harmless] : std::vector<std::pair<std::string,bool>>{
       {"-lstdc++exp", true}, {"-lother", false}, {"-Llocal", false},
       {"-Wl,-u,_IO_wfile_doallocate", true}, {"-Wl,-u,__reserved", true},
-      {"-Wl,-u,_ZNSt6vectorIiSaIiEE5beginEv", true},
-      {"-Wl,-u,_ZTVSt9exception", true}, {"-Wl,-u,_ZNKRSt6vectorIiSaIiEE5beginEv", true}, {"-Wl,-u,_ZN9__gnu_cxx3fooEv", true},
+      {"-Wl,-u,_ZNSt6vectorIiSaIiEE5beginEv", false},
+      {"-Wl,-u,_ZTVSt9exception", false}, {"-Wl,-u,_ZNKRSt6vectorIiSaIiEE5beginEv", false}, {"-Wl,-u,_ZN9__gnu_cxx3fooEv", false},
       {"-Wl,-u,_Z25handle_contract_violationv", true}, {"-Wl,-s,-u,hook_variable,--as-needed", true},
       {"-Wl,-u,handle_contract_violation", false}, {"-Wl,-u,_Z1fSt9exception", false},
       {"-Wl,-u,_ZN3foo3std1fEv", false}, {"-Wl,-u,missing", false}, {"-Wl,-u", false}, {"-Wl,-u,", false},
       {"-Wl,-u,__reserved,--whole-archive", false}, {"-Wl,-u,__reserved,-u,missing", false},
       {"-Wl,--whole-archive", false}}) {
-    p.link = {flag};
+    p.link = {"-static", flag};
     const auto command = flatCommand(local, &p, "g++", true).value();
     CHECK_EQ(command.args.back().classification, harmless ? Class::harmless : Class::libraries);
     const auto argv = command.buildArgv("flat.cpp", "program", true, {});
@@ -561,8 +561,50 @@ TEST(validate_audited_profile_libraries_and_forced_symbols) {
   }
   p.linkAudit.reset(); p.auditedLinkLibraries.clear();
   for (const auto* flag : {"-lstdc++exp", "-Wl,-u,hook_variable", "-Wl,-u,_Z25handle_contract_violationv"}) {
-    p.link = {flag}; CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::libraries);
+    p.link = {"-static", flag}; CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::libraries);
   }
   p.link = {"-Wl,-u,__reserved"};
   CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
+}
+
+TEST(validate_audit_requires_static_and_mangled_forced_symbols_require_binds) {
+  const auto local = parseCompileCommand({"g++", "main.cpp"}, std::filesystem::current_path()).value();
+  Profile p; p.dialect = {"c++23",false,202302}; p.triple = "x86_64-pc-linux-gnu";
+  p.linkAudit = "judge-link.txt"; p.auditedLinkLibraries.insert("external");
+  for (const auto& link : std::vector<std::vector<std::string>>{
+      {"-lexternal"}, {"-static-libstdc++", "-lexternal"}, {"-static-libgcc", "-lexternal"}}) {
+    p.link = link;
+    CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::libraries);
+  }
+  for (const auto* symbol : {"_ZNSt4hashI3KeyEclERKS0_", "_ZN9__gnu_cxx3fooEv", "_ZTVSt9exception"}) {
+    CHECK(!reservedLinkSymbol(symbol));
+    p.link = {"-static", std::string("-Wl,-u,") + symbol};
+    CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::libraries);
+    p.linkBinds = {{"audited_function", symbol}};
+    CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
+    p.linkBinds.clear();
+  }
+  p.link = {"-static", "-lexternal"};
+  CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
+}
+
+TEST(validate_i386_windows_symbol_prefix_keeps_libraries_and_forced_symbols_blocking) {
+  const auto local = parseCompileCommand({"g++", "main.cpp"}, std::filesystem::current_path()).value();
+  Profile p; p.dialect = {"c++23",false,202302};
+  p.linkAudit = "judge-link.txt"; p.auditedLinkLibraries.insert("external");
+  p.linkBinds = {{"hook", "__Z4hookv"}, {"hook", "_Z4hookv"}, {"variable", "variable"}};
+  for (const auto* arch : {"i386", "i486", "i586", "i686", "x86_64"}) {
+    for (const auto* os : {"w64-mingw32", "pc-cygwin", "pc-windows-gnu", "pc-linux-gnu"}) {
+      p.triple = std::string(arch) + '-' + os;
+      const auto expected = std::string_view(arch) != "x86_64" && std::string_view(os) != "pc-linux-gnu"
+          ? Class::libraries : Class::harmless;
+      for (const auto* flag : {"-lexternal", "-Wl,-u,__Z4hookv", "-Wl,-u,_Z4hookv",
+                              "-Wl,-u,variable", "-Wl,-u,__reserved", "-Wl,-u,_Reserved", "-Wl,-u,DW.ref.foo"}) {
+        p.link = {"-static", flag};
+        CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,expected);
+      }
+      p.link = {"-Wl,-s,--as-needed,--stack,1234"};
+      CHECK_EQ(flatCommand(local,&p,"g++",true).value().args.back().classification,Class::harmless);
+    }
+  }
 }

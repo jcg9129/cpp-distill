@@ -174,8 +174,8 @@ From the atl sweep at 68ab30e (judge compilers), first of the pruning-gate items
 ## Audited judge link libraries (2026-12-28)
 
 Second pruning-gate item from the atl sweep at 68ab30e: Codeforces' `-lstdc++exp`.
-- Profile key `link_audit`. `ci/profiles/link_audit.py` inventories the undefined
-  and weak symbols of each non-default `-l` static archive, using the judge
+- Profile key `link_audit`. `ci/profiles/link_audit.py` inventories the undefined,
+  weak and common symbols of each non-default `-l` static archive, using the judge
   toolchain's `nm`/`c++filt`. An audited `-l` and `-Wl,-u,SYM` (when SYM is reserved
   or a bind) become harmless. Each non-reserved bind is never removed (all
   overloads of a mangled function; global variables for an unmangled name) and
@@ -192,6 +192,21 @@ Second pruning-gate item from the atl sweep at 68ab30e: Codeforces' `-lstdc++exp
   MSYS2 generation: CI. Implementation Codex (gpt-6.1-sol); archive-only and
   data-bind limits added in review.
 
+### Link-audit soundness follow-up (2026-12-28)
+
+From an independent review of the first version:
+- Generation requires `-static`, passes the profile's `-m*` flags to archive lookup,
+  and refuses a non-empty `__USER_LABEL_PREFIX__`. Classification requires `-static`
+  for audited libraries; on i386–i686 Windows targets, audited libraries and forced
+  symbols stay blocking. Every mangled `-Wl,-u` symbol needs an explicit bind.
+- Common (`C`) symbols are inventoried. Mangled data and non-reserved conversion
+  operators fail generation.
+- Reserved mangled symbols are checked for user specializations on their
+  `c++filt -p` form (template arguments; parameters of non-template std functions
+  are irrelevant, e.g. POSIX `stat`). The local GCC 15 `libstdc++exp.a` audit passes.
+- Verified locally: Release build (-j1), 11 CTest suites, ci/profiles, ci/drift and
+  ci/matrix Python tests. Coverage: `ci/profiles/test_link_audit.py`, the audited
+  library tests in `tests/unit/validate_test.cpp`; policy: design §4.1.
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,

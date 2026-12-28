@@ -30,12 +30,12 @@ def tool(cxx, triple, name):
     return found
 
 
-def locate(cxx, name):
+def locate(cxx, name, flags):
     # Static archives only. A shared object's default-visible strong
     # definitions can be preempted by the executable's, which the
     # undefined/weak inventory does not cover; import libraries name DLLs
     # whose behaviour the archive bytes do not pin.
-    path = Path(run([cxx, '-print-file-name=lib' + name + '.a']))
+    path = Path(run([cxx, *flags, '-print-file-name=lib' + name + '.a']))
     if path.is_absolute() and path.is_file():
         return path
     raise ValueError(f'no static archive for -l{name} with {cxx}; only static archives can be audited')
@@ -51,7 +51,7 @@ def symbols(output):
         fields = entry.split()
         if not separator or len(fields) < 2 or len(fields[1]) != 1:
             raise ValueError('unrecognized nm output: ' + line)
-        if fields[1] in {'U', 'w', 'v', 'W', 'V'}:
+        if fields[1] in {'U', 'w', 'v', 'W', 'V', 'C'}:
             found.add(fields[0])
     return sorted(found)
 
@@ -76,6 +76,104 @@ def reserved(raw, demangled):
     return bool(scopes) and (scopes[0] == 'std' or any(part.startswith('__') for part in scopes))
 
 
+def conversion_operator(demangled):
+    # c++filt spells punctuation operators without intervening whitespace.
+    # The other named operators are not conversions. Refuse every destination
+    # type, including builtin types, before bind_name can erase its arguments.
+    match = re.search(r'\boperator\s+(.+)', demangled)
+    return bool(match and not re.match(r'(?:new|delete|co_await)\b', match[1]))
+
+
+# A demangling is not C++ source, but names and their argument lists still
+# have lexical structure. Never erase template/function arguments here: even
+# a std entity can denote a user specialization through one of those types.
+BUILTINS = set('void bool char signed unsigned short int long float double '
+                'wchar_t char8_t char16_t char32_t __int128 decltype nullptr '
+                'auto const volatile true false'.split())
+PUNCTUATION_OPERATORS = ('<=>', '<<=', '>>=', '->*', '()', '[]', '<<', '>>',
+                          '<=', '>=', '==', '!=', '++', '--', '->', '+=', '-=',
+                          '*=', '/=', '%=', '&=', '|=', '^=', '&&', '||',
+                          '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '~', '!', '=', ',')
+OPERATOR_TOKENS = {'operator' + op for op in PUNCTUATION_OPERATORS}
+DEMANGLE_TOKEN = re.compile(
+    r'\s+|\[abi:[A-Za-z_0-9]+\]|\(anonymous namespace\)|\{lambda|::|'
+    r'operator(?:' + '|'.join(re.escape(op) for op in PUNCTUATION_OPERATORS) + r')|'
+    r'[A-Za-z_$][A-Za-z_$0-9]*|[0-9]+(?:\.[0-9]+)?[A-Za-z_0-9]*|[^\s]')
+
+
+def check_reserved_demangling(demangled):
+    """Fail if any name starts outside a reserved scope or builtin type.
+
+    Each argument list starts a fresh name context. Closing it restores the
+    enclosing qualified name, so std::X<int>::member remains reserved, while
+    std::X<Key>::member fails. The same applies to local types and lambdas:
+    std::f()::local and std::f()::{lambda(int)#1} have reserved owners, but
+    their arguments are checked independently. Anonymous namespaces are
+    accepted only as components of an already reserved qualified name.
+
+    Unknown words/annotations fail closed; this is deliberately not a full
+    demangler or a heuristic that inherits std ownership into arguments.
+    """
+    entity = demangled
+    for prefix in SPECIAL:
+        if entity.startswith(prefix):
+            entity = entity[len(prefix):]
+            break
+    tokens = [match[0] for match in DEMANGLE_TOKEN.finditer(entity)
+              if not match[0].isspace() and not match[0].startswith('[abi:')]
+    index = 0
+
+    def fail(token):
+        raise ValueError(f'unsupported reserved symbol (possibly user specialization: {token}): {demangled}')
+
+    def scan(end=None):
+        nonlocal index
+        owner = False
+        qualified = False
+        while index < len(tokens):
+            token = tokens[index]
+            index += 1
+            if token in {'>', ')', ']', '}'}:
+                if token != end:
+                    fail(token)
+                return
+            if token == '::':
+                qualified = True
+                continue
+            if token in {'<', '(', '['}:
+                scan({'<': '>', '(': ')', '[': ']'}[token])
+                qualified = False
+                continue
+            if token in {'(anonymous namespace)', '{lambda'}:
+                if not (qualified and owner):
+                    fail(token)
+                if token == '{lambda':
+                    scan('}')
+                qualified = False
+                continue
+            if token in OPERATOR_TOKENS or re.fullmatch(r'[A-Za-z_$][A-Za-z_$0-9]*', token):
+                owner = (qualified and owner) or token == 'std' or token.startswith('__') or token in BUILTINS
+                if not owner:
+                    fail(token)
+                qualified = False
+                if token == 'operator':
+                    # Punctuation operators are single lexical tokens, keeping
+                    # operator< <T> distinct from operator<<. Named operators
+                    # are not conversion destination types.
+                    if index < len(tokens) and tokens[index] in {'new', 'delete', 'co_await'}:
+                        index += 1
+                continue
+            if token == '~' and qualified:
+                continue  # Destructor name remains in the preceding scope.
+            if not (re.fullmatch(r'[0-9]+(?:\.[0-9]+)?[A-Za-z_0-9]*', token) or token in ',*&+-/=%!|^~?:.#'):
+                fail(token)
+            owner = qualified = False
+        if end:
+            fail('unterminated ' + end)
+
+    scan()
+
+
 def bind_name(demangled):
     """Qualified family name, dropping arguments, template args and return type."""
     demangled = re.sub(r'\[abi:[^]]+\]', '', demangled)
@@ -89,10 +187,7 @@ def bind_name(demangled):
                 index == 0 or demangled[index - 1] in ' :'):
             plain += 'operator'
             index += len('operator')
-            for spelling in ('<=>', '<<=', '>>=', '->*', '()', '[]', '<<', '>>',
-                             '<=', '>=', '==', '!=', '++', '--', '->', '+=', '-=',
-                             '*=', '/=', '%=', '&=', '|=', '^=', '&&', '||',
-                             '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '~', '!', '=', ','):
+            for spelling in PUNCTUATION_OPERATORS:
                 if demangled.startswith(spelling, index):
                     plain += spelling
                     index += len(spelling)
@@ -120,10 +215,19 @@ def bind_name(demangled):
 
 def audit(profile, cxx):
     data = tomllib.loads(profile.read_text(encoding='utf-8'))
+    if '-static' not in data.get('link', []):
+        raise ValueError('link audit requires -static in profile link')
+    # All machine options can affect multilib selection, not the dialect.
+    machine_flags = [flag for flag in [*data.get('flags', []), *data.get('link', [])]
+                     if flag.startswith('-m')]
     compiler = shutil.which(str(cxx))
     if not compiler:
         raise ValueError(f'compiler not found: {cxx}')
     cxx = Path(compiler).absolute()  # Keep the driver's directory, including symlinks.
+    macros = run([cxx, *machine_flags, '-dM', '-E', '-x', 'c++', '-'], input='')
+    prefix = re.findall(r'^#define __USER_LABEL_PREFIX__([^\n]*)$', macros, re.MULTILINE)
+    if len(prefix) != 1 or prefix[0].strip():
+        raise ValueError('link audit requires an empty __USER_LABEL_PREFIX__')
     triple = run([cxx, '-dumpmachine'])
     nm, filt = tool(cxx, triple, 'nm'), tool(cxx, triple, 'c++filt')
     libraries, raw_symbols = [], set()
@@ -131,10 +235,9 @@ def audit(profile, cxx):
                         if flag.startswith('-l') and flag[2:] not in HARMLESS}):
         if not name or any(c in name for c in '|\r\n'):
             raise ValueError('invalid library name: ' + name)
-        path = locate(cxx, name)
+        path = locate(cxx, name, machine_flags)
         libraries.append(f'library|{name}|{path.name}|sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}')
-        flags = ['-A', '-P']
-        raw_symbols.update(symbols(run([nm, *flags, path])))
+        raw_symbols.update(symbols(run([nm, '-A', '-P', path])))
     raw_symbols = sorted(raw_symbols)
     # Let the ABI demangler remove parameter/return types. Trying to split a
     # full demangling at '(' loses templates returning function pointers, e.g.
@@ -151,7 +254,17 @@ def audit(profile, cxx):
         if raw.startswith('_Z') and raw == decoded:
             raise ValueError('cannot demangle: ' + raw)
         if reserved(raw, decoded):
+            # A user can only provide a std/reserved-scope entity by
+            # specializing a template, and the user type then appears in a
+            # template argument list. A non-template std function cannot be
+            # user-defined whatever its parameter types (e.g. POSIX `stat`).
+            # -p drops the top-level parameter list but keeps every template
+            # argument (and types nested inside them), so check that form.
+            if raw.startswith('_Z'):
+                check_reserved_demangling(decoded)
             continue
+        if raw.startswith('_Z') and conversion_operator(decoded):
+            raise ValueError('unsupported bind (conversion operator): ' + raw + ' = ' + whole)
         if raw.startswith('_Z') and whole == decoded:
             raise ValueError('unsupported bind (mangled data or special name, cannot be kept): ' + raw + ' = ' + whole)
         name = bind_name(decoded) if raw.startswith('_Z') else raw
