@@ -19,12 +19,32 @@ if [[ ${1:-} == -h || ${1:-} == --help ]]; then
 fi
 [[ $# -eq 4 ]] || { usage >&2; exit 1; }
 atl=$(realpath -e -- "$1")
+atl_native=$atl
+if command -v cygpath > /dev/null 2>&1; then atl_native=$(cygpath -m "$atl"); fi
 distill=$(realpath -e -- "$2")
 [[ -d $atl/docs/examples && -d $atl/include ]] || die 'atl-dir must contain docs/examples and include'
 [[ -x $distill ]] || die 'distill must be executable'
 mkdir -p -- "$3"
 out=$(realpath -e -- "$3")
 judge=$4
+sweep_python=${SWEEP_PYTHON:-python3}
+# Use the worktree profile explicitly: a Release may embed an older profile.
+# Capture status separately; process substitution would hide a failed assertion.
+profile_config=$("$sweep_python" "$(dirname "$0")/profile.py" configuration "$judge") || die 'profile compiler preflight failed'
+# Native Windows Python writes CRLF; keep each argv element free of CR.
+profile_config=${profile_config//$'\r'/}
+mapfile -t profile_args <<< "$profile_config"
+check_compiler=${profile_args[0]}
+profile_file=${profile_args[1]}
+compiler_flags=("${profile_args[@]:2}")
+limit_memory() {
+  # MSYS/Git Bash cannot set the address-space limit for native PE processes.
+  case "$OSTYPE" in msys*|cygwin*) ;; *) ulimit -v 2500000 ;; esac
+}
+normalize_output() {
+  # Native Windows stdout uses CRLF even when the expected .out uses LF.
+  case "$OSTYPE" in msys*|cygwin*) sed 's/\r$//' ;; *) cat ;; esac
+}
 summary="$out/summary.tsv"
 printf 'example\tvariant\tdistill_exit\tartifact\trun_check\tbytes\tline_markers\tpruning_disabled\n' > "$summary"
 
@@ -77,40 +97,65 @@ for src in "${examples[@]}"; do
     report="$out/$variant/$name.rep"
     generated="$out/$variant/$name.cpp"
     binary="$out/$variant/$name.bin"
+    case "$OSTYPE" in msys*|cygwin*) binary="$out/$variant/$name.exe" ;; esac
     log="$out/$variant/$name.log"
     # A failed invocation must not reuse an output from an earlier sweep.
     rm -f -- "$generated" "$binary"
     : > "$report"
     rc=0
     (
-      ulimit -v 2500000
-      timeout 300 "$distill" "${flags[@]}" --judge "$judge" --report "$report" -o "$generated" \
-        g++ -std=c++23 -O2 -I"$atl/include" "$src"
+      limit_memory
+      timeout 300 "$distill" "${flags[@]}" --judge "$profile_file" --report "$report" -o "$generated" \
+        "$check_compiler" "${compiler_flags[0]}" -O2 -I"$atl/include" "$src"
     ) > "$log" 2>&1 || rc=$?
 
     # The verification mode in parentheses is not part of the artifact kind.
     kind=$(sed -n '1s/^distill: wrote \(pruned\|flat\|raw\) .*/\1/p' "$report")
     kind=${kind:--}
     reason=''
-    if [[ $kind != pruned ]]; then
-      reason=$(grep -m1 'pruning disabled' "$report" || true)
-      reason=${reason//"$atl/"/}
-      reason=${reason//$'\t'/ }
-      reason=${reason//$'\r'/}
+    baseline_failed=false
+    if grep -q '^distill: nothing written' "$report" &&
+       grep -qE '^baseline failed:|^baseline: .*failed' "$report"; then
+      baseline_failed=true
+      # The report repeats compiler stderr; prefer its first error, then the log.
+      reason=$(grep -m1 'error:' "$report" || grep -m1 'error:' "$log" || true)
+      if [[ -z $reason ]]; then
+        reason=$(sed -n -E 's/^baseline failed: //p; s/^baseline: //p' "$report" | head -n 1 || true)
+      fi
+      reason="baseline failed: $reason"
+    elif [[ $kind != pruned ]]; then
+      reason=$(awk '/^pruning disabled:/ {sub(/\r$/, ""); if (!seen[$0]++) {printf "%s%s", separator, $0; separator="; "}}' "$report")
+      if [[ -z $reason ]]; then
+        reason=$(grep -m1 -E 'check compiler unavailable:|configuration .*: .*failed|flat rejected:|resolution disabled:|configuration selection deadline exceeded|no .*configuration' "$report" || true)
+      fi
+      if [[ -z $reason ]] && grep -q '^distill: nothing written' "$report"; then
+        reason=$(grep -m1 'error:' "$report" || grep -m1 'error:' "$log" || true)
+      fi
+      if [[ -z $reason ]]; then
+        # Retain a report diagnostic even for an unfamiliar Release format.
+        reason=$(sed -n '/^[[:space:]]*$/d; /^distill: wrote /d; p' "$report" | head -n 1 || true)
+      fi
+      reason=${reason:-No pruning reason reported (see report and log)}
     fi
+    reason=${reason//"$atl/"/}
+    reason=${reason//"$atl_native/"/}
+    reason=${reason//$'\t'/ }
+    reason=${reason//$'\r'/}
 
     run_check=-
-    if [[ -s $generated && -f $base.out ]]; then
+    if $baseline_failed; then
+      : # No generated program to check: the original failed with this compiler.
+    elif [[ -s $generated && -f $base.out ]]; then
       input=/dev/null
       if [[ -f $base.in ]]; then input="$base.in"; fi
       # Compile the flattened source on its own, without the atl include path.
       if (
-        ulimit -v 2500000
-        timeout 300 g++ -std=c++23 -O2 -o "$binary" "$generated"
+        limit_memory
+        timeout 300 "$check_compiler" "${compiler_flags[@]}" -o "$binary" "$generated"
       ) >> "$log" 2>&1 && (
-        ulimit -v 2500000
+        limit_memory
         timeout 60 "$binary" < "$input"
-      ) 2>> "$log" | cmp -s - "$base.out"; then
+      ) 2>> "$log" | normalize_output | cmp -s - <(normalize_output < "$base.out"); then
         run_check=ok
       else
         run_check=FAIL
@@ -130,11 +175,11 @@ for src in "${examples[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$name" "$variant" "$rc" "$kind" "$run_check" "$bytes" "$line_markers" "$reason" >> "$summary"
     printf '%s [%s]: distill=%s artifact=%s run=%s bytes=%s\n' "$name" "$variant" "$rc" "$kind" "$run_check" "$bytes"
-    if [[ $rc -ne 0 || $run_check == FAIL ]]; then failed=1; fi
+    if ! $baseline_failed && [[ $rc -ne 0 || $run_check == FAIL ]]; then failed=1; fi
   done
 done
 
-python3 - "$summary" "$judge" "${variants[@]}" <<'PY'
+"$sweep_python" - "$summary" "$judge" "${variants[@]}" <<'PY'
 import collections
 import csv
 import os
@@ -166,11 +211,14 @@ if 'short' not in sys.argv[3:]:
 if 'compact' not in sys.argv[3:]:
     lines.extend(['', 'compact: skipped (binary lacks --compact-whitespace)'])
 
-failures = sum(int(row['distill_exit']) != 0 for row in rows)
-lines.extend(['', f'Distill non-zero exits: {failures}.', '', 'Pruning-disabled reasons (example/variant rows):', ''])
+baseline_failures = sum(row['pruning_disabled'].startswith('baseline failed: ') for row in rows)
+failures = sum(int(row['distill_exit']) != 0 and not row['pruning_disabled'].startswith('baseline failed: ')
+               for row in rows)
+lines.extend(['', f'Original fails to build with the judge compiler: {baseline_failures}.',
+              f'Distill non-zero exits: {failures}.', '', 'Pruning-disabled reasons (example/variant rows):', ''])
 reasons = collections.Counter(row['pruning_disabled'] for row in rows if row['pruning_disabled'])
 if reasons:
-    lines.extend(['| Count | First pruning-disabled reason |', '| ---: | --- |'])
+    lines.extend(['| Count | Pruning-disabled reasons |', '| ---: | --- |'])
     for reason, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0])):
         escaped = reason.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('|', '&#124;')
         lines.append(f'| {count} | {escaped} |')
