@@ -18,6 +18,24 @@ std::vector<std::string> dataLines(const std::string& file) {
   while (std::getline(input, line)) if (!line.empty() && !line.starts_with('#')) result.push_back(line);
   return result;
 }
+// Revision 1 snapshots discarded the definitions of an overapproximation of
+// native dependencies. Retain those old unknowns until an authentic recapture;
+// the audit comments never supply compiler definitions or new native facts.
+std::set<std::string, std::less<>> retiredNativeNames(const CompilerIdentity& compiler) {
+  std::set<std::string, std::less<>> result;
+  if (compiler.family != CompilerFamily::gcc) return result;
+  const auto& files = embeddedProfileFiles();
+  const auto it = files.find("native/" + key(compiler) + "-x86.txt");
+  if (it == files.end()) return result;
+  std::istringstream input(it->second); std::string line;
+  constexpr std::string_view prefix = "# baseline-fixed ";
+  while (std::getline(input, line)) if (line.starts_with(prefix)) {
+    auto name = line.substr(prefix.size());
+    name = name.substr(0, name.find(' '));
+    result.insert(std::move(name));
+  }
+  return result;
+}
 FactOrigin origin(const std::string& text) {
   if (text == "compiler-builtin") return FactOrigin::compilerBuiltin;
   if (text == "startup-header") return FactOrigin::startupHeader;
@@ -158,6 +176,7 @@ Result<bool> parseProfileSnapshot(Profile& p, std::string_view text) {
     std::map<std::string, bool> probes;
     const auto builtins = specialBuiltins(p.compiler);
     const auto native = nativeDependencies(p.compiler);
+    const auto retiredNative = retiredNativeNames(p.compiler);
     bool header = true;
     std::istringstream input{std::string(text)}; std::string line;
     std::size_t number = 0;
@@ -187,7 +206,8 @@ Result<bool> parseProfileSnapshot(Profile& p, std::string_view text) {
         auto source = origin(match[3]);
         const auto name = match[1].str();
         if (source == FactOrigin::specialBuiltin && !builtins.contains(name)) fail("unregistered special builtin");
-        if (source == FactOrigin::nativeModel && !native.contains(name)) fail("name outside native model");
+        if (source == FactOrigin::nativeModel && !native.contains(name) &&
+            !(match[2] == "unknown" && retiredNative.contains(name))) fail("name outside native model");
         insert(name, {match[2] == "undefined" ? MacroState::undefined : match[2] == "defined-unknown" ? MacroState::definedUnknown : MacroState::unknown, {}, {source}});
         continue;
       }

@@ -207,6 +207,26 @@ From an independent review of the first version:
 - Verified locally: Release build (-j1), 11 CTest suites, ci/profiles, ci/drift and
   ci/matrix Python tests. Coverage: `ci/profiles/test_link_audit.py`, the audited
   library tests in `tests/unit/validate_test.cpp`; policy: design §4.1.
+
+## Native model: x86-64 baseline (A21, 2026-12-28, PR 4 step 1)
+
+User decision 2026-12-28: under `-march=native`, the judge's x86-64 CPU has the
+x86-64 baseline ISA, superseding the 2026-11-17 "SSE baseline stays in the model".
+- Source audit (GCC 13.2/14.2/15.2): 97/112/98 names are baseline-fixed and leave
+  the model (232/264/265 remain), each with a source chain in
+  [`reviews/2026-12-28-native-baseline-audit.md`](reviews/2026-12-28-native-baseline-audit.md).
+  Among them: default new alignment 16, atomic lock-free values, `__FLT_EVAL_METHOD__` 0,
+  extended float types and both interference sizes (64). Still varying: optional ISA
+  and FMA macros, CX16, `__BIGGEST_ALIGNMENT__`, `__FLT_EVAL_METHOD_TS_18661_3__`.
+- libstdc++ use sites of the remaining names:
+  [`reviews/2026-12-28-native-header-audit.md`](reviews/2026-12-28-native-header-audit.md).
+  The remaining library hazards are experimental SIMD and the SSE3 GNU
+  normal-distribution `__generate`. The report ends with the gate's exclusion list.
+- Existing snapshots keep these names `unknown` (the loader accepts retired
+  names only as unknown) until profiles CI recaptures timus and library-checker
+  with their exact toolchains.
+- **Next:** the native pruning gate (step 2), then the recapture.
+
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,

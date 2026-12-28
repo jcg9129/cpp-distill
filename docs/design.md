@@ -83,7 +83,7 @@ standard-header list; libraries other than `-lm`, `-lpthread`, `-lstdc++`
 (external code can call into user code, R4-K), except profile libraries covered
 by a link audit (§4.1).
 
-### 1.3 Trust assumptions (user, amended through 2026-11-18)
+### 1.3 Trust assumptions (user, amended through 2026-12-28)
 
 Some judge facts can't be proved from the user's machine. The design relies on
 these, and only these; the report lists each one an output depended on, and
@@ -261,6 +261,17 @@ these, and only these; the report lists each one an output depended on, and
   `--no-assume=uninstantiated-bodies` keeps every body. Raw and flat artifacts
   are unchanged. Proposal and review:
   [`reviews/2026-12-04-uninstantiated-bodies.md`](reviews/2026-12-04-uninstantiated-bodies.md).
+
+- **A21 (`x86-64-baseline`)** (user, 2026-12-28) The judge's x86-64 CPU
+  provides the psABI x86-64 level 1 ISA: CMOV, CX8, FPU, FXSR, MMX, OSFXSR,
+  SCE, SSE and SSE2. The target triple fixes the TARGET_64BIT ABI. This
+  supersedes the 2026-11-17 decision to keep the SSE baseline unknown because
+  a VM can mask its CPUID bits. Other detectable CPUID bits, cache parameters
+  and tuning remain unconstrained; CX16 and SSE3 are not baseline features.
+  Only GCC source proofs for every successful `-march=native` outcome under
+  this assumption can remove a name from the native dependency model.
+  The model's audited CPU-independent section records those proofs and values;
+  explicit command options still determine the ordinary snapshot state.
 
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
@@ -652,13 +663,13 @@ a complete registry entry makes the profile approximate.
 
 **Host-dependent options** (`-march=native`, `-mtune=native`, `-mcpu=native`;
 P1-3, P2-4). Their effect is modelled by an audited, versioned **native
-dependency model**: every macro the compiler can derive from the CPU it runs
-on, from its target code (`gcc/config/i386/i386-c.cc` for x86: ISA feature
+dependency model**: macros whose states can vary with the CPU it runs
+on, audited from its target code (`gcc/config/i386/i386-c.cc` for x86: ISA feature
 macros, `__tune_*`, CPU-name macros) and its common code
-(`c-family/c-cppbuiltin.cc`: `__FP_FAST_FMA*`, `__GCC_DESTRUCTIVE_SIZE`,
-`__GCC_CONSTRUCTIVE_SIZE`, …). The configurations a native option allows are
-the CPUID feature masks and cache parameters the driver can detect, not the
-named `-march=` values: the driver enables ISA options no named CPU carries
+(`c-family/c-cppbuiltin.cc`: `__FP_FAST_FMA*` and floating-point facts;
+its interference-size parameters are also checked). The configurations a native
+option allows are the CPUID feature masks and cache parameters the driver can
+detect, not the named `-march=` values: the driver enables ISA options no named CPU carries
 (`-mshstk`, `-mrtm`, …) and passes measured cache sizes. Every model name is
 therefore *unknown* under a native option, unless a command macro operation
 (`-D`/`-U`, applied after the target's builtins) fixes it on every CPU; those
@@ -666,9 +677,20 @@ names take the joined state (absent everywhere *undefined*, one definition
 known, differing definitions *defined, definition unknown*, otherwise
 *unknown*). `-mtune=native` alone varies only tuning-derived macros. Names the
 source audit shows depend only on ABI options or nothing, listed in the model
-file header, are outside the model and keep their snapshot state. The x86-64
-SSE baseline stays in the model because CPUID bits can be masked
-(2026-11-17, user). The regression sweep over the compiler's `-march=` values
+file header, are outside the model and keep their snapshot state. Under A21,
+the GCC 13.2/14.2/15.2 source audit also excludes the x86-64 baseline and its
+proved consequences, including scalar atomics, default new alignment,
+extended-float availability and `__FLT_EVAL_METHOD__`. The TS evaluation
+method and biggest alignment still vary. Both interference-size macros are
+explicitly defaulted to 64 by these x86 backends, independently of native
+cache detection. The [baseline audit](reviews/2026-12-28-native-baseline-audit.md)
+records every original model name and the exact per-version evidence.
+Audit revision 2 keeps the two-column row format; comments are not macro facts.
+Older authentic snapshots may retain *unknown* native records for retired
+names, preserving their conservative state and diagnostic probe markers until
+CI recaptures them. Known/defined-unknown/undefined native records outside the
+reduced model still fail closed. No captured definition is reconstructed.
+The regression sweep over the compiler's `-march=` values
 plus the native run already fails a snapshot if a name outside the model
 varies; it never supplies states (fixed 2026-11-17 after the AtCoder
 probe found `__SHSTK__` defined on a runner while the sweep-based snapshot
