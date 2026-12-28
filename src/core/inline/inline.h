@@ -33,8 +33,9 @@ std::string onceGuardName(FileIdentity, std::uint64_t salt = 0);
 struct InlineOptions {
   std::optional<std::chrono::steady_clock::time_point> deadline;
   std::size_t maxIncludeDepth = 200, maxOutputBytes = 64 * 1024 * 1024;
-  // Later uncertain copies become guarded errors rather than unbounded text.
-  std::size_t maxOnceExpansions = 16;
+  // Once repeated #pragma once copies reach this many bytes, later repeated
+  // sites with an uncertain guard become guarded errors, not more text.
+  std::size_t maxRepeatedOnceBytes = 16 * 1024 * 1024;
   NameLists names;
   std::vector<std::string> libraries;
 };

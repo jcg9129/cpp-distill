@@ -275,6 +275,34 @@ changed, each to its baseline-fixed value or to absent (40 definitions per profi
 MinGW `__code_model_medium__ 1`). The resolver regression now checks that the
 recaptured profiles know these names (e.g. `__SIZEOF_FLOAT80__`).
 
+## Once stubs after opaque headers replace the copy limit (2026-12-28)
+
+- Regression from #197: the Codeforces atl sweep at 68ab30e (run 52294410646,
+  MinGW GCC 14.2) failed 23 examples with the expansion-limit `#error`. Twelve
+  had passed before #197; the other 11 had hit the output limit.
+  Reproduced on Linux with a found fake `<intrin.h>` and MinGW-like `-D/-U`.
+  In crt-quick, with no limit, `assert.hpp` has 31 copies, 28 inside user
+  conditionals. The first reached copy is the 19th, so with the limit of 16,
+  3 stubs were reached. All 12 examples reproduce it locally (2–18 reached stubs).
+- Fix (design §4.4): a second fact set records that a generated wrapper for
+  the file was already processed on every path. Found non-standard headers do
+  not clear it. Such sites become `#ifndef G` / `#error` / `#endif` stubs,
+  which are sound without any fact. The per-file limit of 16 copies is
+  replaced by a 16 MiB budget for repeated once copies
+  (`InlineOptions::maxRepeatedOnceBytes`). No protocol or report change.
+- After (Linux, fake MinGW system dir): all 23 examples flatten, raw
+  118–480 KB. At most 3 copies per header, and no stub is reached in
+  MinGW-like `-E`. Original and raw `-E -P` tokens are identical under the
+  MinGW-like and native Linux macros. convolution-quick (270 MB before #197,
+  2.2 MB with it) is now 251 KB.
+  Host `-fsyntax-only` with the MinGW-like macros fails identically for the
+  original and raw sources in 16 of the 24 checks, in aarch64 libstdc++
+  `atomic_wait.h`. Native Linux `-fsyntax-only` of every raw file passes.
+- Tests: atl-pattern regression (24 skipped `_MSC_VER` copies with found
+  `<intrin.h>`, and 24 copies in separate skipped groups); conditional
+  Fibonacci DAG bounded by the budget, unbounded run hits the output limit.
+  Windows confirmation is the next Codeforces/Timus atl sweep.
+
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,
