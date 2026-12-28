@@ -40,8 +40,14 @@ struct Engine {
   std::set<std::string, std::less<>> identifiers, undefined;
   std::map<FileIdentity, std::string> onceNames;
   using OnceSet = std::set<FileIdentity>;
-  OnceSet knownOnce, seenOnce;
-  std::map<FileIdentity, std::size_t> onceExpansions;
+  // knownOnce: the generated guard is certainly defined here (elide).
+  // reachedOnce: on every path a generated wrapper for the file was processed,
+  // so the guard was defined; only system headers outside the standard list
+  // may have changed it since. Such sites get a checked stub, not a copy.
+  OnceSet knownOnce, reachedOnce, seenOnce;
+  // Bytes of repeated (non-first) once copies, counted at the outermost one.
+  std::size_t repeatedOnceBytes = 0;
+  std::optional<std::size_t> repeatedOnceStart;
   struct Frame { std::size_t node, position; std::optional<std::size_t> guardEpoch; };
   std::vector<Frame> stack;
   std::size_t unsafeIncludes = 0, onceUnsafeIncludes = 0;
@@ -257,6 +263,9 @@ struct Engine {
     }
     return false;
   }
+  std::size_t repeatedBytes() const {
+    return repeatedOnceBytes + (repeatedOnceStart ? result.text.size() - *repeatedOnceStart : 0);
+  }
   static void intersect(OnceSet& a, const OnceSet& b) {
     std::erase_if(a, [&](const auto& identity) { return !b.contains(identity); });
   }
@@ -270,13 +279,27 @@ struct Engine {
       for (const char* a : {"A1", "A2", "A3"}) result.assumptions.insert(a);
       append("\n"); return;
     }
-    if (n.once && onceExpansions[n.info.identity] >= options.maxOnceExpansions) {
-      // Opaque system includes can repeatedly invalidate every once fact.
-      // Bound textual expansion without assuming their macro effects away:
-      // this replacement succeeds only when the omitted body would be skipped.
-      // Otherwise the mandatory raw build rejects it, rather than accepting
-      // an incomplete translation unit. Keep the check in unchecked branches
-      // too, so different judge-side effects fail closed there.
+    if (n.once && reachedOnce.contains(n.info.identity)) {
+      // The guard can be undefined here only through an opaque system header
+      // (distill names it; user text never spells it). The original wrapper
+      // would skip the body whenever the guard is defined, so this stub has
+      // the same effect, or fails compilation instead of dropping the body.
+      // Either way the guard is defined after it in a compiling TU.
+      marker(n, 1);
+      append("#ifndef " + n.guard + "\n"
+             "#error distill: generated pragma-once guard undefined after a non-standard system header\n"
+             "#endif\n");
+      presumed.directive("endif");
+      knownOnce.insert(n.info.identity);
+      return;
+    }
+    if (n.once && seenOnce.contains(n.info.identity) && repeatedBytes() >= options.maxRepeatedOnceBytes) {
+      // Facts lost at conditional joins can still re-expand an include DAG.
+      // Bound the repeated text: this replacement succeeds only when the
+      // omitted body would be skipped. Otherwise the mandatory raw build
+      // rejects it, rather than accepting an incomplete translation unit.
+      // Keep the check in unchecked branches too, so different judge-side
+      // effects fail closed there.
       marker(n, 1);
       append("#ifndef " + n.guard + "\n"
              "#error distill: pragma-once expansion limit exceeded with undefined generated guard\n"
@@ -287,10 +310,15 @@ struct Engine {
     if (stack.size() >= options.maxIncludeDepth) throw Error{n.info.fileName + ":1: include depth limit exceeded"};
     // If this guard may already be defined, its body may be skipped. Do not
     // export new facts learned only inside that body to the caller.
-    std::optional<OnceSet> onceEntry;
-    if (n.once && (!seenOnce.insert(n.info.identity).second || onceUnsafeIncludes)) onceEntry = knownOnce;
+    // A first copy can be skipped only if an opaque header defined the
+    // guard; reachedOnce tolerates that, because its stubs are checked.
+    std::optional<OnceSet> onceEntry, reachedEntry;
+    const bool firstCopy = n.once && seenOnce.insert(n.info.identity).second;
+    if (n.once && (!firstCopy || onceUnsafeIncludes)) onceEntry = knownOnce;
+    if (n.once && !firstCopy) reachedEntry = reachedOnce;
     ++n.info.times;
-    if (n.once) ++onceExpansions[n.info.identity];
+    const bool outermostRepeat = n.once && !firstCopy && !repeatedOnceStart;
+    if (outermostRepeat) repeatedOnceStart = result.text.size();
     stack.push_back({id, 0, {}});
     if (n.once) {
       result.assumptions.insert("A3");
@@ -300,16 +328,18 @@ struct Engine {
       newline(); append("#ifndef " + n.guard + "\n#define " + n.guard + "\n"); presumed.directive("ifndef");
       stack.back().guardEpoch = unsafeIncludes;
       if (!macroStackName && !result.flags.pragmaOperator &&
-          options.names.protectedUserMacro(n.guard, options.libraries)) knownOnce.insert(n.info.identity);
+          options.names.protectedUserMacro(n.guard, options.libraries)) {
+        knownOnce.insert(n.info.identity); reachedOnce.insert(n.info.identity);
+      }
     }
     marker(n, 1);
     struct Group {
-      OnceSet entry;
-      std::optional<OnceSet> alternatives;
+      OnceSet entry, reachedEntry;
+      std::optional<OnceSet> alternatives, reachedAlternatives;
       bool hadElse = false;
-      void merge(const OnceSet& branch) {
-        if (alternatives) intersect(*alternatives, branch);
-        else alternatives = branch;
+      void merge(const OnceSet& branch, const OnceSet& reached) {
+        if (alternatives) { intersect(*alternatives, branch); intersect(*reachedAlternatives, reached); }
+        else { alternatives = branch; reachedAlternatives = reached; }
       }
     };
     std::vector<Group> groups;
@@ -318,16 +348,17 @@ struct Engine {
       const auto& l = n.scan.lines[i];
       if (l.directive) {
         const auto& name = l.directive->name;
-        if (beginsGroup(name)) groups.push_back({knownOnce, {}, false});
+        if (beginsGroup(name)) groups.push_back({knownOnce, reachedOnce, {}, {}, false});
         else if (name == "elif" || name == "elifdef" || name == "elifndef" || name == "else") {
           auto& group = groups.back();
-          group.merge(knownOnce); knownOnce = group.entry;
+          group.merge(knownOnce, reachedOnce); knownOnce = group.entry; reachedOnce = group.reachedEntry;
           if (name == "else") group.hadElse = true;
         } else if (name == "endif") {
           auto& group = groups.back();
-          group.merge(knownOnce);
-          if (!group.hadElse) group.merge(group.entry);
-          knownOnce = std::move(*group.alternatives); groups.pop_back();
+          group.merge(knownOnce, reachedOnce);
+          if (!group.hadElse) group.merge(group.entry, group.reachedEntry);
+          knownOnce = std::move(*group.alternatives); reachedOnce = std::move(*group.reachedAlternatives);
+          groups.pop_back();
         }
       }
       stack.back().position = i;
@@ -343,6 +374,7 @@ struct Engine {
           ++unsafeIncludes;
           // An unavailable angle header can only occur on skipped paths in a
           // compiling TU. It has no macro effects (e.g. <intrin.h> on GCC).
+          // A found one keeps reachedOnce: later sites are checked stubs.
           if (e.lookup.found) { ++onceUnsafeIncludes; knownOnce.clear(); }
         }
       }
@@ -370,6 +402,12 @@ struct Engine {
       intersect(knownOnce, *onceEntry);
       if (ownGuard) knownOnce.insert(n.info.identity);
     }
+    if (reachedEntry) {
+      const bool ownGuard = reachedOnce.contains(n.info.identity);
+      intersect(reachedOnce, *reachedEntry);
+      if (ownGuard) reachedOnce.insert(n.info.identity);
+    }
+    if (outermostRepeat) { repeatedOnceBytes = repeatedBytes(); repeatedOnceStart.reset(); }
     stack.pop_back();
   }
   InlineResult run() {

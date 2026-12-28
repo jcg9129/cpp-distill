@@ -1381,25 +1381,46 @@ Textual substitution, not preprocessing:
   skipped generated guard cannot export new nested include facts. This
   avoids expanding once include DAGs into exponential output trees before
   the resolver can remove dead copies.
-  Opaque headers can nevertheless invalidate these facts repeatedly, including
-  when their includes appear in conditionals that the text inliner does not
-  evaluate. To bound that case, the inliner emits at most 16 full copies of a
-  once file per identity (`InlineOptions::maxOnceExpansions`). At subsequent
-  uncertain sites it emits `#ifndef G`, `#error` with an expansion-limit
-  diagnostic, and `#endif`, rather than another copy of the guarded body.
-  **Soundness:** if `G` is defined at that site, the original generated wrapper
-  would skip its entire body, so the replacement has the same effect. If `G`
-  is undefined, the replacement fails compilation; it never silently drops a
-  body that would execute. The mandatory raw preprocessing/build checks reject
-  that input before any artifact is written. Checks on unknown paths remain in
-  raw/flat unless the resolver proves them dead, so different judge-side macro
-  effects also produce an explicit compilation error. This adds a supported-input
-  bound: a required copy reached only after the budget is exhausted is rejected,
-  even if the original program compiles. It adds no trust assumption and does
-  not use A14. Invalidation by found non-standard headers, conditional joins,
-  possibly skipped bodies, macro-stack protections and recursion checks are
-  unchanged. The budget is shared by aliases of the same identity; guard checks,
-  markers and ordinary unguarded includes still count against the output limit.
+  Opaque headers can nevertheless invalidate these facts repeatedly,
+  including when their includes appear in conditionals that the text inliner
+  does not evaluate (atl includes MinGW's found `<intrin.h>` under
+  `_MSC_VER`). Invalidation therefore only stops elision. A second fact set
+  records that on every path a generated wrapper for the file was already
+  processed, so its guard `G` was defined at some point. It follows the same
+  joins, macro-stack and name protections, and a possibly skipped body (a
+  repeated copy) does not export new facts. Found non-standard system headers
+  do not clear it: once `G` has been defined, only such a header could
+  undefine it, because user text never spells generated names and A2 covers
+  the standard headers. A site with this fact and without the elision fact
+  becomes `#ifndef G`, `#error` (generated guard undefined after a
+  non-standard system header), `#endif`.
+  As a last bound, repeated copies (a once file's second and later copies)
+  may total at most 16 MiB (`InlineOptions::maxRepeatedOnceBytes`, counted
+  at the outermost repeated copy). After that, a repeated site without either
+  fact gets the same stub with an expansion-limit diagnostic. First copies are
+  always emitted. The 64 MiB output limit still applies.
+  **Soundness:** both stubs rely on the same argument, which needs no fact.
+  If `G` is defined at the site, the original generated wrapper would skip
+  its entire body, so the stub has the same effect. If `G` is undefined, the
+  stub fails compilation; it never silently drops a body that would execute.
+  After a stub, `G` is defined on every path that still compiles, so the
+  elision fact holds again. The facts above only decide where a stub goes, so
+  that it is not reached with `G` undefined. With the wrapper fact that takes
+  a found non-standard header that undefines or predefines a distill-generated
+  name. The original `#pragma once` file would not be read again either way.
+  The mandatory raw preprocessing/build checks reject such input before any
+  artifact is written. Checks on unknown paths remain in raw/flat unless the
+  resolver proves them dead, so different judge-side macro effects also
+  produce an explicit compilation error. Neither stub adds a trust assumption
+  or uses A14; the elisions they enable record A1–A3 as before.
+  Supported-input bounds: a required copy reached after the 16 MiB budget is
+  exhausted is rejected, even if the original program compiles. The same
+  holds where a non-standard system header changes a generated guard.
+  The budget replaces a per-file limit of 16 copies (2026-12-28), which counted
+  copies in branches that GCC skips. atl's first 18 copies of `assert.hpp` on
+  MinGW were of that kind, so the first reached site became a failing `#error`.
+  Guard checks, markers and ordinary unguarded includes still count against
+  the output limit.
 - **Line numbers are always preserved** (R4-G): `#line` markers are emitted
   wherever a step changes line numbering (start and end of every splice,
   every resolved directive, every deletion), and the renderer (§4.8)

@@ -5,6 +5,7 @@
 #include "core/validate/preprocess.h"
 #include "evaluate.h"
 #include <algorithm>
+#include <limits>
 using namespace distill;
 namespace {
 struct Fixture {
@@ -24,9 +25,11 @@ struct Fixture {
     return run(options);
   }
 };
-ProcessResult preprocess(const Fixture& f, const std::filesystem::path& compiler, const char* file) {
+ProcessResult preprocess(const Fixture& f, const std::filesystem::path& compiler, const char* file,
+                         std::vector<std::string> extra = {}) {
   ProcessSpec spec; spec.cwd = f.temp.path;
   spec.argv = {pathToUtf8(compiler), "-E", "-isystem", "sys", file};
+  spec.argv.insert(spec.argv.end(), extra.begin(), extra.end());
   auto r = runProcess(spec);
   if (!r.ok()) throw std::runtime_error(r.error().message);
   CHECK(!r.value().timedOut && !r.value().stdoutTruncated && !r.value().stderrTruncated);
@@ -114,13 +117,15 @@ TEST(inline_once_dag_with_found_intrin_is_bounded) {
     header += "int value" + std::to_string(i) + ";\n";
     f.temp.write("h" + std::to_string(i) + ".h", header);
   }
-  InlineOptions options; options.maxOutputBytes = 4096; options.maxOnceExpansions = 2;
+  InlineOptions options; options.maxOutputBytes = 4096;
   options.names.extensions = {{"fixture", {"FIXTURE_EXTENSION"}}};
   const auto r = f.run(options); CHECK(r.ok());
   if (!r.ok()) return;
   CHECK_EQ(r.value().userFiles.size(), 8u);
-  for (const auto& file : r.value().userFiles) CHECK(file.times <= options.maxOnceExpansions);
-  CHECK(r.value().text.find("#error distill: pragma-once expansion limit exceeded") != std::string::npos);
+  // Opaque headers invalidate elision only: repeated sites become checked stubs.
+  for (const auto& file : r.value().userFiles) CHECK_EQ(file.times, 1u);
+  CHECK(r.value().text.find("#error distill: generated pragma-once guard undefined") != std::string::npos);
+  CHECK(r.value().text.find("expansion limit exceeded") == std::string::npos);
   if (const auto gcc = testing::testGcc()) {
     f.temp.write("raw.cpp", r.value().text);
     const auto original = preprocess(f, *gcc, "main.cpp"), bounded = preprocess(f, *gcc, "raw.cpp");
@@ -128,7 +133,7 @@ TEST(inline_once_dag_with_found_intrin_is_bounded) {
     CHECK(comparePreprocessed(original.stdoutText, bounded.stdoutText).ok());
   }
 }
-TEST(inline_once_expansion_limit_checks_actual_guard_state) {
+TEST(inline_once_stub_after_opaque_header_checks_actual_guard_state) {
   const auto gcc = testing::testGcc();
   if (!gcc) throw test::Skip{"GCC unavailable"};
   Fixture f({"-isystem", "sys"});
@@ -138,8 +143,7 @@ TEST(inline_once_expansion_limit_checks_actual_guard_state) {
   const auto guard = onceGuardName(fileIdentity(f.temp.path / "a.h").value());
   for (const auto& effects : {std::string("// no effects\n"), "#undef " + guard + "\n"}) {
     f.temp.write("sys/vendor.h", effects);
-    InlineOptions options; options.maxOnceExpansions = 1;
-    const auto r = f.run(options); CHECK(r.ok());
+    const auto r = f.run(); CHECK(r.ok());
     if (!r.ok()) continue;
     // Both spellings share the same expansion budget.
     CHECK_EQ(r.value().userFiles[1].times, 1u);
@@ -152,19 +156,85 @@ TEST(inline_once_expansion_limit_checks_actual_guard_state) {
     CHECK(flat.ok());
     if (!flat.ok()) continue;
     // Unknown system effects must keep the compiler check through resolution.
-    CHECK(flat.value().text.find("#error distill: pragma-once expansion limit exceeded") != std::string::npos);
+    CHECK(flat.value().text.find("#error distill: generated pragma-once guard undefined") != std::string::npos);
     f.temp.write("flat.cpp", flat.value().text);
     const auto resolved = preprocess(f, *gcc, "flat.cpp");
     if (effects.starts_with("#undef")) {
       CHECK(bounded.exitCode != 0);
-      CHECK(bounded.stderrText.find("pragma-once expansion limit exceeded") != std::string::npos);
+      CHECK(bounded.stderrText.find("generated pragma-once guard undefined") != std::string::npos);
       CHECK(resolved.exitCode != 0);
-      CHECK(resolved.stderrText.find("pragma-once expansion limit exceeded") != std::string::npos);
+      CHECK(resolved.stderrText.find("generated pragma-once guard undefined") != std::string::npos);
     } else {
       CHECK_EQ(bounded.exitCode, 0);
       CHECK(comparePreprocessed(original.stdoutText, bounded.stdoutText).ok());
       CHECK_EQ(resolved.exitCode, 0);
       CHECK(comparePreprocessed(original.stdoutText, resolved.stdoutText).ok());
+    }
+  }
+}
+TEST(inline_once_copies_in_skipped_branches_need_no_expansion_budget) {
+  // atl on MinGW: <intrin.h> is found but only included under _MSC_VER, and
+  // the first copies of a shared once header sit in branches GCC skips. With
+  // a 16-copy limit per header the reached copy below became a failing #error.
+  const auto gcc = testing::testGcc();
+  for (const bool opaque : {true, false}) {
+    Fixture f({"-isystem", "sys"});
+    std::filesystem::create_directory(f.temp.path / "sys");
+    f.temp.write("sys/intrin.h", "// Found even when the MSVC branch is inactive.\n");
+    f.temp.write("check.h", "#pragma once\ninline int checked(int x) { return x; }\n");
+    f.temp.write("user.h", "#pragma once\n#include \"check.h\"\n");
+    std::string main = opaque ? "#if defined(_MSC_VER)\n" : "";
+    for (unsigned i = 0; i < 24; ++i) {
+      const auto name = "h" + std::to_string(i) + ".h";
+      // Without an opaque header, each copy sits in its own skipped group.
+      if (opaque) main += "#include \"" + name + "\"\n";
+      else main += "#ifdef DISTILL_TEST_UNDEFINED\n#include \"" + name + "\"\n#endif\n";
+      f.temp.write(name, "#pragma once\n#include \"check.h\"\n#if defined(_MSC_VER)\n#include <intrin.h>\n#endif\n"
+                         "int value" + std::to_string(i) + ";\n");
+    }
+    if (opaque) main += "#endif\n";
+    main += "#include \"user.h\"\nint main() { return checked(0); }\n";
+    f.temp.write("main.cpp", main);
+    const auto r = f.run(); CHECK(r.ok());
+    if (!r.ok()) continue;
+    std::size_t copies = 0;
+    for (const auto& file : r.value().userFiles) if (file.fileName == "check.h") copies += file.times;
+    // Copies in skipped branches only defeat elision; the stub needs a reached wrapper.
+    CHECK_EQ(copies, opaque ? 2u : 25u);
+    CHECK(r.value().text.find("expansion limit exceeded") == std::string::npos);
+    if (!gcc) continue;
+    f.temp.write("raw.cpp", r.value().text);
+    const auto original = preprocess(f, *gcc, "main.cpp"), flattened = preprocess(f, *gcc, "raw.cpp");
+    CHECK_EQ(original.exitCode, 0); CHECK_EQ(flattened.exitCode, 0);
+    CHECK(comparePreprocessed(original.stdoutText, flattened.stdoutText).ok());
+  }
+}
+TEST(inline_once_repeated_copy_budget_bounds_conditional_dag) {
+  Fixture f;
+  f.temp.write("main.cpp", "#include \"h19.h\"\n");
+  for (unsigned i = 0; i <= 19; ++i) {
+    std::string header = "#pragma once\n";
+    // Facts do not survive the joins, so the Fibonacci DAG re-expands.
+    if (i) header += "#ifdef X\n#include \"h" + std::to_string(i - 1) + ".h\"\n#endif\n";
+    if (i > 1) header += "#ifdef X\n#include \"h" + std::to_string(i - 2) + ".h\"\n#endif\n";
+    header += "int value" + std::to_string(i) + ";\n";
+    f.temp.write("h" + std::to_string(i) + ".h", header);
+  }
+  InlineOptions options; options.maxOutputBytes = 256 * 1024; options.maxRepeatedOnceBytes = 16 * 1024;
+  options.names.extensions = {{"fixture", {"FIXTURE_EXTENSION"}}};
+  const auto r = f.run(options); CHECK(r.ok());
+  if (!r.ok()) return;
+  CHECK(r.value().text.find("#error distill: pragma-once expansion limit exceeded") != std::string::npos);
+  CHECK(r.value().text.size() < 64 * 1024);
+  options.maxRepeatedOnceBytes = std::numeric_limits<std::size_t>::max();
+  const auto unbounded = f.run(options); CHECK(!unbounded.ok());
+  if (!unbounded.ok()) CHECK(unbounded.error().message.find("output size limit exceeded") != std::string::npos);
+  if (const auto gcc = testing::testGcc()) {
+    f.temp.write("raw.cpp", r.value().text);
+    for (const auto& defines : {std::vector<std::string>{}, std::vector<std::string>{"-DX"}}) {
+      const auto original = preprocess(f, *gcc, "main.cpp", defines), bounded = preprocess(f, *gcc, "raw.cpp", defines);
+      CHECK_EQ(original.exitCode, 0); CHECK_EQ(bounded.exitCode, 0);
+      CHECK(comparePreprocessed(original.stdoutText, bounded.stdoutText).ok());
     }
   }
 }
@@ -258,12 +328,18 @@ TEST(inline_once_unknown_system_include_invalidates_facts) {
   f.temp.write("a.h", "#pragma once\n#include \"b.h\"\nint outer;\n");
   f.temp.write("b.h", "#pragma once\nint inner;\n");
   // vendor.h could undef b.h's generated guard while leaving a.h's guard
-  // defined. The second a.h body may then be skipped, so its nested b.h
-  // cannot establish a fact that suppresses the final include.
+  // defined, so neither later site may be elided. Both wrappers were reached,
+  // so each later site is a checked stub, not another copy: it compiles only
+  // when the guard is still defined.
   const auto r = f.run(); CHECK(r.ok());
   if (!r.ok()) return;
-  CHECK_EQ(r.value().userFiles[1].times, 2u);
-  CHECK_EQ(r.value().userFiles[2].times, 3u);
+  CHECK_EQ(r.value().userFiles[1].times, 1u);
+  CHECK_EQ(r.value().userFiles[2].times, 1u);
+  const auto& text = r.value().text;
+  std::size_t stubs = 0;
+  for (auto at = text.find("generated pragma-once guard undefined"); at != std::string::npos;
+       at = text.find("generated pragma-once guard undefined", at + 1)) ++stubs;
+  CHECK_EQ(stubs, 2u);
 }
 TEST(inline_once_missing_system_include_does_not_poison_dag) {
   Fixture f;
