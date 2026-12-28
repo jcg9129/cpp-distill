@@ -916,7 +916,7 @@ TEST(resolve_library_reproduced_profile_identity_and_own_snapshot) {
   CHECK_EQ(r.decisions[0].decision, Decision::trueValue);
 }
 
-TEST(resolve_retired_native_snapshot_names_stay_unknown_until_recapture) {
+TEST(resolve_recaptured_native_snapshots_know_baseline_fixed_names) {
   Fake evaluator;
   for (const auto* name : {"timus-gcc13-cpp23", "library-checker-gcc15-cpp23"}) {
     auto loaded = lookupProfile(name); CHECK(loaded.ok()); if (!loaded.ok()) continue;
@@ -935,9 +935,8 @@ TEST(resolve_retired_native_snapshot_names_stay_unknown_until_recapture) {
     CHECK(after.unknownInUserCode);
     CHECK_EQ(p.initialState("__GCC_ATOMIC_INT_LOCK_FREE").state,MacroState::unknown);
     const auto sizes = "#if __SIZEOF_FLOAT80__ == 16\nint yes;\n#else\nint no;\n#endif\n";
-    CHECK_EQ(p.initialState("__SIZEOF_FLOAT80__").state,MacroState::unknown);
-    CHECK(resolve(sizes,evaluator,options).unknownInUserCode);
-    p.snapshotFacts["__SIZEOF_FLOAT80__"] = {MacroState::known,Macro{false,{},false,"16"},{FactOrigin::compilerBuiltin}};
+    // Recaptured snapshots (2026-12-28) store the baseline-fixed value.
+    CHECK_EQ(p.initialState("__SIZEOF_FLOAT80__").state,MacroState::known);
     after = resolve(sizes,evaluator,options);
     CHECK(!after.unknownInUserCode); CHECK(after.text.find("#if") == std::string::npos);
     CHECK(after.text.find("int yes;") != std::string::npos); CHECK(after.text.find("int no;") == std::string::npos);

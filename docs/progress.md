@@ -272,7 +272,8 @@ Snapshots recaptured in profile CI (L1c run 52301449710) and imported:
 `timus-gcc13-cpp23` and `library-checker-gcc15-cpp23` predefined and probe
 expectations. Diff checked: only `unknown native-model` states of retired names
 changed, each to its baseline-fixed value or to absent (40 definitions per profile;
-MinGW `__code_model_medium__ 1`).
+MinGW `__code_model_medium__ 1`). The resolver regression now checks that the
+recaptured profiles know these names (e.g. `__SIZEOF_FLOAT80__`).
 
 ## D1 findings (2026-11-15)
 
