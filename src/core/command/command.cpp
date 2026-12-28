@@ -146,7 +146,7 @@ Result<CompileCommand> parse(std::vector<std::string> argv, std::filesystem::pat
         if (oneOf(word, {"-m32", "-m64", "-funsigned-char", "-fsigned-char", "-fshort-wchar", "-fno-exceptions", "-fno-rtti", "-fmodules", "-fopenmp"}))
           arg.classification = Class::modelled;
         else if (oneOf(word, {"-MD", "-MMD"})) arg.classification = Class::controlled;
-        else if (warning(word) || oneOf(word, {"-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Ofast", "-g", "-g0", "-g1", "-g2", "-g3", "-w", "-pedantic", "-pedantic-errors", "-pthread", "-static", "-static-libstdc++", "-static-libgcc", "-s", "-pipe"}))
+        else if (warning(word) || oneOf(word, {"-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Ofast", "-g", "-g0", "-g1", "-g2", "-g3", "-w", "-pedantic", "-pedantic-errors", "-pthread", "-static", "-static-libstdc++", "-static-libgcc", "-s", "-pipe", "-fno-strict-aliasing", "-fstrict-aliasing"}))
           arg.classification = Class::harmless;
       }
     }

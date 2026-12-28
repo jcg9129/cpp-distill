@@ -9,9 +9,8 @@ description = "Timus GCC 13.2.0, ISO C++23, Windows WinLibs UCRT POSIX SEH (appr
 triple = "x86_64-w64-mingw32"
 compiler = { family = "gcc", version = "13.2.0" }
 std = "c++23"
+# -fno-strict-aliasing is harmless: it changes only code-generation alias analysis.
 flags = ["-O2", "-fno-strict-aliasing", "-march=native", "-DONLINE_JUDGE"]
-# Unmodelled by core/command: changes optimization alias analysis, not preprocessing.
-inert = ["-fno-strict-aliasing"]
 link = ["-static", "-Wl,-s,--stack=67108864"]
 # Timus live probe, 2026-11-17, problem 1000, GCC 13.2 C++ option:
 # user submission; #pragma message values from the compilation-error log.

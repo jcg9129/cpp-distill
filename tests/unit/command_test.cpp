@@ -45,7 +45,7 @@ TEST(command_joined_separate_forms) {
   }
 }
 TEST(command_harmless_row) {
-  for (const auto* flag : {"-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Ofast", "-g", "-g0", "-g1", "-g2", "-g3", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wformat=2", "-Wc++20-compat", "-w", "-pedantic", "-pedantic-errors", "-pthread", "-static", "-static-libstdc++", "-static-libgcc", "-s", "-lm", "-lpthread", "-lstdc++", "-fdiagnostics-color=always", "-fmax-errors=2", "-pipe", "-fsanitize=address,undefined"})
+  for (const auto* flag : {"-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Ofast", "-g", "-g0", "-g1", "-g2", "-g3", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wformat=2", "-Wc++20-compat", "-w", "-pedantic", "-pedantic-errors", "-pthread", "-static", "-static-libstdc++", "-static-libgcc", "-s", "-lm", "-lpthread", "-lstdc++", "-fdiagnostics-color=always", "-fmax-errors=2", "-pipe", "-fsanitize=address,undefined", "-fno-strict-aliasing", "-fstrict-aliasing"})
     classified({flag}, Class::harmless);
   classified({"-l", "m"}, Class::harmless);
   CHECK(command({"-Wformat=2"}).pruningAllowed());
@@ -64,7 +64,7 @@ TEST(command_controlled_row) {
     classified(flags, Class::controlled);
 }
 TEST(command_rejected_row) {
-  for (const auto* flag : {"-c", "-S", "-E", "-include", "-includex", "-imacros", "-imacrosx", "-Wp,-include,x", "-Wp,anything", "-Xpreprocessor", "-Wl,-rpath,x", "-Xlinker", "-Wa,x", "-Xassembler", "-save-temps", "-save-temps=obj", "-B", "-Bpath", "--sysroot", "--sysroot=/x", "-isysroot", "-isysroot/x", "-M", "-MM"}) {
+  for (const auto* flag : {"-c", "-S", "-E", "-include", "-includex", "-imacros", "-imacrosx", "-Wp,-include,x", "-Wp,anything", "-Xpreprocessor", "-Wl,-rpath,x", "-Wl,-s,--stack=67108864", "-Wl,--stack=268435456", "-Wl,--as-needed", "-Xlinker", "-Wa,x", "-Xassembler", "-save-temps", "-save-temps=obj", "-B", "-Bpath", "--sysroot", "--sysroot=/x", "-isysroot", "-isysroot/x", "-M", "-MM"}) {
     auto parsed = parseCompileCommand({"g++", "main.cpp", flag}, std::filesystem::current_path());
     CHECK(!parsed.ok());
     CHECK(parsed.error().message.find(flag) != std::string::npos);

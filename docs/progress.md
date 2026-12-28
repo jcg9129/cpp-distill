@@ -139,6 +139,23 @@ maintenance run. #71–#79 were closed by the user on 2026-12-25. The repo
 token cannot write issues (`closeIssue`/`addComment` are refused), so closing
 stays with the user.
 
+## Profile link and strict-aliasing pruning options (2026-12-28)
+
+From the atl sweep at 68ab30e (judge compilers), first of the pruning-gate items:
+
+- Profile `link` options made only of `-Wl,` stripping (`-s`, `--strip-all`),
+  `--as-needed`/`--no-as-needed` and a decimal `--stack` are harmless for pruning.
+  Forced symbols (`-u`), archive controls and search paths (`-L`, `-R`, `-rpath`,
+  which can shadow harmless libraries) still disable it. Compile commands still
+  reject `-Wl,`; build argv is unchanged. Soundness: design.md §4.1.
+- `-f[no-]strict-aliasing` is harmless (code generation only); Timus drops its
+  `inert` entry, and only the digest framing of its probe expectations changes.
+  `library.cpp::harmlessFlag()` is unchanged (scan identities).
+- Pruning still needs the remaining blockers: Codeforces `-lstdc++exp` (audited
+  libraries, next), Timus `-march=native`.
+- Verified locally: build, 11 ctest suites, ci/profiles (84) and ci/drift (65)
+  Python tests; SDK-backed pruning suites run in CI. Codex review: no findings.
+
 ## MinGW once-DAG expansion bound (2026-12-28)
 
 - atl sweep at 68ab30e: 23 examples on each Windows profile (codeforces, timus)

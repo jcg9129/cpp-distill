@@ -713,10 +713,10 @@ g++ -x c++ -std=c++23 -O2 -fno-strict-aliasing -march=native -DONLINE_JUDGE -sta
 ```
 
 `timus-gcc13-cpp23` (alias `timus`) keeps the preprocessing argv in published
-order, separating the dialect and linker flags. The command classifier leaves
-`-fno-strict-aliasing` unmodelled; it changes optimization alias analysis rather
-than preprocessing, so it is explicitly documented in `inert`. The existing
-link schema accepts both `-static` and this `-Wl,` option. The profile selects
+order, separating the dialect and linker flags. The command classifier treats
+`-fno-strict-aliasing` as harmless because it changes only code-generation alias
+analysis. Both `-static` and this profile `-Wl,` option are harmless for pruning;
+the latter contains only stripping and a decimal stack size. The profile selects
 the same A1 inventories as Codeforces: `mingw-w64` and `libstdc++`.
 
 **Timus live probe, 2026-11-17:** user submission to problem 1000 with the

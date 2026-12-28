@@ -225,7 +225,7 @@ int run(int argc, char** argv) {
         write(shim, py.str()); std::filesystem::permissions(shim, std::filesystem::perms::owner_all);
         ScopedPath::set(pathToUtf8(cwd) + ":" + searchPath.original.value_or(""));
         profile->check = {"wrong-target-g++"};
-        profile->link = {"-Wl,--stack=268435456"};
+        profile->link = {"-Wl,-u,x"};
       }
       const auto wantedLevel = value("verification") == "fixture" ? (fixture.reproduced ? "target" : "local") : value("verification");
       std::string report, artifact, level, kind, diagnostic, bytes;
@@ -239,7 +239,7 @@ int run(int argc, char** argv) {
             std::ostringstream line; line << "check = [" << std::quoted(profile->check.front()) << "]";
             text.replace(begin, end - begin, line.str());
           }
-          if (value("check") == "wrong-target") text += "link = ['-Wl,--stack=268435456']\n";
+          if (value("check") == "wrong-target") text += "link = ['-Wl,-u,x']\n";
           write(cwd / fixture.provenance.file.filename(), text);
           write(cwd / "fixture-predefined.txt", read(temp.path / "fixture-predefined.txt"));
         }

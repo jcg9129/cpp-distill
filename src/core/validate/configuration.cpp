@@ -2,8 +2,30 @@
 #include "core/validate/configuration.h"
 #include "core/path.h"
 #include <algorithm>
+#include <string_view>
 
 namespace distill {
+namespace {
+bool harmlessProfileLinkOption(std::string_view flag) {
+  if (!flag.starts_with("-Wl,")) return false;
+  flag.remove_prefix(4);
+  bool stackValue = false;
+  for (;;) {
+    const auto comma = flag.find(',');
+    const auto item = flag.substr(0, comma);
+    if (stackValue || item.starts_with("--stack=")) {
+      const auto number = stackValue ? item : item.substr(8);
+      if (number.empty() || !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+      stackValue = false;
+    } else if (item == "--stack") stackValue = true;
+    else if (item != "-s" && item != "--strip-all" && item != "--as-needed" && item != "--no-as-needed")
+      return false;
+    if (comma == flag.npos) return !stackValue;
+    flag.remove_prefix(comma + 1);
+  }
+}
+} // namespace
 bool hostDependent(const CompileCommand& c) {
   return std::any_of(c.args.begin(), c.args.end(), [](const auto& a) {
     return (a.option == "-march=" || a.option == "-mtune=" || a.option == "-mcpu=") && a.value == "native";
@@ -83,9 +105,13 @@ Result<CompileCommand> flatCommand(const CompileCommand& local, const Profile* p
     }
   }
   // Reuse the command parser's harmless link classifications (e.g. -lm).
-  // Opaque profile link options, including -Wl which that parser rejects,
-  // retain the conservative external-library classification and exact argv.
+  // Only the explicit profile-only -Wl allowlist bypasses that parser's
+  // rejection. Opaque options retain the external-library classification.
   if (result.ok() && p && check) for (const auto& flag : p->link) {
+    if (harmlessProfileLinkOption(flag)) {
+      result.value().args.push_back({{flag}, Class::harmless, flag, {}});
+      continue;
+    }
     auto parsed = parseCompileCommand({pathToUtf8(compiler), pathToUtf8(local.source), flag}, local.cwd);
     if (parsed.ok() && parsed.value().args.back().classification == Class::harmless)
       result.value().args.push_back(std::move(parsed.value().args.back()));

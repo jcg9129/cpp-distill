@@ -6,7 +6,8 @@ MODELLED = {'-m32', '-m64', '-funsigned-char', '-fsigned-char', '-fshort-wchar',
             '-fno-exceptions', '-fno-rtti', '-fmodules', '-fopenmp'}
 HARMLESS = {'-O0', '-O1', '-O2', '-O3', '-Os', '-Og', '-Ofast', '-g', '-g0', '-g1', '-g2', '-g3',
             '-w', '-pedantic', '-pedantic-errors', '-pthread', '-static', '-static-libstdc++',
-            '-static-libgcc', '-s', '-pipe', '-lm', '-lpthread', '-lstdc++'}
+            '-static-libgcc', '-s', '-pipe', '-lm', '-lpthread', '-lstdc++',
+            '-fno-strict-aliasing', '-fstrict-aliasing'}
 REJECTED = {'-c', '-S', '-E', '-Xpreprocessor', '-Xlinker', '-Xassembler', '-M', '-MM', '--sysroot', '-specs', '--specs'}
 REJECT_PREFIX = ('-include', '-imacros', '-Wp,', '-Wl,', '-Wa,', '-B', '-isysroot', '--sysroot=',
                  '-save-temps', '-specs=', '--specs=', '-fplugin=')

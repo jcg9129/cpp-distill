@@ -135,7 +135,8 @@ TEST(option_model_local_gcc_predefined_macro_effects) {
   const auto& baseline = f.configured({}).probe.macros;
   for (const auto* flag : {"-g", "-g0", "-g1", "-g2", "-g3", "-w", "-static", "-static-libgcc",
                          "-static-libstdc++", "-s", "-pipe", "-lm", "-lpthread", "-lstdc++",
-                         "-Werror=deprecated", "-Wno-deprecated-declarations"})
+                         "-Werror=deprecated", "-Wno-deprecated-declarations",
+                         "-fno-strict-aliasing", "-fstrict-aliasing"})
     CHECK_EQ(f.configured({flag}).probe.macros, baseline);
   // Before C++14, -pedantic also removes the binary-literal extension feature macro.
   auto old = f.command({"-pedantic"}, "gnu++11");

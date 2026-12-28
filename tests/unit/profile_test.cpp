@@ -647,7 +647,7 @@ TEST(profile_timus_synthetic_native_snapshot_has_no_host_cpu_facts) {
   CHECK_EQ(p.initialState("__STRICT_ANSI__").definition->replacement, "1");
   CHECK_EQ(p.initialState("ONLINE_JUDGE").provenance.front(), FactOrigin::commandOperation);
   CHECK_EQ(p.flags, (std::vector<std::string>{"-O2", "-fno-strict-aliasing", "-march=native", "-DONLINE_JUDGE"}));
-  CHECK_EQ(p.inert, (std::vector<std::string>{"-fno-strict-aliasing"}));
+  CHECK(p.inert.empty());
   CHECK_EQ(p.link, (std::vector<std::string>{"-static", "-Wl,-s,--stack=67108864"}));
   CHECK_EQ(p.libraries, (std::vector<std::string>{"mingw-w64", "libstdc++"}));
   CHECK_EQ(p.probeSourceBytes, 60000u); CHECK_EQ(p.probeOutputBytes, 60000u);
@@ -845,6 +845,11 @@ TEST(profile_flags_use_command_classifier_and_inert_cannot_bypass_rejection) {
   }
   auto flags = replace(base, "flags = [\"-DONLINE_JUDGE\"]", "flags = ['-O2','-Wall','-fmodules','-fopenmp','-pthread','-march=native','-fconstexpr-depth=1024']");
   CHECK(!synthetic(flags).ok()); CHECK(synthetic(flags + "\ninert=['-fconstexpr-depth=1024']").ok());
+  for (const auto* flag : {"-fno-strict-aliasing", "-fstrict-aliasing"}) {
+    const auto text = replace(base, "flags = [\"-DONLINE_JUDGE\"]", "flags = ['" + std::string(flag) + "']");
+    CHECK(synthetic(text).ok());
+    CHECK(!synthetic(text + "\ninert=['" + std::string(flag) + "']").ok());
+  }
   CHECK(!synthetic(base + "\ninert=['-O2']").ok());
 }
 TEST(profile_ordered_macro_operations_and_exact_replacements) {
