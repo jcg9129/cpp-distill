@@ -41,6 +41,7 @@ struct Engine {
   std::map<FileIdentity, std::string> onceNames;
   using OnceSet = std::set<FileIdentity>;
   OnceSet knownOnce, seenOnce;
+  std::map<FileIdentity, std::size_t> onceExpansions;
   struct Frame { std::size_t node, position; std::optional<std::size_t> guardEpoch; };
   std::vector<Frame> stack;
   std::size_t unsafeIncludes = 0, onceUnsafeIncludes = 0;
@@ -269,12 +270,27 @@ struct Engine {
       for (const char* a : {"A1", "A2", "A3"}) result.assumptions.insert(a);
       append("\n"); return;
     }
+    if (n.once && onceExpansions[n.info.identity] >= options.maxOnceExpansions) {
+      // Opaque system includes can repeatedly invalidate every once fact.
+      // Bound textual expansion without assuming their macro effects away:
+      // this replacement succeeds only when the omitted body would be skipped.
+      // Otherwise the mandatory raw build rejects it, rather than accepting
+      // an incomplete translation unit. Keep the check in unchecked branches
+      // too, so different judge-side effects fail closed there.
+      marker(n, 1);
+      append("#ifndef " + n.guard + "\n"
+             "#error distill: pragma-once expansion limit exceeded with undefined generated guard\n"
+             "#endif\n");
+      presumed.directive("endif");
+      return;
+    }
     if (stack.size() >= options.maxIncludeDepth) throw Error{n.info.fileName + ":1: include depth limit exceeded"};
     // If this guard may already be defined, its body may be skipped. Do not
     // export new facts learned only inside that body to the caller.
     std::optional<OnceSet> onceEntry;
     if (n.once && (!seenOnce.insert(n.info.identity).second || onceUnsafeIncludes)) onceEntry = knownOnce;
     ++n.info.times;
+    if (n.once) ++onceExpansions[n.info.identity];
     stack.push_back({id, 0, {}});
     if (n.once) {
       result.assumptions.insert("A3");

@@ -139,6 +139,21 @@ maintenance run. #71–#79 were closed by the user on 2026-12-25. The repo
 token cannot write issues (`closeIssue`/`addComment` are refused), so closing
 stays with the user.
 
+## MinGW once-DAG expansion bound (2026-12-28)
+
+- atl sweep at 68ab30e: 23 examples on each Windows profile (codeforces, timus)
+  ended `output size limit exceeded`. Cause: MinGW ships `<intrin.h>`, so atl's
+  include of it inside an unresolved `_MSC_VER` branch is found. That clears
+  every once fact, so the shared header DAG is re-expanded: 270 MB for
+  convolution-quick, simulated on Linux with a discoverable `<intrin.h>`.
+- Fix: at most 16 full copies per once identity. Later copies become
+  `#ifndef <guard>` / `#error` / `#endif`, which compiles only when the omitted
+  body would be skipped, so it fails closed (design §4.4). After: raw 2.2 MB,
+  Codeforces-profile flat 185 KB; original, raw and flat give identical output.
+- A seven-node regression test fails before and passes after. The 11 CTest
+  suites (normal and fork) and 551 Python tests pass locally. Windows and SDK
+  runs come from CI. Codex review: no findings.
+
 ## D1 findings (2026-11-15)
 
 - The official LLVM 23.1.5 archives (Linux x86_64/arm64, macOS arm64,

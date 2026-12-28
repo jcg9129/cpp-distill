@@ -68,7 +68,10 @@ Rejected with an error (exit 1, nothing written):
   `__builtin_source_location`, `std::source_location` in user code;
 - a recursive inclusion that §4.4 can't prove to be a no-op, and any
   recursive inclusion if user code contains `push_macro`, `pop_macro` or
-  `_Pragma` (R4-F).
+  `_Pragma` (R4-F);
+- a preprocessing path that needs a once body after its textual expansion
+  budget is exhausted (§4.4); the retained guard check diagnoses this during
+  compilation rather than allowing unbounded output.
 
 Accepted with transformations disabled (only `raw.cpp` can be written):
 `__COUNTER__`, `#pragma push_macro`/`pop_macro`, `_Pragma` in user code;
@@ -1249,6 +1252,25 @@ Textual substitution, not preprocessing:
   skipped generated guard cannot export new nested include facts. This
   avoids expanding once include DAGs into exponential output trees before
   the resolver can remove dead copies.
+  Opaque headers can nevertheless invalidate these facts repeatedly, including
+  when their includes appear in conditionals that the text inliner does not
+  evaluate. To bound that case, the inliner emits at most 16 full copies of a
+  once file per identity (`InlineOptions::maxOnceExpansions`). At subsequent
+  uncertain sites it emits `#ifndef G`, `#error` with an expansion-limit
+  diagnostic, and `#endif`, rather than another copy of the guarded body.
+  **Soundness:** if `G` is defined at that site, the original generated wrapper
+  would skip its entire body, so the replacement has the same effect. If `G`
+  is undefined, the replacement fails compilation; it never silently drops a
+  body that would execute. The mandatory raw preprocessing/build checks reject
+  that input before any artifact is written. Checks on unknown paths remain in
+  raw/flat unless the resolver proves them dead, so different judge-side macro
+  effects also produce an explicit compilation error. This adds a supported-input
+  bound: a required copy reached only after the budget is exhausted is rejected,
+  even if the original program compiles. It adds no trust assumption and does
+  not use A14. Invalidation by found non-standard headers, conditional joins,
+  possibly skipped bodies, macro-stack protections and recursion checks are
+  unchanged. The budget is shared by aliases of the same identity; guard checks,
+  markers and ordinary unguarded includes still count against the output limit.
 - **Line numbers are always preserved** (R4-G): `#line` markers are emitted
   wherever a step changes line numbering (start and end of every splice,
   every resolved directive, every deletion), and the renderer (§4.8)
@@ -1298,8 +1320,9 @@ Textual substitution, not preprocessing:
   demand" (§8): a program that can observe positions always keeps them
   ([reviews/2026-11-18-no-line-markers.md](reviews/2026-11-18-no-line-markers.md)).
 
-`raw.cpp` behaves under any judge's preprocessor like the original files
-would with the user headers present.
+Within the supported expansion bound, `raw.cpp` behaves under any judge's
+preprocessor like the original files would with the user headers present.
+Overflow sites retain a diagnostic on paths that would need the omitted body.
 
 ### 4.5 `#if` resolution
 
