@@ -10,6 +10,7 @@ triple = "x86_64-w64-mingw32"
 compiler = { family = "gcc", version = "14.2.0" }
 std = "c++23"
 flags = ["-Wall", "-Wextra", "-Wconversion", "-O2", "-DONLINE_JUDGE"]
+link_audit = "codeforces-gcc14-cpp23-link.txt"
 link = ["-static", "-Wl,--stack=268435456", "-lstdc++exp"]
 # The judge publishes only "GNU G++23 14.2 (64 bit, msys2)"; package revision unknown.
 # This available MSYS2 compiler produces an approximate snapshot, not a reproduced build.

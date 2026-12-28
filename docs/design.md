@@ -80,7 +80,8 @@ unmodelled compile-command options (§4.1).
 Accepted with pruning disabled (`flat.cpp` at best): an unknown `#if` left in
 user code after resolution; an include of a system header outside the
 standard-header list; libraries other than `-lm`, `-lpthread`, `-lstdc++`
-(external code can call into user code, R4-K).
+(external code can call into user code, R4-K), except profile libraries covered
+by a link audit (§4.1).
 
 ### 1.3 Trust assumptions (user, amended through 2026-11-18)
 
@@ -118,6 +119,9 @@ these, and only these; the report lists each one an output depended on, and
   named package or was built from the published recipe, without further patches,
   specs or startup headers, so the reproduced compiler's preprocessing
   environment is the judge's.
+  A profile link audit likewise assumes that the audited library bytes are
+  those used by the judge; SHA-256 pins them and toolchain reproduction drift
+  checks their inventory. An approximate compiler remains approximate.
 - **A5** (user, 2026-11-15) The judge's compiler and command add no
   non-reserved macro beyond the profile's macro operations.
 - **A6** (user, 2026-11-16) The judge's standard library headers call a
@@ -404,14 +408,23 @@ first.
 | input | exactly one `.cpp`/`.cc`/`.cxx` | the source |
 | modelled | `-I`, `-iquote`, `-isystem`, `-D`, `-U`, `-std=`, `-m32`, `-m64`, `-funsigned-char`, `-fsigned-char`, `-fshort-wchar`, `-fno-exceptions`, `-fno-rtti`, `-fmodules`, `-fopenmp`, `-march=`, `-mtune=`, `-mcpu=` | represented in the configuration object (§4.6); explicit supported translations feed the Clang parse. Modelled does not imply translated: modules, OpenMP and CPU options currently disable pruning as untranslated semantic options. |
 | harmless | `-O0`…`-O3`, `-Os`, `-Og`, `-Ofast`, `-g`, `-g0`…`-g3`, `-W<name>` and `-Wno-<name>` for warning names (not `-Wp,` `-Wl,` `-Wa,`), `-w`, `-pedantic`, `-pedantic-errors`, `-pthread`, `-static`, `-static-libstdc++`, `-static-libgcc`, `-s`, `-lm`, `-lpthread`, `-lstdc++`, `-fdiagnostics-color=…`, `-fmax-errors=…`, `-pipe`, `-fsanitize=…`, `-f[no-]strict-aliasing` | passed to every build unchanged |
-| libraries | other `-l<lib>`, `-L<dir>` | passed to builds; pruning disabled (R4-K) |
+| libraries | unaudited other `-l<lib>`, `-L<dir>` | passed to builds; pruning disabled (R4-K) |
 | controlled | `-o`, `-MD`, `-MMD`, `-MF`, `-MT` | `-o` replaced per build by a temporary path; dependency outputs dropped |
 | rejected | `-c`, `-S`, `-E`, `-include`, `-imacros`, `-Wp,…`, `-Xpreprocessor`, `-Wl,…`, `-Xlinker`, `-Wa,…`, `-Xassembler`, `-save-temps`, `-B…`, `--sysroot`, `-isysroot`, `-M`, `-MM`, more than one input | error |
 | unmodelled | anything else | passed to builds; disables resolution and pruning (only `raw.cpp`), with a message naming the option; exact profile-origin `inert` occurrences have a preprocessing permission exemption (§4.3), while the semantic pruning gate remains |
 
 Profile `link` options beginning with `-Wl,` are also harmless when every
 comma-separated item is `-s`, `--strip-all`, `--as-needed`, `--no-as-needed`,
-or `--stack=<decimal digits>` (also `--stack,<decimal digits>`). Empty items,
+or `--stack=<decimal digits>` (also `--stack,<decimal digits>`), or `-u,<SYM>`
+when SYM is reserved under the link-audit rule below, or the profile has a
+`link_audit` containing SYM as a raw `bind` symbol. Every mangled (`_Z`)
+symbol needs a bind, including std entities: the mangling can name a permitted
+user specialization. Only unmangled `__*`, `_[A-Z]*` and `DW.ref.*` names
+qualify for the reserved shortcut. On 32-bit Windows targets (triples
+containing `mingw32`, `cygwin` or `windows` that are i386–i686, or whose profile
+`flags`/`link` contain `-m32` or `-m16`), neither this shortcut nor audit
+acceptance is available: the symbol prefix can disguise a user name as reserved.
+Those forced-symbol and audited-library options remain libraries. Empty items,
 malformed numbers and every other item keep the whole option classified as
 libraries. Search paths (`-L`, `-Wl,-R`, `-rpath`) remain outside this allowlist:
 they can shadow otherwise harmless libraries. Compile commands still reject
@@ -423,6 +436,76 @@ reaches, and the original and the candidate are built with the same options.
 `--as-needed` changes only DT_NEEDED for libraries that are themselves classified
 separately. For the harmless libraries this matches what static archives already
 do: their members are pulled only when referenced.
+
+**Audited judge libraries (R4-K).** An optional profile `link_audit` names a
+UTF-8 file next to the profile, with the same filename-only validation and
+embedding as `predefined`. Each `library|<name>|<basename>|sha256:<hex>` line
+must name a `-l<name>` in `link`; only those occurrences become harmless,
+and only when `link` also contains `-static` and the target passes the symbol
+prefix gate above. Without `-static`, the linker could select a shared object
+instead of the audited archive.
+Unaudited `-l` options and `--whole-archive` continue to block pruning. All
+build arguments retain their original spelling and order.
+
+`ci/profiles/link_audit.py <profile.toml> --cxx <exact-judge-compiler>` locates
+the static archive (`lib<name>.a`) with the compiler's `-print-file-name` and
+passes the profile's machine (`-m*`) options, including `-m32`, `-m64`,
+`-march=` and `-mabi=`, in their original order so it selects the same multilib.
+The dialect is irrelevant to this lookup. The generator requires `-static` in
+`link` and queries `<cxx> <machine-options> -dM -E -x c++ -` with empty input;
+a missing or nonempty `__USER_LABEL_PREFIX__` makes generation fail. It fails
+for any other library kind. Profile loading likewise rejects a `library` line
+whose basename is not a `.a` (or is a `.dll.a` import library). The generator
+runs that toolchain's `nm` and `c++filt` and inventories every undefined
+(`U`, `w`, `v`), weakly defined (`W`, `V`) or common (`C`, small-common `c`) symbol. It drops
+reserved unmangled `__*`/`_[A-Z]*` names, `DW.ref.*`, and Itanium entities in
+`std::`, `__gnu_cxx::`, `__cxxabiv1::` or a namespace beginning `__`, including
+their typeinfo/vtable/VTT/guard/construction-vtable special names.
+Before dropping a mangled reserved symbol, it tokenizes its `c++filt -p`
+demangling, which removes the top-level function parameter list but keeps
+every template argument list (and the types nested in it). It fails if any
+name there (including a single-component name like `Key`) starts outside
+builtin type keywords or reserved scopes (`std`, `__*`). A user can provide a
+reserved-scope entity only by specializing a template, and the user type then
+appears in a template argument: `std::hash<Key>::operator()` and
+`std::function<void (Key)>::operator()` fail. A non-template std function
+cannot be user-defined, so its parameter types are irrelevant:
+`std::experimental::filesystem::equiv_files(char const*, stat const&, ...)`
+is dropped. Anonymous namespaces, lambdas and local names are accepted only
+under reserved owners, with their own arguments still checked. Unrecognized
+demangler annotations or syntax fail closed, so permitted user
+specializations in std are never silently discarded.
+
+Global `operator new`/`operator delete` remain binds and are already never removed.
+Each remaining `bind|<qualified-name-without-parameters>|<raw-symbol>` roots
+all overloads/function templates of that qualified function name. An unmangled
+bind roots global-namespace variables with that name; C-linkage definitions
+are already never removed. Bound name spellings, including namespace
+components and type names encoded in the raw mangled signature, are also
+excluded from identifier shortening.
+
+Soundness: an audited static archive can only reach user code
+through the symbols it references, weakly defines or defines as common (or
+through pointers passed by retained user code, covered by the dependency
+closure). Reserved names without user type arguments cannot be user
+definitions. Every remaining name is kept, so pruning removes nothing the
+library can reach. The audit pins each library by SHA-256
+and CI drift compares the generated file as raw bytes against the judge
+toolchain. This relies on A4's compiler/library identity, including for
+approximate profiles; an audit does not upgrade reproduction status. Libraries
+that look up user names dynamically (`dlsym`, `GetProcAddress`) or use a
+different ABI need a separate model; the audited toolchain libraries do
+neither for user names. Shared objects are excluded because their
+default-visible strong definitions can be preempted by executable definitions,
+which an undefined/weak inventory does not list. Roots cover mangled function
+families and unmangled global variables: a non-reserved mangled bind that is not
+a function (its `c++filt` and `c++filt -p` demanglings are equal: a namespaced
+variable, or a vtable/typeinfo/guard of a user type) makes the generator fail,
+so no such library can be certified. A non-reserved conversion operator also
+makes generation fail: erasing its destination type's template arguments would
+not match the extraction spelling. An unmangled common definition becomes a
+variable bind; a non-reserved mangled common data definition fails like other
+unsupported data binds.
 
 `-D`/`-U` in the compile command are local settings (e.g. `-DLOCAL`): they
 apply to the baseline and the `raw` checks only; configurations that check
@@ -470,6 +553,7 @@ link = ["-static", "-Wl,--stack=268435456", "-lstdc++exp"]
 snapshot_compiler = { package = "msys2:mingw-w64-x86_64-gcc=14.2.0-3" }
 libraries = ["mingw-w64"]          # selects the A1 extension lists
 predefined = "codeforces-predefined.txt"
+link_audit = "codeforces-link.txt"  # audited external symbol binds (optional)
 check = ["x86_64-w64-mingw32-g++"] # compilers for the judge's target, tried in order
 updated = "2026-11-15"
 sources = ["https://codeforces.com/blog/entry/133046"]
@@ -494,6 +578,9 @@ of macro operations with exact replacement text (`-DX` is `1`, `-DX=` is
 empty). The profile's `std` is the dialect: a `-std=` in `flags` is a profile
 error, and `std` overrides `-std=` in the user's compile command (warning if
 they differ). `link` holds linker-only options and never affects macros.
+`link_audit` certifies individual libraries and supplies pruning roots (§4.1);
+its filename and original bytes join the profile content digest after
+`predefined`, with the same length framing.
 
 **Build provenance** (P1-4, P2-1, P2-2). `build` names the judge's compiler:
 an exact distribution package or the judge's published build recipe (source
@@ -604,7 +691,7 @@ This foundation adds no judge profile or library/extension data and does not
 extend the approximate identity/integer-constant, character-type or CWG2518
 audits. A16/A19 stay closed for GCC 10. A18 remains a separate capability, conservatively refused for GCC 10
 on either judge or checking compiler (`GCC 10 unverified`). Its immutable
-`constrainedOutGate` travels in worker protocol 23; validation rejects removal
+`constrainedOutGate` travels in worker protocol 24; validation rejects removal
 when refused. This does not claim an early-Concepts compiler defect.
 
 **Facts** a profile supplies, each with its provenance recorded:
@@ -1729,7 +1816,10 @@ non-member operator family** (R3-4), every namespace-scope
 `using`-directive and `using`-declaration (lookup depends on them without
 naming them, R4-I), every `extern "C"` function or variable definition
 (the C library and other external code can call or reference them by name,
-R4-K), every user specialization of a system template whose template
+R4-K), every function/function-template family whose qualified name is a
+mangled judge link bind (all overloads), every global-namespace variable
+whose name is an unmangled judge link bind (reason: `never removed: judge link
+library binds <name>`), every user specialization of a system template whose template
 arguments name no user type, and **every user function, function template or
 hidden friend whose name is in the ADL list** (A6, D3-1-2), whatever its
 parameters.

@@ -186,6 +186,14 @@ jobs:
           if ($env:BUILD_PROVENANCE) { $provenanceArgs = @('--reproduced-build', $env:BUILD_PROVENANCE) }
           & "$env:pythonLocation/python.exe" ci/profiles/snapshot.py data/judges/codeforces-gcc14-cpp23.toml --compiler C:/msys64/mingw64/bin/g++.exe @provenanceArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Audit Codeforces link libraries
+        if: matrix.acquisition == 'msys2'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          & "$env:pythonLocation/python.exe" ci/profiles/link_audit.py data/judges/codeforces-gcc14-cpp23.toml --cxx C:/msys64/mingw64/bin/g++.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Produce Codeforces expected diagnostic output
         if: matrix.acquisition == 'msys2'
         shell: pwsh
@@ -225,6 +233,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix || 'snapshot' }}-${{ matrix.profile }}
           path: |
+            data/judges/${{ matrix.profile }}-link.txt
             data/judges/${{ matrix.profile }}-predefined.txt
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
@@ -357,6 +366,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix || 'snapshot' }}-${{ matrix.profile }}
           path: |
+            data/judges/${{ matrix.profile }}-link.txt
             data/judges/${{ matrix.profile }}-predefined.txt
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json
@@ -392,6 +402,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix || 'snapshot' }}-${{ matrix.profile }}
           path: |
+            data/judges/${{ matrix.profile }}-link.txt
             data/judges/${{ matrix.profile }}-predefined.txt
             data/judges/${{ matrix.profile }}-probe-expected.txt
             data/judges/${{ matrix.profile }}-library.json

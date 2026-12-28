@@ -226,13 +226,32 @@ struct Extraction {
     if (loc.isMacroID()) text += " (spelling " + sm.getSpellingLoc(loc).printToString(sm) + ")";
     return text;
   }
+  void indexLinkFunction(const FunctionDecl* function, PruneFamily& f) {
+    if (!function || !user(function->getBeginLoc())) return;
+    // Canonical family spelling, including methods and hidden friends. Name
+    // components omit specialization arguments, just as the audit generator
+    // does; every overload/instance of that template family is retained.
+    const auto* method = dyn_cast<CXXMethodDecl>(function);
+    std::string name = method ? memberName(method) : function->getNameAsString();
+    for (auto* context = function->getDeclContext(); context && !context->isTranslationUnit(); context = context->getParent()) {
+      if (const auto* scope = dyn_cast<NamespaceDecl>(context)) {
+        if (!scope->isAnonymousNamespace()) name = scope->getNameAsString() + "::" + name;
+      } else if (const auto* scope = dyn_cast<RecordDecl>(context)) name = scope->getNameAsString() + "::" + name;
+    }
+    f.linkFunctionNames.insert(std::move(name));
+  }
   void index(const NamedDecl* d, PruneFamily& f, bool callable = false) {
     if (!d || d->getDeclName().isEmpty()) return;
     auto name = d->getNameAsString();
     if (d->getDeclName().getNameKind() == DeclarationName::CXXLiteralOperatorName)
       name = d->getDeclName().getCXXLiteralIdentifier()->getName().str();
     f.names.insert(name);
-    if (callable) f.callableNames.insert(name);
+    if (callable) {
+      f.callableNames.insert(name);
+      indexLinkFunction(dyn_cast<FunctionDecl>(d),f);
+    }
+    if (isa<VarDecl>(d) && d->getDeclContext()->getRedeclContext()->isTranslationUnit())
+      f.linkGlobalVariables.insert(name);
   }
   std::string memberName(const CXXMethodDecl* method) const {
     // Constructors in instances print template arguments; use the written
@@ -1291,6 +1310,7 @@ public:
     // member expression or a resolved CXXMethodDecl in the template pattern.
     if (f->getQualifier() && f->getQualifier().isDependent()) memberName(f->getDeclName());
     auto& family = e.model.families[current];
+    e.indexLinkFunction(f,family);
     if (!isa<CXXMethodDecl, CXXDeductionGuideDecl>(f)) {
       // Written local externs, friends and specializations join these families
       // and veto eligibility. Lambda call operators are expression-owned, not

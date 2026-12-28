@@ -234,6 +234,26 @@ Result<ShortenedSource> shortenNamesSource(std::string_view compact, const Pruni
     excluded.insert(model.shorteningExcludedNames.begin(),model.shorteningExcludedNames.end());
     excluded.insert(model.libraryMemberNames.begin(),model.libraryMemberNames.end());
     for (const auto& row : embeddedAdlRegistry().entries) excluded.insert(row.name);
+    // A link bind fixes each identifier in the qualified name, including the
+    // enclosing namespace: preserving only the declaration would not suffice.
+    for (const auto& bind : model.judgeLinkBinds) {
+      const auto name = take(scanDirectives(bind.name));
+      for (const auto& token : name.identifiers) excluded.insert(token.text);
+    }
+    if (!model.judgeLinkBinds.empty()) {
+      // Parameter/template/return types also contribute to a mangled link
+      // identity. Itanium source names use <byte-length><identifier>; a
+      // substitution refers back to an earlier occurrence of that encoding.
+      // Overmatching substrings merely keeps extra spellings unchanged.
+      Names spellings;
+      for (const auto& token : scan.identifiers) spellings.insert(token.text);
+      for (const auto& spelling : spellings) {
+        const auto encoded = std::to_string(spelling.size()) + spelling;
+        if (std::any_of(model.judgeLinkBinds.begin(),model.judgeLinkBinds.end(),[&](const auto& bind) {
+          return bind.symbol.starts_with("_Z") && bind.symbol.find(encoded) != bind.symbol.npos;
+        })) excluded.insert(spelling);
+      }
+    }
     Names sensitive;
     result.namesKept = model.shorteningRefused;
     if (!model.assumeLibrarySpelledNames) result.namesKept = "A15 library-spelled-names disabled";

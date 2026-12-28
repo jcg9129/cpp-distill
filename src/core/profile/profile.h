@@ -26,6 +26,13 @@ struct SnapshotMetadata {
   std::string compilerPath, versionOutput, gccVersion, dumpmachine, build, snapshotCompiler;
   bool reproduced = false;
 };
+struct LinkBind {
+  std::string name, symbol;
+  bool operator==(const LinkBind&) const = default;
+};
+// Recognizes only reserved unmangled names. Every Itanium mangled forced
+// symbol remains blocking unless explicitly present in an audit.
+bool reservedLinkSymbol(std::string_view symbol);
 struct Profile {
   std::string name, description, triple, compilerVersion;
   std::vector<std::string> aliases;
@@ -46,6 +53,9 @@ struct Profile {
   MacroFacts snapshotFacts;
   MacroFact initialState(std::string_view name) const;
   std::optional<std::string> snapshot;
+  std::optional<std::string> linkAudit;
+  std::set<std::string, std::less<>> auditedLinkLibraries;
+  std::vector<LinkBind> linkBinds;
 
   std::vector<std::string> check;
   ProfileProvenance provenance;

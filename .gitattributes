@@ -13,6 +13,7 @@
 # Profile content digests include exact TOML and snapshot bytes.
 /data/judges/*.toml -text
 /data/judges/*-predefined.txt -text
+/data/judges/*-link.txt -text
 /data/judges/*-probe-expected.txt -text
 
 # L1c CI data is compared byte for byte, including on Windows.

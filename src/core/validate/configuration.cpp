@@ -6,22 +6,39 @@
 
 namespace distill {
 namespace {
-bool harmlessProfileLinkOption(std::string_view flag) {
+bool prefixedWindowsSymbols(const Profile& profile) {
+  const std::string_view triple = profile.triple;
+  const bool i386 = triple.size() > 4 && triple[0] == 'i' && triple[1] >= '3' && triple[1] <= '6' && triple.substr(2, 3) == "86-";
+  const bool windows = triple.find("mingw32") != triple.npos || triple.find("cygwin") != triple.npos || triple.find("windows") != triple.npos;
+  // The effective ABI, not the triple alone: a 64-bit Windows driver with
+  // -m32/-m16 also emits underscore-prefixed symbols.
+  const auto narrow = [](const std::vector<std::string>& options) {
+    return std::any_of(options.begin(), options.end(), [](const auto& o) { return o == "-m32" || o == "-m16"; });
+  };
+  return windows && (i386 || narrow(profile.flags) || narrow(profile.link));
+}
+bool harmlessProfileLinkOption(std::string_view flag, const Profile& profile) {
   if (!flag.starts_with("-Wl,")) return false;
   flag.remove_prefix(4);
-  bool stackValue = false;
+  bool stackValue = false, symbolValue = false;
   for (;;) {
     const auto comma = flag.find(',');
     const auto item = flag.substr(0, comma);
-    if (stackValue || item.starts_with("--stack=")) {
+    if (symbolValue) {
+      if (prefixedWindowsSymbols(profile) || item.empty() || (!reservedLinkSymbol(item) && (!profile.linkAudit ||
+          std::none_of(profile.linkBinds.begin(), profile.linkBinds.end(), [&](const auto& bind) { return bind.symbol == item; }))))
+        return false;
+      symbolValue = false;
+    } else if (stackValue || item.starts_with("--stack=")) {
       const auto number = stackValue ? item : item.substr(8);
       if (number.empty() || !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }))
         return false;
       stackValue = false;
-    } else if (item == "--stack") stackValue = true;
+    } else if (item == "-u") symbolValue = true;
+    else if (item == "--stack") stackValue = true;
     else if (item != "-s" && item != "--strip-all" && item != "--as-needed" && item != "--no-as-needed")
       return false;
-    if (comma == flag.npos) return !stackValue;
+    if (comma == flag.npos) return !stackValue && !symbolValue;
     flag.remove_prefix(comma + 1);
   }
 }
@@ -108,7 +125,10 @@ Result<CompileCommand> flatCommand(const CompileCommand& local, const Profile* p
   // Only the explicit profile-only -Wl allowlist bypasses that parser's
   // rejection. Opaque options retain the external-library classification.
   if (result.ok() && p && check) for (const auto& flag : p->link) {
-    if (harmlessProfileLinkOption(flag)) {
+    if (harmlessProfileLinkOption(flag, *p) ||
+        (flag.starts_with("-l") && !prefixedWindowsSymbols(*p) &&
+         std::find(p->link.begin(), p->link.end(), "-static") != p->link.end() &&
+         p->auditedLinkLibraries.contains(flag.substr(2)))) {
       result.value().args.push_back({{flag}, Class::harmless, flag, {}});
       continue;
     }

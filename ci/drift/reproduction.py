@@ -6,11 +6,16 @@ from pathlib import Path
 
 from common import ROOT, arguments, envelope, profiles, result, summarize, write
 
-SUFFIXES = ('-predefined.txt', '-probe-expected.txt')
+SUFFIXES = ('-predefined.txt', '-probe-expected.txt', '-link.txt')
+
+
+def suffixes(name, shipped=ROOT / 'data/judges'):
+    return [suffix for suffix in SUFFIXES
+            if suffix != '-link.txt' or (shipped / (name + suffix)).is_file()]
 
 
 def expected(selected):
-    return {(name, name + suffix): ('', 'availability') for name in selected for suffix in SUFFIXES}
+    return {(name, name + suffix): ('', 'availability') for name in selected for suffix in suffixes(name)}
 
 
 def difference(filename, shipped, actual):
@@ -31,7 +36,7 @@ def difference(filename, shipped, actual):
 def compare(selected, directory, shipped=ROOT / 'data/judges'):
     rows = []
     for name in selected:
-        for suffix in SUFFIXES:
+        for suffix in suffixes(name, shipped):
             filename = name + suffix
             path = directory / ('snapshot-' + name) / filename
             if not path.is_file():

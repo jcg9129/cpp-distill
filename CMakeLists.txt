@@ -36,6 +36,7 @@ add_library(distill_core STATIC
   "${CMAKE_CURRENT_BINARY_DIR}/embedded_library.cpp"
   src/core/library/library.cpp
   src/core/profile/toml.cpp
+  src/core/profile/link_audit.cpp
   src/core/profile/profile.cpp
   src/core/profile/probe.cpp
   src/core/profile/facts.cpp

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from common import ROOT, profiles
-from reproduction import compare, difference, downgrade, MARKER, SUFFIXES
+from reproduction import compare, difference, downgrade, MARKER, SUFFIXES, suffixes, expected
 from common import envelope, result, summarize
 
 
@@ -21,11 +21,11 @@ class ReproductionTests(unittest.TestCase):
             for name in selected:
                 artifact = root / ('snapshot-' + name)
                 artifact.mkdir()
-                for suffix in SUFFIXES:
+                for suffix in suffixes(name):
                     filename = name + suffix
                     (artifact / filename).write_bytes((ROOT / 'data/judges' / filename).read_bytes())
             rows = compare(selected, root)['results']
-            self.assertEqual(len(rows), 2 * len(selected))
+            self.assertEqual(len(rows), 2 * len(selected) + 1)
             self.assertTrue(all(row['status'] == 'identical' for row in rows))
             timus = 'timus-gcc13-cpp23'
             (root / ('snapshot-' + timus) / (timus + SUFFIXES[0])).write_bytes(b'changed\n')
@@ -47,11 +47,11 @@ class ReproductionTests(unittest.TestCase):
                 (artifact / ('p' + suffix)).write_bytes(b'hello\n')
             def statuses():
                 return [r['status'] for r in compare(['p'], root, shipped)['results']]
-            self.assertEqual(statuses(), ['identical', 'identical'])
+            self.assertEqual(statuses(), ['identical', 'identical', 'identical'])
             (artifact / ('p' + SUFFIXES[0])).write_bytes(b'hello\r\n')
-            self.assertEqual(statuses(), ['different', 'identical'])
+            self.assertEqual(statuses(), ['different', 'identical', 'identical'])
             (artifact / ('p' + SUFFIXES[1])).unlink()
-            self.assertEqual(statuses(), ['different', 'missing artifact'])
+            self.assertEqual(statuses(), ['different', 'missing artifact', 'identical'])
             self.assertTrue(all(r['status'] == 'missing artifact' for r in compare(['missing-profile'], root, shipped)['results']))
 
     def test_difference_shows_line_numbers_exact_bytes_and_bounded_diff(self):
@@ -80,7 +80,7 @@ class ReproductionTests(unittest.TestCase):
             self.assertEqual(len(json.loads(output.read_text())['results']), 2)
             artifact = root / ('snapshot-' + selected)
             artifact.mkdir()
-            for suffix in SUFFIXES:
+            for suffix in suffixes(selected):
                 filename = selected + suffix
                 (artifact / filename).write_bytes((ROOT / 'data/judges' / filename).read_bytes())
             run = subprocess.run(command + ['--build-result', 'failure'], capture_output=True, text=True)
@@ -118,7 +118,7 @@ class ReproductionTests(unittest.TestCase):
             (root / 'snapshot-ok' / ('ok' + SUFFIXES[0])).write_bytes(b'changed\n')
             data = compare(['ok'], root, shipped)
             downgrade(data, root)
-            self.assertEqual([r['status'] for r in data['results']], ['different', 'identical'])
+            self.assertEqual([r['status'] for r in data['results']], ['different', 'identical', 'identical'])
 
     def test_cli_requires_marker_even_when_workflow_succeeded(self):
         selected = 'timus-gcc13-cpp23'
@@ -126,7 +126,7 @@ class ReproductionTests(unittest.TestCase):
             root = Path(directory)
             artifact = root / ('snapshot-' + selected)
             artifact.mkdir()
-            for suffix in SUFFIXES:
+            for suffix in suffixes(selected):
                 (artifact / (selected + suffix)).write_bytes((ROOT / 'data/judges' / (selected + suffix)).read_bytes())
             output = root / 'result.json'
             command = [sys.executable, str(ROOT / 'ci/drift/reproduction.py'), '--profiles', selected,

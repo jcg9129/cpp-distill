@@ -224,7 +224,10 @@ class Smoke:
             profile = self.work / "codeforces-gcc14-cpp23.toml"
             shipped = Path("data/judges/codeforces-gcc14-cpp23.toml").read_text(encoding="utf-8")
             require(shipped.count(', "-lstdc++exp"') == 1, "profile link spelling changed")
-            profile.write_text(shipped.replace(', "-lstdc++exp"', ''), encoding="utf-8")
+            adapted = shipped.replace(', "-lstdc++exp"', '')
+            # This build-only adapter no longer links the audited library.
+            adapted = '\n'.join(line for line in adapted.splitlines() if not line.startswith('link_audit = ')) + '\n'
+            profile.write_text(adapted, encoding="utf-8")
             shutil.copy2("data/judges/codeforces-gcc14-cpp23-predefined.txt", self.work)
             options[1] = str(profile)
             result, text, output, artifact = self.invoke(name + "-adapter", fixture, "c++23", options)
