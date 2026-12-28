@@ -422,7 +422,7 @@ first.
 | Class | Options | Treatment |
 |---|---|---|
 | input | exactly one `.cpp`/`.cc`/`.cxx` | the source |
-| modelled | `-I`, `-iquote`, `-isystem`, `-D`, `-U`, `-std=`, `-m32`, `-m64`, `-funsigned-char`, `-fsigned-char`, `-fshort-wchar`, `-fno-exceptions`, `-fno-rtti`, `-fmodules`, `-fopenmp`, `-march=`, `-mtune=`, `-mcpu=` | represented in the configuration object (§4.6); explicit supported translations feed the Clang parse. Modelled does not imply translated: modules, OpenMP and CPU options currently disable pruning as untranslated semantic options. |
+| modelled | `-I`, `-iquote`, `-isystem`, `-D`, `-U`, `-std=`, `-m32`, `-m64`, `-funsigned-char`, `-fsigned-char`, `-fshort-wchar`, `-fno-exceptions`, `-fno-rtti`, `-fmodules`, `-fopenmp`, `-march=`, `-mtune=`, `-mcpu=` | represented in the configuration object (§4.6); explicit supported translations feed the Clang parse. Modelled does not imply translated: modules, OpenMP and explicit CPU options disable pruning as untranslated semantic options; native CPU options require the A21 gate (§4.7). |
 | harmless | `-O0`…`-O3`, `-Os`, `-Og`, `-Ofast`, `-g`, `-g0`…`-g3`, `-W<name>` and `-Wno-<name>` for warning names (not `-Wp,` `-Wl,` `-Wa,`), `-w`, `-pedantic`, `-pedantic-errors`, `-pthread`, `-static`, `-static-libstdc++`, `-static-libgcc`, `-s`, `-lm`, `-lpthread`, `-lstdc++`, `-fdiagnostics-color=…`, `-fmax-errors=…`, `-pipe`, `-fsanitize=…`, `-f[no-]strict-aliasing` | passed to every build unchanged |
 | libraries | unaudited other `-l<lib>`, `-L<dir>` | passed to builds; pruning disabled (R4-K) |
 | controlled | `-o`, `-MD`, `-MMD`, `-MF`, `-MT` | `-o` replaced per build by a temporary path; dependency outputs dropped |
@@ -1757,6 +1757,100 @@ hasn't been audited (D3-2-3: `<ext/rope>` calls `copy_n` unqualified); D3
 audits `ext/pb_ds/` and lists it as covered or not, by
 non-standard libraries (§1.2), and by a parse error, an unsupported
 construct or a limit anywhere: an error-recovery AST is never analysed.
+
+**Native pruning gate (A21, PR 4 step 3).** A native option initially leaves a
+pending pruning block. Only `-march=native` and/or `-mtune=native` can discharge
+it; `-mcpu=native`, every other `-m*` except `-m64`, and every `--param` stay
+blocked. Require a paired embedded native model and header inventory, the
+inventory's ABI/dialect, and the already-probed satisfying profile check compiler
+with the profile's exact GCC version and compatible target. The current pairs
+are GCC 13.2.0 / x86-64 MinGW / ISO C++23 and GCC 15.2.0 / x86-64 GNU/Linux /
+ISO C++23. GCC 14 has a model but no header inventory. A local fallback,
+non-x86-64/TARGET_64BIT target, response file, compiler search environment,
+unavailable compiler, malformed trace, timeout or output cap keeps the block.
+This does not authenticate a local compiler installation as a reproduced judge
+build; the profile's build/snapshot provenance and verification level keep their
+existing meaning.
+
+Scan user parts of the resolved flat TU as preprocessing tokens, including
+macro definitions and any remaining directives. Reject every remaining-model
+identifier, target intrinsics (`_mm*`, `__m64`, `__m128*`, `__m256*`, `__m512*`,
+`__mmask*`), `__builtin_ia32_*`, `__builtin_cpu_*`, `__has_builtin`, target /
+target_clones / optimize attributes (including GNU underscored spellings),
+inline assembly, vector_size and mode attributes (mode can name a vector mode),
+the `aligned` attribute (bare, it means `__BIGGEST_ALIGNMENT__`), the
+`__atomic_always_lock_free`/`__atomic_is_lock_free` builtins (16-byte answers may follow CX16), `_Float16`, `__bf16`, `__float128`,
+`_Float128`, `__fp16`, `__float80`, extended floating suffixes f16/bf16/q/w,
+and `__generate`. Attribute names are conservatively forbidden as identifiers
+even outside attributes. Comments, string contents and identifier substrings do
+not match. GCC target/optimize pragmas are accepted by the ordinary pragma
+allowlist but explicitly forbidden here, including expanded `_Pragma` output.
+
+Run that same check compiler on the flat TU with its effective profile flags,
+first `-E -dU`, then `-E -dD`, under the pipeline's process/deadline/output limits.
+Line markers attribute consultation records and expanded tokens to their files;
+check both the reported macro name and its replacement tokens, since an alias
+to an undefined model name can be the only consultation record emitted.
+Only compiler-search system directories, excluding command include roots and
+known user files, can supply trusted system sites. Reject experimental/simd and
+experimental/bits/simd*.h wherever they occur in either include trace, including
+through another header. Direct bits/opt_random.h is excluded. Its only allowed
+remaining-model consultation is `__SSE3__` inside installed bits/opt_random.h
+with `<random>` in the include ancestry, as the two header inventories permit.
+Baseline names are outside the remaining model. Other system consultations
+block; existing nonstandard-system-header restrictions also remain in force.
+Scan expanded user tokens from `-E -dD` for the same forbidden constructs, covering
+macro-generated attributes, intrinsic names, member access and aliases.
+
+`-dU` is not a complete negative trace: GCC 15.2 locally omits an undefined
+identifier in `#if __AVX2__` and does not report it through `#define ALIAS
+__AVX2__` (only ALIAS is reported); token-pasted `__has_builtin` queries can
+also disappear. Therefore any model-name token in user source is forbidden,
+and **all user token-pasting is conservatively blocked** under this gate,
+including unused macro definitions. In the `-dD` output, union all macro
+definitions (including later undefined/redefined ones), mark those containing
+pasting or forbidden tokens, and propagate that mark through replacement-token
+identifiers to a fixpoint. Any user source or expanded identifier naming a
+marked macro blocks. This also covers concatenation wrappers supplied by system
+headers (e.g. `__CONCAT`), which can erase a builtin query before `-E` emits it.
+Function-like parameter occurrences are conservatively included in this graph.
+This is stronger than the ordinary pasting rule above; it closes generated
+controlling expressions that neither output retains. The native header
+inventory has no remaining forwarding surface other
+than the excluded SIMD and the separately forbidden GNU bulk API.
+
+Soundness uses A21, the [baseline source audit](reviews/2026-12-28-native-baseline-audit.md),
+its [independent verification](reviews/2026-12-28-native-baseline-verification.md),
+and the [revision-2 header audit](reviews/2026-12-28-native-header-audit.md#final-forbidden-construct-list-for-the-gate-a21-revision-2).
+Consider the first CPU-dependent consultation on any successful native CPU.
+Before it, all controlling decisions and macro expansions depend on identical
+non-CPU inputs, so it is reached identically on every CPU. Thus absence of a
+forbidden consultation on the analysis host establishes absence on every CPU,
+provided undefined controlling operands and generated queries are covered by
+the conservative source checks. The sole admitted SSE3 branch can affect only
+the forbidden `__generate` API; the audit establishes that ordinary scalar
+`normal_distribution::operator()` and other admitted library surfaces do not
+escape that branch's implementation difference. Direct semantic constructs
+are excluded independently of preprocessing. This proves CPU independence of
+pruning decisions within the existing library assumptions, not identical
+machine code or CPU instructions.
+
+Success reports `native gate: passed (A21; GCC <version> inventory)` and removes
+only native pending reasons. Failure names the construct and source location,
+or the failed scope/process requirement. All build argv, hostDependent(),
+resolution facts, unrelated gates and verification levels remain unchanged.
+In particular, old Timus/Library Checker snapshots still give retired names
+unknown native provenance: a user `#if __GCC_ATOMIC_INT_LOCK_FREE == 2` remains
+unresolved and independently blocks pruning even if this gate passes. Exact
+CI recapture will supply ordinary compiler facts for retired names. For these
+approximate profiles only allowlisted facts, e.g. `__SIZEOF_FLOAT80__`, then
+become usable in resolution. Atomic lock-free defaults are outside the
+approximate allowlist and remain unknown even after recapture; stronger build
+provenance or a separately audited policy change would be needed. Remaining-model
+names stay unknown. profiles.yml
+already runs full snapshot.py captures for both acquisitions and uploads
+predefined/probe-expected/library files plus the regenerated marker. Do not
+infer new definitions from audit constants or locally recapture these profiles.
 
 **What the preconditions give** (D3-1-4, D3-2-1). With them, the pasting
 rule and A2 (b), the user code Clang analyses expands to the same identifiers

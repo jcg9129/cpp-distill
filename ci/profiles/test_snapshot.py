@@ -18,6 +18,21 @@ BAEKJOON_IMAGE = 'docker.io/library/gcc@sha256:b99b86a28812b1e6453a231a947dc43d7
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_native_gate_profiles_keep_exact_ci_recapture_and_import_paths(self):
+        # profiles.yml already regenerates these snapshots from scratch; guard
+        # both routes so the reduced-model recapture can be imported, never
+        # reconstructed from audit constants in the shipped snapshot loader.
+        workflow = (ROOT / '.github/workflows/profiles.yml').read_text()
+        rows = matrix('timus-gcc13-cpp23,library-checker-gcc15-cpp23')['include']
+        self.assertEqual([r['acquisition'] for r in rows], ['winlibs', 'image'])
+        self.assertEqual(rows[1]['cxx'], 'g++')
+        self.assertTrue(rows[1]['native'])
+        self.assertIn('ci/profiles/snapshot.py "data/judges/$env:PROFILE.toml" --compiler "$compiler"', workflow)
+        self.assertIn('ci/profiles/snapshot.py "data/judges/$PROFILE.toml" --compiler "$SNAPSHOT_CXX"', workflow)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-predefined.txt'), 2)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-probe-expected.txt'), 2)
+        self.assertGreaterEqual(workflow.count('data/judges/${{ matrix.profile }}-regenerated.marker'), 2)
+
     def test_gcc103_audited_registry_and_unsupported_releases(self):
         expected = {'_Pragma', '__BASE_FILE__', '__COUNTER__', '__DATE__', '__FILE__',
                     '__INCLUDE_LEVEL__', '__LINE__', '__STDC__', '__TIMESTAMP__', '__TIME__',

@@ -54,6 +54,7 @@ add_library(distill_core STATIC
   src/core/names/adl.cpp
   src/core/prune/prune.cpp
   src/core/prune/protocol.cpp
+  src/core/prune/native_gate.cpp
   src/core/prune/extract.cpp
   src/core/names/names.cpp
   src/core/inline/search.cpp

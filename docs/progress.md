@@ -225,7 +225,48 @@ x86-64 baseline ISA, superseding the 2026-11-17 "SSE baseline stays in the model
 - Existing snapshots keep these names `unknown` (the loader accepts retired
   names only as unknown) until profiles CI recaptures timus and library-checker
   with their exact toolchains.
-- **Next:** the native pruning gate (step 2), then the recapture.
+- **Next:** exact-toolchain CI recapture after the step-3 gate below.
+
+## Native pruning gate (A21, 2026-12-28, PR 4 step 3)
+
+Implemented in `src/core/prune/native_gate.cpp`, called before extraction and
+shortening. Only matching GCC 13.2 MinGW / 15.2 Linux ISO C++23 check
+configurations with paired inventories can pass. Scope, headers, raw user
+tokens, attributed `-E -dU` consultations and expanded `-E -dD` user tokens
+all fail closed; reported alias replacements are checked too, and
+macro-definition dependency closure also catches queries
+manufactured by system concatenation wrappers. All user pasting and attribute
+name identifiers are conservatively excluded. Success removes only the native
+pending block; argv, `hostDependent()`, unresolved facts and other gates stay.
+Design §4.7 records the first-consultation lemma and audit dependencies.
+
+Local GCC 15.2 is aarch64: `-dU` omits undefined `#if __AVX2__` (also through
+ALIAS, whose definition alone appears) and token-pasted `__has_builtin` queries.
+Fixtures cover the x86 inventories; real compiler coverage is plumbing only.
+Current snapshots still leave retired names unknown: the resolver regression
+confirms they can independently block pruning. Recapture makes allowlisted
+retired facts (e.g. `__SIZEOF_FLOAT80__`) usable; atomic defaults remain unknown
+in approximate profiles even with new stored definitions. No recapture was performed.
+profiles.yml already fully regenerates both acquisitions and uploads importable
+snapshot/probe/library artifacts plus markers; a regression guards those routes.
+Timus also has unrelated existing semantic/link pruning blocks, which this gate
+preserves. Next action for the maintainer after review: run profiles.yml for
+`timus-gcc13-cpp23,library-checker-gcc15-cpp23` in CI, inspect/import its regenerated
+artifacts, and run the SDK/x86 suites.
+
+Validation (2026-12-28): LLVM-free Clang builds use `-O0 -DNDEBUG` and `-j1`.
+All 11 CTest suites pass in both normal and fork process configurations (the
+first normal run exposed one stale AtCoder reason expectation; after correction
+its unit suite passed on rerun). All 551 Python
+tests pass across profiles (84), drift (65), matrix (17), extensions, release,
+retry, ATL sweep, LLVM tooling, CI selection, measurement and library tests.
+The 12 gate tests include all 497 remaining model names in the two approved
+versions, fixtures for the x86 gate, multiline source locations and real GCC
+15.2 AArch64 preprocessing. No step was killed. SDK and real x86 judge suites
+were not run locally; snapshots were not recaptured.
+The changes are unstaged and uncommitted against `b84bb88`. No jobs remain.
+Builds and CTest logs remain under `build/` and `build/fork/`; temporary probes
+and the worktree-local Python environment were removed.
 
 ## D1 findings (2026-11-15)
 

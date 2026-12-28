@@ -278,7 +278,11 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
       // cc1 accepts -Ofast as an optimization level, but it does not supply
       // the driver's implied fast-math language options. Fail closed.
       const bool inert = a.classification == Class::harmless && a.option != "-Ofast";
-      if (!inert) m.disabledReasons.push_back("untranslated semantic option: " + spelling);
+      if (!inert) {
+        if ((a.option == "-march=" || a.option == "-mtune=" || a.option == "-mcpu=") && a.value == "native")
+          m.disabledReasons.push_back("native gate: pending");
+        else m.disabledReasons.push_back("untranslated semantic option: " + spelling);
+      }
     }
   }
   if (unsignedChar) m.parseArgv.push_back("-fno-signed-char");
