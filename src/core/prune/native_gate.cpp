@@ -121,7 +121,12 @@ std::string applyNativeGate(PruningModel& m, const Configuration& c, const Profi
     auto systemFile = [&](const std::string& file) {
       if (const auto found = systemFiles.find(file); found != systemFiles.end()) return found->second;
       auto remember = [&](bool trusted) { systemFiles.emplace(file,trusted); return trusted; };
-      const auto path = pathFromUtf8(file).lexically_normal();
+      // Resolve like the roots below: on Windows a rooted path without a drive
+      // ("/judge/...") only compares with cwd-joined roots once joined too.
+      // Relative paths stay unjoined and therefore untrusted.
+      auto raw = pathFromUtf8(file);
+      if (raw.has_root_directory() && !raw.has_root_name()) raw = c.command.cwd.root_name() / raw;
+      const auto path = raw.lexically_normal();
       auto beneath = [&](const std::filesystem::path& root) {
         const auto relative = path.lexically_relative((c.command.cwd / root).lexically_normal());
         return !relative.empty() && *relative.begin() != ".." && !relative.is_absolute();
