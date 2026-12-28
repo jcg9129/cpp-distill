@@ -403,11 +403,26 @@ first.
 |---|---|---|
 | input | exactly one `.cpp`/`.cc`/`.cxx` | the source |
 | modelled | `-I`, `-iquote`, `-isystem`, `-D`, `-U`, `-std=`, `-m32`, `-m64`, `-funsigned-char`, `-fsigned-char`, `-fshort-wchar`, `-fno-exceptions`, `-fno-rtti`, `-fmodules`, `-fopenmp`, `-march=`, `-mtune=`, `-mcpu=` | represented in the configuration object (§4.6); explicit supported translations feed the Clang parse. Modelled does not imply translated: modules, OpenMP and CPU options currently disable pruning as untranslated semantic options. |
-| harmless | `-O0`…`-O3`, `-Os`, `-Og`, `-Ofast`, `-g`, `-g0`…`-g3`, `-W<name>` and `-Wno-<name>` for warning names (not `-Wp,` `-Wl,` `-Wa,`), `-w`, `-pedantic`, `-pedantic-errors`, `-pthread`, `-static`, `-static-libstdc++`, `-static-libgcc`, `-s`, `-lm`, `-lpthread`, `-lstdc++`, `-fdiagnostics-color=…`, `-fmax-errors=…`, `-pipe`, `-fsanitize=…` | passed to every build unchanged |
+| harmless | `-O0`…`-O3`, `-Os`, `-Og`, `-Ofast`, `-g`, `-g0`…`-g3`, `-W<name>` and `-Wno-<name>` for warning names (not `-Wp,` `-Wl,` `-Wa,`), `-w`, `-pedantic`, `-pedantic-errors`, `-pthread`, `-static`, `-static-libstdc++`, `-static-libgcc`, `-s`, `-lm`, `-lpthread`, `-lstdc++`, `-fdiagnostics-color=…`, `-fmax-errors=…`, `-pipe`, `-fsanitize=…`, `-f[no-]strict-aliasing` | passed to every build unchanged |
 | libraries | other `-l<lib>`, `-L<dir>` | passed to builds; pruning disabled (R4-K) |
 | controlled | `-o`, `-MD`, `-MMD`, `-MF`, `-MT` | `-o` replaced per build by a temporary path; dependency outputs dropped |
 | rejected | `-c`, `-S`, `-E`, `-include`, `-imacros`, `-Wp,…`, `-Xpreprocessor`, `-Wl,…`, `-Xlinker`, `-Wa,…`, `-Xassembler`, `-save-temps`, `-B…`, `--sysroot`, `-isysroot`, `-M`, `-MM`, more than one input | error |
 | unmodelled | anything else | passed to builds; disables resolution and pruning (only `raw.cpp`), with a message naming the option; exact profile-origin `inert` occurrences have a preprocessing permission exemption (§4.3), while the semantic pruning gate remains |
+
+Profile `link` options beginning with `-Wl,` are also harmless when every
+comma-separated item is `-s`, `--strip-all`, `--as-needed`, `--no-as-needed`,
+or `--stack=<decimal digits>` (also `--stack,<decimal digits>`). Empty items,
+malformed numbers and every other item keep the whole option classified as
+libraries. Search paths (`-L`, `-Wl,-R`, `-rpath`) remain outside this allowlist:
+they can shadow otherwise harmless libraries. Compile commands still reject
+`-Wl,` options.
+
+The allowlisted link options and strict-aliasing flags act only at link time
+or code generation and add no reference into the translation unit. Pruning removes only declarations that no reference
+reaches, and the original and the candidate are built with the same options.
+`--as-needed` changes only DT_NEEDED for libraries that are themselves classified
+separately. For the harmless libraries this matches what static archives already
+do: their members are pulled only when referenced.
 
 `-D`/`-U` in the compile command are local settings (e.g. `-DLOCAL`): they
 apply to the baseline and the `raw` checks only; configurations that check

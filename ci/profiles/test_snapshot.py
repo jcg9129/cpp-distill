@@ -331,10 +331,8 @@ predefined = "fixture-predefined.txt"
         self.assertEqual(profile['alias'], 'timus')
         self.assertEqual(profile['libraries'], ['mingw-w64', 'libstdc++'])
         self.assertEqual(profile['link'], ['-static', '-Wl,-s,--stack=67108864'])
-        self.assertEqual(profile['inert'], ['-fno-strict-aliasing'])
-        self.assertEqual(operations(profile['flags'], profile['inert']), [('ONLINE_JUDGE', '#define ONLINE_JUDGE 1')])
-        with self.assertRaisesRegex(ValueError, 'unmodelled'):
-            operations(profile['flags'])
+        self.assertNotIn('inert', profile)
+        self.assertEqual(operations(profile['flags']), [('ONLINE_JUDGE', '#define ONLINE_JUDGE 1')])
         self.assertNotIn('build', profile)
         self.assertNotIn('probe_source_bytes', profile)
         self.assertNotIn('probe_output_bytes', profile)
@@ -630,6 +628,13 @@ predefined = "fixture-predefined.txt"
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 operations([flag], [flag])
         self.assertEqual(operations(['-O2', '-Wall', '-fmodules', '-fopenmp', '-pthread', '-march=native', '-fconstexpr-depth=1024'], ['-fconstexpr-depth=1024']), [])
+
+    def test_strict_aliasing_flags_are_harmless_without_inert(self):
+        for flag in ['-fno-strict-aliasing', '-fstrict-aliasing']:
+            with self.subTest(flag=flag):
+                self.assertEqual(operations([flag]), [])
+                with self.assertRaisesRegex(ValueError, 'inert must name distinct unmodelled'):
+                    operations([flag], [flag])
 
     def test_triple_only_vendor_compatibility(self):
         self.assertTrue(compatible_triple('x86_64-linux-gnu', 'x86_64-pc-linux-gnu'))

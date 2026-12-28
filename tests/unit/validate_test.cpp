@@ -344,16 +344,35 @@ TEST(validate_profile_link_options_use_command_pruning_policy) {
   const auto cwd = std::filesystem::current_path();
   const auto local = parseCompileCommand({"g++", "main.cpp"}, cwd).value();
   ResolveResult flat; flat.text = "int main(){}\n";
-  for (const auto* flag : {"-lm", "-lpthread", "-lstdc++", "-static", "-static-libstdc++", "-static-libgcc", "-s",
-                           "-lssl", "-Llocal", "-Wl,--stack=268435456"}) {
+  for (const auto& [flag, external] : std::vector<std::pair<std::string, bool>>{
+      {"-lm", false}, {"-lpthread", false}, {"-lstdc++", false}, {"-static", false},
+      {"-static-libstdc++", false}, {"-static-libgcc", false}, {"-s", false},
+      {"-Wl,-s,--stack=67108864", false}, {"-Wl,--stack=268435456", false},
+      {"-Wl,-s", false}, {"-Wl,--strip-all", false}, {"-Wl,--as-needed", false},
+      {"-Wl,--no-as-needed", false}, {"-Wl,--as-needed,--no-as-needed,--strip-all", false},
+      {"-Wl,--stack,67108864,-s", false}, {"-Wl,--stack=0", false}, {"-Wl,--stack=0012", false},
+      {"-lssl", true}, {"-Llocal", true}, {"-Wl,-u,_IO_wfile_doallocate", true},
+      {"-Wl,--whole-archive", true}, {"-Wl,--no-whole-archive", true},
+      {"-Wl,-R/x", true}, {"-Wl,-R,/x", true}, {"-Wl,-rpath,/x", true}, {"-Wl,--rpath=/x", true},
+      {"-Wl,--stack=", true}, {"-Wl,--stack=12a", true}, {"-Wl,--stack=-12", true},
+      {"-Wl,--stack=+12", true}, {"-Wl,--stack= 12", true}, {"-Wl,--stack=12 ", true},
+      {"-Wl,--stack=0x100", true}, {"-Wl,--stack", true}, {"-Wl,--stack,", true},
+      {"-Wl,--stack,12a", true}, {"-Wl,--stack,-s", true}, {"-Wl,--stack,12,34", true},
+      {"-Wl,", true}, {"-Wl,,-s", true}, {"-Wl,-s,", true}, {"-Wl,-s,,--as-needed", true},
+      {"-Wl,-s,--stack=12a,--as-needed", true}, {"-Wl,--as-needed,-u,x", true},
+      {"-Wl,--strip-all=/x", true}, {"-Wl,--as-needed=1", true}}) {
     p.link = {flag};
     Configuration c; c.command = flatCommand(local, &p, "g++", true).value();
     c.probe.triple = p.triple; c.probe.dialect = p.dialect;
     const auto argv = c.command.buildArgv("flat.cpp", "program", true, {});
-    CHECK_EQ(std::count(argv.begin(), argv.end(), flag), 1);
+    std::vector<std::string> expectedArgv{"g++", "flat.cpp", "-std=" + p.dialect.name};
+    expectedArgv.insert(expectedArgv.end(), p.flags.begin(), p.flags.end());
+    expectedArgv.insert(expectedArgv.end(), {flag, "-o", "program"});
+    CHECK_EQ(argv, expectedArgv);
+    CHECK_EQ(c.command.args.back().spelling, (std::vector<std::string>{flag}));
     const auto model = preparePruning(c, {}, flat, &p).value();
-    const bool external = std::string_view(flag) == "-lssl" || std::string_view(flag) == "-Llocal" ||
-        std::string_view(flag).starts_with("-Wl,");
+    CHECK_EQ(std::count(model.untranslatedOptions.begin(), model.untranslatedOptions.end(), flag), 1);
+    CHECK(std::find(model.parseArgv.begin(), model.parseArgv.end(), flag) == model.parseArgv.end());
     CHECK_EQ(c.command.pruningAllowed().allowed, !external);
     if (external) {
       CHECK_EQ(model.disabledReasons, (std::vector<std::string>{"external library option: " + std::string(flag),
@@ -361,12 +380,31 @@ TEST(validate_profile_link_options_use_command_pruning_policy) {
     } else {
       CHECK(model.disabledReasons.empty());
       CHECK(computeRetention(model).value().disabledReasons.empty());
-      const auto direct = parseCompileCommand({"g++", "main.cpp", flag}, cwd).value();
-      CHECK_EQ(c.command.args.back().classification, direct.args.back().classification);
+      CHECK_EQ(c.command.args.back().classification, Class::harmless);
+      if (!flag.starts_with("-Wl,")) {
+        const auto direct = parseCompileCommand({"g++", "main.cpp", flag}, cwd).value();
+        CHECK_EQ(c.command.args.back().classification, direct.args.back().classification);
+      }
     }
     // The local fallback omits profile link options, regardless of classification.
     const auto fallback = flatCommand(local, &p, "g++", false).value().buildArgv("flat.cpp", "program", true, {});
     CHECK(std::find(fallback.begin(), fallback.end(), flag) == fallback.end());
+  }
+}
+TEST(validate_strict_aliasing_flags_are_untranslated_without_disabling_pruning) {
+  ResolveResult flat; flat.text = "int main(){}\n";
+  for (const auto* flag : {"-fno-strict-aliasing", "-fstrict-aliasing"}) {
+    Configuration c;
+    c.command = parseCompileCommand({"g++", "main.cpp", flag}, std::filesystem::current_path()).value();
+    c.probe.triple = "x86_64-linux-gnu"; c.probe.dialect = {"c++23", false, 202302};
+    CHECK(c.command.resolutionAllowed()); CHECK(c.command.pruningAllowed());
+    CHECK_EQ(c.command.buildArgv("flat.cpp", "program", true, {}),
+             (std::vector<std::string>{"g++", "flat.cpp", flag, "-o", "program"}));
+    const auto model = preparePruning(c, {}, flat, nullptr).value();
+    CHECK_EQ(model.untranslatedOptions, (std::vector<std::string>{flag}));
+    CHECK(model.disabledReasons.empty());
+    CHECK(computeRetention(model).value().disabledReasons.empty());
+    CHECK(std::find(model.parseArgv.begin(), model.parseArgv.end(), flag) == model.parseArgv.end());
   }
 }
 TEST(validate_atcoder_flat_pruning_remaining_reasons_and_link_provenance) {
@@ -404,7 +442,9 @@ TEST(validate_atcoder_flat_pruning_remaining_reasons_and_link_provenance) {
     CHECK(std::find(build.begin(), build.end(), "-DLOCAL") == build.end());
     CHECK_EQ(std::find(build.begin(), build.end(), "-llocal") != build.end(), libraries && !check);
     std::vector<std::string> expected;
-    const auto links = check ? p.link : libraries ? std::vector<std::string>{"-L", "-llocal"} : std::vector<std::string>{};
+    auto links = check ? p.link : libraries ? std::vector<std::string>{"-L", "-llocal"} : std::vector<std::string>{};
+    // The profile's as-needed control is harmless; search paths and libraries still gate pruning.
+    std::erase(links, "-Wl,--as-needed");
     for (const auto& flag : links) expected.push_back("external library option: " + flag);
     if (!check && libraries) expected.insert(expected.end(), {"untranslated semantic option: -L local-lib", "untranslated semantic option: -llocal"});
     expected.insert(expected.end(), semantic.begin(), semantic.end());

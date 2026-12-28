@@ -685,7 +685,7 @@ int main(int argc, char** argv) {
     commandCase("provenance: -I the resource directory",{"g++","-std=gnu++20","-I",resourceInclude,"empty.cpp"},false,nullptr,false,false);
     commandCase("provenance: -I inside the resource directory",{"g++","-std=gnu++20","-I",resourceInclude + "/sub","empty.cpp"},false,nullptr,false,false);
     commandCase("provenance: -I containing the resource directory",{"g++","-std=gnu++20","-I",std::string(pruningResourceDirectory),"empty.cpp"},false,nullptr,false,false);
-    commandCase("allowlist: unknown option",{"g++","-std=gnu++20","-fno-strict-aliasing","empty.cpp"},true);
+    commandCase("allowlist: unknown option",{"g++","-std=gnu++20","-fwrapv","empty.cpp"},true);
     commandCase("allowlist: reserved -D",{"g++","-std=gnu++20","-D__UINT32_TYPE__=unsigned long","empty.cpp"},true);
 #ifndef _WIN32
     commandCase("allowlist: CPATH",{"g++","-std=gnu++20","empty.cpp"},true,"CPATH");
