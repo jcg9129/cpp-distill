@@ -177,6 +177,27 @@ TEST(profile_approximate_identity_absence_and_derived_constants) {
   }
   CHECK(!approximateAllowed("_M_IA64")); CHECK(!approximateAllowed("__UINT128_C"));
 }
+TEST(profile_approximate_x86_64_sse_math_a22) {
+  for (const auto* selector : {"qoj", "cses", "codeforces", "timus", "library-checker", "kattis"}) {
+    auto loaded = lookupProfile(selector); CHECK(loaded.ok()); if (!loaded.ok()) continue;
+    const auto& p = loaded.value(); CHECK(!p.reproduced); CHECK(p.triple.starts_with("x86_64-"));
+    for (const auto* name : {"__SSE_MATH__", "__SSE2_MATH__"}) {
+      CHECK(!approximateAllowed(name));
+      const auto fact = p.initialState(name);
+      CHECK_EQ(fact.state, MacroState::known);
+      if (fact.definition) CHECK_EQ(fact.definition->replacement, "1");
+      CHECK_EQ(fact.provenance.back(), FactOrigin::allowList);
+    }
+    // Options that can change the x86-64 fpmath default keep the names unknown.
+    for (const auto* option : {"-mfpmath=387", "-mfpmath=sse", "-m32", "-m16", "-Wp,-m32", "-Wp,-mfpmath=387", "-Xpreprocessor"}) {
+      auto changed = p; changed.flags.push_back(option);
+      CHECK_EQ(changed.initialState("__SSE2_MATH__").state, MacroState::unknown);
+    }
+    // Other ISA and floating-evaluation settings stay outside the allowlist.
+    for (const auto* name : {"__SSE2__", "__FLT_EVAL_METHOD__", "__OPTIMIZE__"})
+      CHECK_EQ(p.initialState(name).state, MacroState::unknown);
+  }
+}
 TEST(profile_approximate_forged_constant_snapshot_stays_unknown) {
   auto files = embeddedProfileFiles();
   auto& snapshot = files.at("qoj-gcc15-cpp23-predefined.txt");
