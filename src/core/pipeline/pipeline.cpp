@@ -12,6 +12,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <set>
 
 namespace distill {
 namespace {
@@ -78,6 +79,7 @@ struct Pipeline {
     std::vector<ResolutionDecision> satisfied;
     ProcessRecord record;
     std::vector<std::string> progress;
+    std::set<std::filesystem::path> files; // work entries at launch
   } baselineGate, rawGate, flatGate;
   std::optional<Error> rawFailure;
   unsigned availableJobs() const {
@@ -205,6 +207,8 @@ struct Pipeline {
     if (spec.timeout.count() <= 0) throw Error{currentStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
     spec.maxOutputBytes = (std::min)(spec.maxOutputBytes,options.maxProcessOutput);
     gate.before = result; gate.configuration = c; gate.satisfied = std::move(satisfied);
+    gate.files.clear();
+    for (const auto& entry : std::filesystem::directory_iterator(work.path)) gate.files.insert(entry.path().filename());
     gate.record = {currentStep,spec}; result.processes.push_back(gate.record);
     const auto phaseDeadline = deadline;
     gate.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,processStep = currentStep,
@@ -247,6 +251,14 @@ struct Pipeline {
   bool finishRaw() {
     auto built = finishBuild(rawGate);
     if (!built.ok()) {
+      // The kept work directory must match serial execution: drop files that
+      // speculative successors wrote after raw launched (e.g. flat.cpp).
+      std::error_code ec;
+      for (const auto& entry : std::filesystem::directory_iterator(work.path,ec)) {
+        const auto name = entry.path().filename();
+        if (!rawGate.files.contains(name) && name != "raw.exe" && name != "baseline.exe")
+          std::filesystem::remove_all(entry.path(),ec);
+      }
       work.keep = true; result.keptWork = work.path;
       result.checks.push_back({"raw",built.error().message,rawGate.configuration,{}});
       rawFailure = Error{"raw failed: " + built.error().message + "; work files kept at " + pathToUtf8(work.path)};
@@ -367,7 +379,13 @@ struct Pipeline {
         result.assumptions.insert(result.retention->assumptions.begin(),result.retention->assumptions.end());
         if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
         return;
-      } catch (const Error& e) {
+      } catch (const std::exception&) {
+        // Only Error is handled below; a failed flat build still wins, as serially
+        // this analysis would never have run.
+        if (!finishFlat()) return;
+        throw;
+      }
+      catch (const Error& e) {
         if (!finishFlat()) return;
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
@@ -574,6 +592,16 @@ struct Pipeline {
     if (c.kind == "local") for (const auto& f : options.profile->link)
       c.changes.push_back({{f}, "profile link option omitted for local fallback; local link options retained"});
   }
+  void fail(const Error& e) {
+    auto failure = e;
+    try {
+      finishBaseline();
+      if (!finishRaw()) failure = *rawFailure;
+    } catch (const Error& baselineError) { failure = baselineError; }
+    result.exitCode = 1; result.bytes.clear(); result.artifact.clear();
+    result.diagnostic += failure.message + '\n';
+    result.resultLine = "distill: nothing written, runtime " + result.runtime;
+  }
   PipelineResult run() {
     if (options.verifyFinal) result.optionLines.push_back("verify=final");
     try {
@@ -674,7 +702,11 @@ struct Pipeline {
             compare(c, rawPath, false, flatPath, raw);
             if (!options.samples.empty()) runs["original flat configuration"] = execute(c,build(c,command.source,false,"original-flat"));
             // Keep raw authoritative even if flat preprocessing failed first.
+            // Serially the raw build ran in its own step: its wait does not
+            // consume this step's budget.
+            const auto rawWait = Clock::now();
             if (!finishRaw()) return;
+            deadline += Clock::now() - rawWait;
             if (speculate(c)) {
               startBuild(flatGate,c,flatPath,true,"flat",
                   [rawPath,flatPath,rawBytes = rawChecked.text,flatBytes = result.resolution.text,phaseDeadline = deadline] {
@@ -781,14 +813,17 @@ struct Pipeline {
       result.exitCode = options.strict && (result.artifact != "pruned" || result.verification != "target") ? 3 : 0;
       result.resultLine = "distill: wrote " + result.artifact + " (" + result.verification + "), runtime " + result.runtime;
     } catch (const Error& e) {
-      auto failure = e;
+      fail(e);
+    } catch (const std::exception&) {
+      // A successor's non-Error exception must not hide an earlier gate's
+      // failure (baseline > raw), which serially would have stopped first.
+      std::optional<Error> gate;
       try {
         finishBaseline();
-        if (!finishRaw()) failure = *rawFailure;
-      } catch (const Error& baselineError) { failure = baselineError; }
-      result.exitCode = 1; result.bytes.clear(); result.artifact.clear();
-      result.diagnostic += failure.message + '\n';
-      result.resultLine = "distill: nothing written, runtime " + result.runtime;
+        if (!finishRaw()) gate = *rawFailure;
+      } catch (const Error& baselineError) { gate = baselineError; }
+      if (!gate) { if (flatGate.build.valid()) flatGate.build.wait(); throw; }
+      fail(*gate);
     }
     if (!options.assumeInstantiationEffects && (!result.pruningModel || !result.retention))
       result.diagnostic += "pruning assumption disabled: A11 instantiation-effects (--no-assume=instantiation-effects)\n";

@@ -980,6 +980,13 @@ TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
       CHECK_EQ(parallel.pruningModel.has_value(),serial.pruningModel.has_value());
       CHECK_EQ(parallel.retention.has_value(),serial.retention.has_value());
       CHECK_EQ(parallel.keptWork.has_value(),serial.keptWork.has_value());
+      // A kept work directory holds no files of rolled-back speculative phases.
+      const auto listing = [](const std::optional<std::filesystem::path>& dir) {
+        std::set<std::string> names;
+        if (dir) for (const auto& entry : std::filesystem::directory_iterator(*dir)) names.insert(pathToUtf8(entry.path().filename()));
+        return names;
+      };
+      CHECK(listing(parallel.keptWork) == listing(serial.keptWork));
       CHECK_EQ(stableReport(parallel.diagnostic),stableReport(serial.diagnostic));
       CHECK_EQ(stableReport(parallel.report),stableReport(serial.report));
       CHECK_EQ(parallel.processes.size(),serial.processes.size());
