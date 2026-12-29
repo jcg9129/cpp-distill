@@ -35,6 +35,9 @@ add_test(NAME unit COMMAND distill_unit_tests
 add_test(NAME unit_jobs COMMAND distill_unit_tests --filter pipeline_jobs_)
 add_test(NAME unit_verify_final COMMAND distill_unit_tests --filter pipeline_verify_final_)
 set_tests_properties(unit unit_jobs unit_verify_final PROPERTIES TIMEOUT 240)
+# The raw/flat/rendering fault matrix covers four job counts and both rendering
+# options with all/final verification, using real compiler builds.
+set_tests_properties(unit_jobs PROPERTIES TIMEOUT 600)
 # Replace the baseline object in these test binaries with a synthetic baseline
 # emitted by the real merger/embedder. The committed matrix data stays untouched.
 set(member_fixture "${CMAKE_CURRENT_BINARY_DIR}/embedded_members.cpp")

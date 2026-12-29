@@ -6,6 +6,7 @@
 #include "evaluate.h"
 #include "profile.h"
 #include <algorithm>
+#include <atomic>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -63,7 +64,7 @@ struct Fixture {
         if (fault == "baseline-throw-standard") throw std::runtime_error("failure");
         if (fault == "baseline-throw-unknown") throw 42;
       }
-      for (const auto* stage : {"raw", "flat"}) {
+      for (const auto* stage : {"raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
         if (fault == std::string(stage) + "-build-throw" &&
             std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
               return pathFromUtf8(arg).filename() == std::string(stage) + ".exe";
@@ -128,11 +129,17 @@ struct Fixture {
         }
       }
       auto result = runProcess(spec);
-      for (const auto* stage : {"raw", "flat"}) {
+      for (const auto* stage : {"raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
         const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
         if (!result.ok() || output == spec.argv.end() || output + 1 == spec.argv.end()) continue;
         const auto program = pathFromUtf8(*(output + 1));
         if (program.filename() != std::string(stage) + ".exe") continue;
+        if (fault == std::string(stage) + "-build" && (std::string_view(stage) == "pruned" || std::string_view(stage) == "shortened")) {
+          result.value().exitCode = 1; result.value().stderrText = "test-only build failure";
+        }
+        const bool rendering = std::string_view(stage) == "unmarked" || std::string_view(stage) == "compact" || std::string_view(stage) == "shortened";
+        if (rendering && fault == "rendering-timeouts") result.value().timedOut = true;
+        if (rendering && fault == "rendering-caps") result.value().stdoutTruncated = true;
         if (fault == std::string(stage) + "-build-timeout") result.value().timedOut = true;
         if (fault == std::string(stage) + "-build-cap") result.value().stderrTruncated = true;
         if (fault == std::string(stage) + "-build-no-output") std::filesystem::remove(program);
@@ -748,9 +755,9 @@ TEST(pipeline_jobs_baseline_exceptions_roll_back_results_and_progress) {
     const auto serial = f.run(fault); CHECK_EQ(serial.exitCode,1);
     CHECK(serial.diagnostic.starts_with("baseline failed: "));
     const auto serialProgress = std::exchange(progress,{});
-    for (const unsigned jobs : equivalenceCases({2u},{4u})) {
+    for (const unsigned jobs : {2u,3u,4u,8u}) {
       f.options.jobs = jobs;
-      bool rawLaunched = false;
+      std::atomic<bool> rawLaunched = false;
       f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
         if (!entering) return;
         const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
@@ -782,7 +789,7 @@ TEST(pipeline_jobs_link_failure_drops_speculative_verbose_progress) {
   const auto serial = f.run(); CHECK_EQ(serial.exitCode,1);
   const auto serialProgress = std::exchange(progress,{});
   CHECK_EQ(serialProgress,(std::vector<std::string>{"probe local compiler","baseline build"}));
-  for (const unsigned jobs : equivalenceCases({2u},{4u})) {
+  for (const unsigned jobs : {2u,3u,4u,8u}) {
     f.options.jobs = jobs;
     const auto parallel = f.run(); CHECK_EQ(parallel.exitCode,1); CHECK(!parallel.keptWork);
     CHECK_EQ(progress,serialProgress); progress.clear();
@@ -830,6 +837,41 @@ TEST(pipeline_jobs_records_retain_effective_launch_specs) {
   CHECK_EQ(rawBuilds,1u); CHECK_EQ(flatBuilds,1u);
 }
 
+TEST(pipeline_jobs_rendering_records_retain_launch_specs) {
+  for (const unsigned jobs : {2u,3u,4u,8u}) for (const bool verifyFinal : {false,true}) {
+    Fixture f("int main(){int longLocalName=0;return longLocalName;}\n");
+    f.options.samples.clear(); f.options.jobs = jobs; f.options.shortenNames = true;
+    f.options.verifyFinal = verifyFinal; f.options.maxProcessOutput = 2 * 1024 * 1024;
+    std::mutex mutex; std::vector<ProcessSpec> launched;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering) { std::lock_guard lock(mutex); launched.push_back(spec); }
+    };
+    const auto result = f.run(); CHECK_EQ(result.exitCode,0);
+    CHECK_EQ(result.processes.size(),launched.size());
+    for (const auto& record : result.processes) {
+      const auto actual = std::find_if(launched.begin(),launched.end(),[&](const auto& spec) {
+        return record.spec.argv == spec.argv && record.spec.cwd == spec.cwd;
+      });
+      CHECK(actual != launched.end()); if (actual == launched.end()) continue;
+      CHECK_EQ(record.spec.timeout,actual->timeout);
+      CHECK_EQ(record.spec.maxOutputBytes,actual->maxOutputBytes);
+      CHECK_EQ(record.spec.stdinFile,actual->stdinFile);
+      CHECK_EQ(record.spec.memoryLimitBytes,actual->memoryLimitBytes);
+      const auto output = std::find(record.spec.argv.begin(),record.spec.argv.end(),"-o");
+      if (output != record.spec.argv.end() && output + 1 != record.spec.argv.end()) {
+        const auto name = pathFromUtf8(*(output + 1)).filename();
+        if (name == "pruned.exe" || name == "unmarked.exe" || name == "compact.exe" || name == "shortened.exe") {
+          CHECK_EQ(record.spec.maxOutputBytes,f.options.maxProcessOutput);
+          CHECK(record.spec.timeout > std::chrono::milliseconds(0));
+          CHECK(record.spec.timeout < f.options.stepTimeout);
+        }
+      }
+      launched.erase(actual);
+    }
+    CHECK(launched.empty());
+  }
+}
+
 TEST(pipeline_jobs_expired_batch_has_no_launch_records) {
   for (const unsigned jobs : {1u,4u}) {
     Fixture f("int main(){return 0;}\n"); f.options.samples.clear(); f.options.jobs = jobs;
@@ -845,13 +887,13 @@ TEST(pipeline_jobs_expired_batch_has_no_launch_records) {
 
 TEST(pipeline_default_reports_omit_scheduling_and_default_check_metadata) {
   Fixture f("int main(){return 0;}\n"); f.options.samples.clear(); f.options.noPrune = true;
-  CHECK_EQ(f.options.jobs,2u);
+  CHECK_EQ(f.options.jobs,std::min(4u,std::max(2u,std::thread::hardware_concurrency())));
   const auto defaults = f.run(); CHECK_EQ(defaults.exitCode,0); CHECK(defaults.optionLines.empty());
   CHECK(defaults.report.find("option jobs=") == defaults.report.npos);
   CHECK(defaults.report.find("option verify=") == defaults.report.npos);
-  f.options.jobs = 4;
-  const auto parallel = f.run(); CHECK(parallel.optionLines.empty());
-  CHECK_EQ(stableReport(parallel.report),stableReport(defaults.report));
+  f.options.jobs = 1;
+  const auto serial = f.run(); CHECK(serial.optionLines.empty());
+  CHECK_EQ(stableReport(serial.report),stableReport(defaults.report));
   f.options.verifyFinal = true;
   const auto final = f.run(); CHECK_EQ(final.optionLines,(std::vector<std::string>{"verify=final"}));
 }
@@ -866,7 +908,7 @@ TEST(pipeline_jobs_baseline_raw_builds_and_failure_precedence) {
     f.options.jobs = 1;
     const auto serial = f.run(fault);
     const auto serialProgress = std::exchange(progress,{});
-    for (const unsigned jobs : equivalenceCases({2u},{4u})) {
+    for (const unsigned jobs : {2u,3u,4u,8u}) {
       f.options.jobs = jobs;
       const auto parallel = f.run(fault);
       CHECK_EQ(parallel.bytes,serial.bytes); CHECK_EQ(parallel.artifact,serial.artifact);
@@ -912,7 +954,7 @@ TEST(pipeline_flat_link_failure_can_have_a_successfully_built_pruned_successor) 
 }
 
 TEST(pipeline_jobs_global_bound_and_baseline_raw_overlap) {
-  for (const unsigned jobs : equivalenceCases({2u},{4u})) {
+  for (const unsigned jobs : {2u,3u,4u,8u}) {
     Fixture f("int main(){return 0;}\n");
     f.options.samples.clear(); f.options.noPrune = true; f.options.jobs = jobs;
     std::mutex mutex;
@@ -950,17 +992,24 @@ TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
   for (const auto* fault : {"", "raw-build", "flat-build", "disabled", "render",
        "raw-build-and-flat-preprocess", "raw-build-timeout", "flat-build-timeout",
        "raw-build-cap", "flat-build-cap", "raw-build-throw", "flat-build-throw",
-       "raw-build-no-output", "flat-build-no-output"}) {
+       "raw-build-no-output", "flat-build-no-output", "pruned-build", "pruned-build-timeout", "pruned-build-cap",
+       "unmarked-build", "compact-build", "shortened-build",
+       "unmarked-build-timeout", "compact-build-timeout", "shortened-build-timeout",
+       "unmarked-build-cap", "compact-build-cap", "shortened-build-cap",
+       "unmarked-preprocess", "compact-preprocess", "rendering-builds", "compact-and-shortened-build",
+       "rendering-timeouts", "rendering-caps"})
+    for (const bool shorten : {false,true}) for (const bool verifyFinal : {false,true}) {
     Fixture f("// comment\nint unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
-    f.options.samples.clear(); f.options.shortenNames = true;
+    f.options.samples.clear(); f.options.shortenNames = shorten; f.options.compactWhitespace = !shorten;
+    f.options.verifyFinal = verifyFinal;
     std::vector<std::string> progress;
     f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
     f.options.jobs = 1;
     const auto serial = f.run(fault);
     const auto serialProgress = std::exchange(progress,{});
-    for (const unsigned jobs : {2u,4u}) {
+    for (const unsigned jobs : {2u,3u,4u,8u}) {
       f.options.jobs = jobs;
-      bool flatPreprocessed = false, pruningStarted = false;
+      std::atomic<bool> flatPreprocessed = false, pruningStarted = false;
       f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
         if (!entering) return;
         if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") pruningStarted = true;
@@ -974,8 +1023,9 @@ TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
       CHECK_EQ(parallel.artifact,serial.artifact); CHECK_EQ(parallel.verification,serial.verification);
       CHECK_EQ(parallel.runtime,serial.runtime); CHECK_EQ(parallel.resultLine,serial.resultLine);
       CHECK_EQ(parallel.assumptions,serial.assumptions); CHECK_EQ(parallel.optionLines,serial.optionLines);
-      CHECK_EQ(parallel.lineMarkers,serial.lineMarkers); CHECK_EQ(parallel.compactWhitespace,serial.compactWhitespace);
-      CHECK_EQ(parallel.shortenNames,serial.shortenNames);
+      CHECK_EQ(stableReport(parallel.lineMarkers),stableReport(serial.lineMarkers));
+      CHECK_EQ(stableReport(parallel.compactWhitespace),stableReport(serial.compactWhitespace));
+      CHECK_EQ(stableReport(parallel.shortenNames),stableReport(serial.shortenNames));
       CHECK_EQ(parallel.resolution.text,serial.resolution.text);
       CHECK_EQ(parallel.pruningModel.has_value(),serial.pruningModel.has_value());
       CHECK_EQ(parallel.retention.has_value(),serial.retention.has_value());
@@ -996,7 +1046,8 @@ TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
       if (std::string_view(fault).starts_with("raw-build")) {
         CHECK_EQ(parallel.exitCode,1); CHECK(parallel.keptWork);
         CHECK(parallel.diagnostic.starts_with("raw failed: "));
-        CHECK(!pruningStarted); CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
+        if (jobs < 3 || std::string_view(fault) == "raw-build-and-flat-preprocess") CHECK(!pruningStarted);
+        CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
         CHECK(std::none_of(parallel.processes.begin(),parallel.processes.end(),[](const auto& p) {
           return p.step == "select configuration" || p.step == "flat checks";
         }));
@@ -1030,12 +1081,14 @@ TEST(pipeline_jobs_flat_failure_precedes_pruning_keep_error) {
 }
 
 TEST(pipeline_jobs_global_bound_and_raw_flat_analysis_overlap) {
-  for (const unsigned jobs : {1u,2u,4u}) {
+  for (const unsigned jobs : {1u,2u,3u,4u,8u}) {
     Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
     f.options.samples.clear(); f.options.jobs = jobs;
     std::mutex mutex;
     test::Rendezvous rawAndFlat(2,std::chrono::seconds(2)), flatAndWorker(2,std::chrono::seconds(2));
+    test::Rendezvous rawFlatWorker(3,std::chrono::seconds(2));
     unsigned active = 0, peak = 0;
+    bool tripleOverlap = false;
     bool rawActive = false, flatActive = false, preprocessingActive = false, workerActive = false;
     bool rawOverlap = false, flatOverlap = false;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
@@ -1064,9 +1117,11 @@ TEST(pipeline_jobs_global_bound_and_raw_flat_analysis_overlap) {
         if (worker) workerActive = true;
         rawOverlap |= rawActive && preprocessingActive;
         flatOverlap |= flatActive && workerActive;
+        tripleOverlap |= rawActive && flatActive && workerActive;
       }
       if (jobs > 1) {
         if (name == "raw.exe" || flatPreprocess) rawAndFlat.arriveAndWait();
+        if (jobs >= 3 && (name == "raw.exe" || name == "flat.exe" || worker)) rawFlatWorker.arriveAndWait();
         if (name == "flat.exe" || worker) flatAndWorker.arriveAndWait();
       }
     };
@@ -1077,7 +1132,46 @@ TEST(pipeline_jobs_global_bound_and_raw_flat_analysis_overlap) {
     else {
       CHECK(rawAndFlat.completed()); CHECK(rawOverlap);
       CHECK(flatAndWorker.completed()); CHECK(flatOverlap);
+      if (jobs >= 3) { CHECK(rawFlatWorker.completed()); CHECK(tripleOverlap); }
     }
+  }
+}
+
+TEST(pipeline_jobs_rendering_builds_overlap_pruned_and_respect_bound) {
+  for (const unsigned jobs : {1u,2u,3u,4u,8u}) for (const bool verifyFinal : {false,true}) {
+    Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
+    f.options.samples.clear(); f.options.jobs = jobs; f.options.shortenNames = true;
+    f.options.verifyFinal = verifyFinal;
+    const auto expected = jobs == 1 ? 1u : verifyFinal ? 2u : std::min(jobs,4u);
+    test::Rendezvous builds(expected,std::chrono::seconds(2));
+    std::mutex mutex;
+    unsigned active = 0, peak = 0, renderingActive = 0, renderingPeak = 0;
+    bool prunedActive = false, overlap = false;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
+      const auto name = output == spec.argv.end() || output + 1 == spec.argv.end() ? std::string{} :
+          pathToUtf8(pathFromUtf8(*(output + 1)).filename());
+      const bool rendering = name == "pruned.exe" || name == "unmarked.exe" || name == "compact.exe" || name == "shortened.exe";
+      {
+        std::lock_guard lock(mutex);
+        if (!entering) {
+          --active;
+          if (rendering) --renderingActive;
+          if (name == "pruned.exe") prunedActive = false;
+          return;
+        }
+        ++active; peak = std::max(peak,active);
+        if (rendering) { ++renderingActive; renderingPeak = std::max(renderingPeak,renderingActive); }
+        if (name == "pruned.exe") prunedActive = true;
+        overlap |= prunedActive && renderingActive > 1;
+      }
+      if (rendering) builds.arriveAndWait();
+    };
+    const auto result = f.run();
+    CHECK_EQ(result.exitCode,0); CHECK_EQ(result.artifact,"pruned");
+    CHECK_EQ(active,0u); CHECK(peak <= jobs); CHECK_EQ(renderingActive,0u);
+    CHECK(builds.completed()); CHECK_EQ(renderingPeak,expected);
+    CHECK_EQ(overlap,jobs > 1);
   }
 }
 

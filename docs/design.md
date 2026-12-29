@@ -313,7 +313,7 @@ Distill options (before the compiler name):
 | `--judge <name\|file>` | judge profile (§4.3) |
 | `--keep <name>` | extra root; in source: `// distill: keep` before a declaration |
 | `--verify-run <path>` | also compare runs on a sample input (a file, or a directory of `*.in`, sorted, no recursion); repeatable |
-| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default 2). Options precede the compiler; compiler arguments are left intact. |
+| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default: hardware thread count clamped to 2–4; 2 if unknown). Options precede the compiler; compiler arguments are left intact. |
 | `--verify=all\|final` | Check every rendering by default; `final` defers intermediate rendering builds and runs, checking them in reverse if the last fails. Raw, flat and pruned checks and every transformation invariant remain mandatory (§4.8). |
 | `--report <file>` | the report (§4.9) |
 | `--no-prune` | keep every declaration, but still resolve preprocessor conditionals for the judge and remove inactive `#if` branches (result `flat`); use `--merge-only` to keep everything |
@@ -378,17 +378,36 @@ limit fails its artifact; a deadline never promotes an unchecked artifact.
 
 ## 4. Components
 
-With `--jobs=N` (default 2), the pipeline batches independent initial compiler
-probes and the preprocessing pairs for raw, flat, marker omission and
-compaction. Without runtime samples and with at least two jobs, it also overlaps
-the baseline build with raw preparation and its build, the raw build with
-resolution, configuration selection and flat preprocessing checks, and the flat
-build with pruning analysis, retention, rendering and invariants. Raw is joined
-before launching the flat build; flat is joined before launching the pruned
-build (or before publishing an earlier analysis fallback). Outstanding builds
-reserve slots from the same N-process budget, which includes the pruning worker.
-`-j 1` keeps the serial pipeline. Commands with unmodelled flags stay serial
-because those flags may introduce shared side effects.
+With `--jobs=N` (default `min(4, max(2, hardware_concurrency()))`), the pipeline
+batches independent initial compiler probes and the preprocessing pairs for raw,
+flat, marker omission and compaction. Without runtime samples and with at least
+two jobs, it also overlaps the baseline build with raw preparation and its build,
+the raw build with resolution, configuration selection and flat preprocessing
+checks, and the flat build with pruning analysis, retention, rendering and
+invariants. With at least three jobs, flat's build and pruning analysis start
+while raw's build may still run. With two jobs, raw is joined before the flat
+build to leave a slot for analysis. Raw is joined before consuming flat's outcome;
+flat is joined before launching the pruned build or publishing an analysis
+fallback. A raw failure first reaps flat, then removes all speculative work files,
+so even the kept-work listing matches serial execution.
+
+After rendering the pruned bytes and passing flat's gate, launch the mandatory
+pruned build and prepare the requested marker-free, compact and shortened
+candidates. Their builds overlap pruned and each other within the same process
+budget. Shortening's analysis worker also counts towards that budget; its records
+and diagnostics are buffered until shortening is reached. If a slot is needed,
+reap an outstanding rendering build without consuming its outcome. Rendering
+build records and outcomes are consumed only at their original serial check
+points, after preprocessing comparisons and predecessor acceptance. Refused or
+failed predecessors discard all unused descendant records, checks, diagnostics
+and progress. Candidate files are never rewritten while a compiler reads them;
+all outstanding builds are reaped before retrying or cleaning up.
+
+Outstanding builds reserve slots from the same N-process budget, which includes
+the pruning worker and preprocessing batches. `-j 1` keeps the serial pipeline.
+Commands with unmodelled flags stay serial because those flags may introduce
+shared side effects. Runtime samples disable speculative builds. The CPU-based
+default affects scheduling only; reports omit it and remain deterministic.
 
 Every child retains its timeout and output cap; batches share the enclosing
 phase deadline, and a speculative build keeps the deadline of its launching
@@ -406,7 +425,8 @@ described below.
 Reports omit scheduling metadata (`--jobs`) and default check selections.
 Default reports retain their existing format, also with explicit `--verify=all`.
 
-`--verify=all` (default) retains the existing sequential rendering checks.
+`--verify=all` (default) retains every rendering check in serial acceptance order,
+while their builds may run speculatively.
 `--verify=final` keeps every raw, flat and pruned check, including builds,
 preprocessing comparisons, invariants and sample runs. Only intermediate
 renderings of the checked pruned artifact defer their builds/runs and the
@@ -428,9 +448,11 @@ deleting a dead function even when flat cannot link. It works with `--jobs`. Rep
 include `option verify=final` only for the non-default mode and exactly one
 `verify: <stage> build skipped (--verify=final)` line per deferred stage
 (`unmarked`, `compact`), even if a later failure causes it to be checked on
-step-back. Deferred stages have no passed check record unless subsequently
-checked. Comment stripping is already part of raw/flat/pruned rendering and
-keeps those mandatory checks; it has no separate redundant build to skip.
+step-back. Deferred stages have no build or passed check record unless
+subsequently checked. Only the last requested rendering is built ahead under `final`; builds
+needed on step-back start when that deferred stage is checked. Comment stripping
+is already part of raw/flat/pruned rendering and keeps those mandatory checks; it
+has no separate redundant build to skip.
 
 ### 4.1 Command model
 

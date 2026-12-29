@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "support.h"
 #include <algorithm>
+#include <thread>
 #include "core/validate/preprocess.h"
 #include "core/command/options.h"
 #include "core/prune/extract.h"
@@ -493,7 +494,7 @@ TEST(validate_pp_trimming_options) {
 
 TEST(validate_speed_options_and_compiler_boundary) {
   const auto defaults = parseDistillOptions({"main.cpp"});
-  CHECK_EQ(defaults.value().jobs,2u); CHECK(!defaults.value().verifyFinal);
+  CHECK_EQ(defaults.value().jobs,std::min(4u,std::max(2u,std::thread::hardware_concurrency()))); CHECK(!defaults.value().verifyFinal);
   for (const auto& args : std::vector<std::vector<std::string>>{
       {"--jobs=4","main.cpp"},
       {"--jobs","4","main.cpp"},
@@ -504,7 +505,7 @@ TEST(validate_speed_options_and_compiler_boundary) {
   CHECK_EQ(parseDistillOptions({"-j","1","main.cpp"}).value().jobs,1u);
   CHECK(!parseDistillOptions({"-j4","main.cpp"}).ok());
   const auto compiler = parseDistillOptions({"g++","--jobs=4","-j","4","main.cpp"});
-  CHECK_EQ(compiler.value().jobs,2u);
+  CHECK_EQ(compiler.value().jobs,defaults.value().jobs);
   CHECK_EQ(compiler.value().compile,(std::vector<std::string>{"g++","--jobs=4","-j","4","main.cpp"}));
   for (const auto& args : std::vector<std::vector<std::string>>{
       {"--jobs"}, {"--jobs=0","main.cpp"}, {"--jobs=-1","main.cpp"},

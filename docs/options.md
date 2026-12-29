@@ -306,8 +306,8 @@ one run each; the written file was byte-identical in every column:
 | atl segment-tree quick-start (6.4 KB out) | 10.6 s | 7.0 s | 9.0 s | 6.6 s |
 | atl top-tree basic (73 KB out) | 21.1 s | 15.7 s | 18.7 s | 14.6 s |
 
-The default is now two jobs. Without runtime samples, raw and flat verification
-builds overlap later analysis; every build still has to pass before its
+The default is now the hardware thread count, clamped to 2–4 (2 if unknown).
+Without runtime samples, raw and flat verification builds overlap later analysis; every build still has to pass before its
 successor can be accepted.
 
 ### `--verify=all|final`
@@ -338,14 +338,19 @@ or `compact`. It works with `--verify-run`.
 ### `--jobs=N`, `-j N`
 
 Run independent compiler and preprocessor invocations concurrently, at most N
-at a time (default 2). Output, report contents and order, exit status and
-diagnostics are the same as with one job; only the wall time changes. Commands
+at a time (default: hardware thread count clamped to 2–4; 2 if unknown). Output,
+report contents and order, exit status and diagnostics are the same as with one job; only the wall time changes. Commands
 with compiler flags distill doesn't model stay serial, because such flags can
 share files or load plugins. Each parallel job is a full compiler, so limit N to
 what the machine's memory allows. `-j 1` keeps execution serial. Without runtime
 samples, baseline, raw and flat builds can overlap successor preparation and
-analysis. A failed gate discards that speculative work, retaining the same
-fallback, diagnostic and progress as serial execution.
+analysis. With three or more jobs, raw, flat and pruning analysis can run
+together; raw is joined before consuming flat's outcome. With two jobs, raw is
+joined before launching flat. Once flat passes, rendering builds overlap pruned
+and each other. Results are accepted in serial order; a failed predecessor
+discards unused descendant records, diagnostics and progress. `--verify=final`
+still builds only the last requested rendering ahead, checking deferred stages
+on step-back. The pruning worker counts towards the same N-process bound.
 
 ## Information
 

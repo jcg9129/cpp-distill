@@ -81,9 +81,28 @@ struct Pipeline {
     std::vector<std::string> progress;
     std::set<std::filesystem::path> files; // work entries at launch
   } baselineGate, rawGate, flatGate;
+  struct RenderingBuild {
+    std::string name, step;
+    std::filesystem::path source;
+    std::future<ProcessAttempt> build;
+    std::optional<ProcessAttempt> finished;
+  };
+  std::vector<RenderingBuild> renderingBuilds;
+  struct PreparedShortening {
+    std::optional<ShortenedSource> candidate;
+    std::exception_ptr error;
+    std::vector<ProcessRecord> processes;
+    std::string diagnostic;
+    Clock::time_point deadline;
+  };
+  std::optional<PreparedShortening> preparedShortening;
+  unsigned renderingJobs() const {
+    return unsigned(std::count_if(renderingBuilds.begin(),renderingBuilds.end(),
+        [](const auto& b) { return b.build.valid(); }));
+  }
   std::optional<Error> rawFailure;
   unsigned availableJobs() const {
-    return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid());
+    return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid()) - renderingJobs();
   }
   bool speculate(const Configuration& c) const {
     return options.jobs > 1 && options.samples.empty() && independentCompilerCommand(command) && independentCompilerCommand(c.command);
@@ -104,6 +123,7 @@ struct Pipeline {
   }
   Result<ProcessResult> limited(const ProcessSpec& input, bool compilation = true, bool preprocessing = false,
                                 bool record = true, std::optional<ProcessRecord>* launched = nullptr) {
+    renderingSlot();
     auto spec = input;
     // Both the per-run cap and the enclosing phase deadline apply (§3/§4.6).
     const auto processDeadline = compilation ? deadline : std::min(deadline,Clock::now() + options.stepTimeout);
@@ -128,6 +148,7 @@ struct Pipeline {
   std::vector<ProcessAttempt> limitedBatch(const std::vector<ProcessSpec>& inputs, bool preprocessing = false) {
     std::vector<ProcessAttempt> attempts(inputs.size());
     std::atomic<std::size_t> next{0};
+    renderingSlot();
     const auto jobs = availableJobs();
     // Each worker owns one result slot. limited() captures the effective spec
     // at launch; only the caller publishes records, in consumption order.
@@ -185,6 +206,13 @@ struct Pipeline {
     return args;
   }
   std::filesystem::path build(const Configuration& c, const std::filesystem::path& file, bool generated, std::string_view name) {
+    for (auto& pending : renderingBuilds) if (pending.name == name) {
+      if (pending.build.valid()) pending.finished = pending.build.get();
+      if (!pending.finished) throw Error{"rendering build was not scheduled"};
+      if (pending.finished->record) result.processes.push_back(*pending.finished->record);
+      take(std::move(pending.finished->outcome));
+      return work.path / (std::string(name) + ".exe");
+    }
     ProcessSpec spec;
     const auto program = work.path / (std::string(name) + ".exe");
     std::filesystem::remove(program);
@@ -194,6 +222,93 @@ struct Pipeline {
     take(limited(spec));
     if (!std::filesystem::is_regular_file(program)) throw Error{"compiler did not produce an executable for " + pathToUtf8(file)};
     return program;
+  }
+  // Joining a speculative rendering frees a slot without publishing its
+  // outcome. Only build(), reached in serial check order, consumes the record.
+  void renderingSlot() {
+    if (availableJobs()) return;
+    for (auto& pending : renderingBuilds) if (pending.build.valid()) {
+      pending.finished = pending.build.get(); return;
+    }
+  }
+  void launchRendering(std::string name, std::string phase, const std::filesystem::path& source,
+                       Clock::time_point phaseDeadline) {
+    if (!availableJobs()) renderingSlot();
+    RenderingBuild pending; pending.name = std::move(name); pending.step = std::move(phase);
+    pending.source = source;
+    const auto program = work.path / (pending.name + ".exe");
+    std::filesystem::remove(program);
+    ProcessSpec spec; spec.argv = argv(*flatConfiguration,source,program,true); spec.cwd = work.path;
+    spec.timeout = (std::min)(options.stepTimeout,std::chrono::duration_cast<std::chrono::milliseconds>(phaseDeadline - Clock::now()));
+    spec.maxOutputBytes = (std::min)(spec.maxOutputBytes,options.maxProcessOutput);
+    if (spec.timeout.count() <= 0) {
+      ProcessAttempt attempt;
+      attempt.outcome = Error{pending.step + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
+      pending.finished = std::move(attempt);
+    } else {
+      pending.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,phase = pending.step,run = runner] {
+        ProcessAttempt attempt; attempt.record = ProcessRecord{phase,spec};
+        attempt.outcome = processTask([&]() -> Result<ProcessResult> {
+          auto built = checkedProcess(run(spec),spec,phaseDeadline,phase);
+          if (built.ok() && !std::filesystem::is_regular_file(program))
+            return Error{"compiler did not produce an executable for " + pathToUtf8(source)};
+          return built;
+        });
+        return attempt;
+      });
+    }
+    renderingBuilds.push_back(std::move(pending));
+  }
+  void discardRenderings() {
+    // Reap even rejected descendants before retrying or removing their files.
+    renderingBuilds.clear(); preparedShortening.reset();
+  }
+  void writeRendering(const std::filesystem::path& path, std::string_view bytes) {
+    if (std::any_of(renderingBuilds.begin(),renderingBuilds.end(),[&](const auto& b) { return b.source == path; }))
+      checkedBytes(path,bytes);
+    else write(path,bytes);
+  }
+  void prepareRenderings(const RenderedSource& rendered) {
+    if (!(options.noLineMarkers || options.compactWhitespace || options.shortenNames) ||
+        !lineMarkerObservations(*result.pruningModel,flatConfiguration->argv).empty()) return;
+    const auto savedStep = currentStep;
+    const auto savedDeadline = deadline;
+    // Preparation has no visible state until the corresponding serial stage is
+    // reached. Shortening's worker records and diagnostic are buffered too.
+    auto savedResult = result;
+    try {
+      currentStep = "unmarked checks"; deadline = Clock::now() + options.stepTimeout;
+      auto bytes = take(withoutLineMarkers(rendered));
+      take(unmarkedInvariant(rendered.provenance.text,bytes));
+      auto path = work.path / "unmarked.cpp"; write(path,bytes);
+      if (!options.verifyFinal || !(options.compactWhitespace || options.shortenNames))
+        launchRendering("unmarked",currentStep,path,deadline);
+      if (options.compactWhitespace || options.shortenNames) {
+        currentStep = "compact checks"; deadline = Clock::now() + options.stepTimeout;
+        auto compacted = take(compactWhitespace(bytes));
+        take(unmarkedInvariant(bytes,compacted)); bytes = std::move(compacted);
+        path = work.path / "compact.cpp"; write(path,bytes);
+        if (!options.verifyFinal || !options.shortenNames) launchRendering("compact",currentStep,path,deadline);
+        if (options.shortenNames) {
+          currentStep = "shorten-names checks"; deadline = Clock::now() + options.stepTimeout;
+          PreparedShortening prepared; prepared.deadline = deadline;
+          const auto records = result.processes.size(), diagnostics = result.diagnostic.size();
+          try { prepared.candidate = prepareShortening(bytes); }
+          catch (...) { prepared.error = std::current_exception(); }
+          prepared.processes.assign(result.processes.begin() + records,result.processes.end());
+          prepared.diagnostic = result.diagnostic.substr(diagnostics);
+          if (prepared.candidate && prepared.candidate->namesKept.empty()) {
+            path = work.path / "shortened.cpp"; write(path,prepared.candidate->text);
+            launchRendering("shortened",currentStep,path,deadline);
+          }
+          preparedShortening = std::move(prepared);
+        }
+      }
+    } catch (...) {
+      // Repeat a refused preparation at its serial point, where its existing
+      // handler supplies the exact fallback and diagnostic.
+    }
+    result = std::move(savedResult); currentStep = savedStep; deadline = savedDeadline;
   }
   // Capture the launching phase, including its effective process spec. The
   // worker never reads mutable pipeline state while successor phases run.
@@ -235,7 +350,13 @@ struct Pipeline {
     gate.before.reset();
     auto messages = std::exchange(gate.progress,{});
     if (!built.ok()) return built.error();
-    if (options.progress) for (const auto& message : messages) options.progress(message);
+    // Flush only into an earlier gate. A still-open descendant must neither
+    // reorder this gate's progress nor erase it on its own failure.
+    BuildGate* parent = nullptr;
+    if (&gate == &flatGate && rawGate.before) parent = &rawGate;
+    else if (&gate != &baselineGate && baselineGate.before) parent = &baselineGate;
+    if (parent) parent->progress.insert(parent->progress.end(),messages.begin(),messages.end());
+    else if (options.progress) for (const auto& message : messages) options.progress(message);
     return true;
   }
   void finishBaseline() {
@@ -251,6 +372,9 @@ struct Pipeline {
   bool finishRaw() {
     auto built = finishBuild(rawGate);
     if (!built.ok()) {
+      // Reap successors before cleanup: a compiler may still be writing files.
+      if (flatGate.build.valid()) flatGate.build.get();
+      flatGate.before.reset(); flatGate.progress.clear();
       // The kept work directory must match serial execution: drop files that
       // speculative successors wrote after raw launched (e.g. flat.cpp).
       std::error_code ec;
@@ -266,6 +390,9 @@ struct Pipeline {
     return !rawFailure;
   }
   bool finishFlat() {
+    const auto wait = Clock::now();
+    if (!finishRaw()) throw *rawFailure;
+    deadline += Clock::now() - wait;
     auto built = finishBuild(flatGate);
     if (built.ok()) return true;
     result.checks.push_back({"flat",built.error().message,flatGate.configuration,flatGate.satisfied});
@@ -331,6 +458,7 @@ struct Pipeline {
         m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
         m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
         m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
+        renderingSlot();
         PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
         worker.timeout = options.stepTimeout; worker.deadline = deadline;
         worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
@@ -369,6 +497,10 @@ struct Pipeline {
         if (!finishFlat()) return;
         step("pruned checks");
         check = "build";
+        if (speculate(*flatConfiguration)) {
+          launchRendering("pruned",currentStep,path,deadline);
+          prepareRenderings(rendered);
+        }
         auto program = build(*flatConfiguration,path,true,"pruned");
         check = "samples";
         compareRuns(runs["flat"],execute(*flatConfiguration,program));
@@ -378,14 +510,17 @@ struct Pipeline {
         result.artifact = "pruned"; result.bytes = bytes;
         result.assumptions.insert(result.retention->assumptions.begin(),result.retention->assumptions.end());
         if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
+        discardRenderings();
         return;
       } catch (const std::exception&) {
+        discardRenderings();
         // Only Error is handled below; a failed flat build still wins, as serially
         // this analysis would never have run.
         if (!finishFlat()) return;
         throw;
       }
       catch (const Error& e) {
+        discardRenderings();
         if (!finishFlat()) return;
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
@@ -427,7 +562,7 @@ struct Pipeline {
       step("unmarked checks");
       const auto bytes = take(withoutLineMarkers(rendered));
       take(unmarkedInvariant(rendered.provenance.text,bytes));
-      const auto path = work.path / "unmarked.cpp"; write(path,bytes);
+      const auto path = work.path / "unmarked.cpp"; writeRendering(path,bytes);
       const auto accept = [&] {
         result.lineMarkers = "omitted";
         result.diagnostic += "line markers omitted: no user code observes presumed source positions\n";
@@ -470,7 +605,7 @@ struct Pipeline {
       step("compact checks");
       const auto bytes = take(compactWhitespace(original));
       take(unmarkedInvariant(original,bytes));
-      const auto path = work.path / "compact.cpp"; write(path,bytes);
+      const auto path = work.path / "compact.cpp"; writeRendering(path,bytes);
       const auto accept = [&] {
         result.compactWhitespace = "compacted";
         result.diagnostic += "whitespace compacted: no user code observes source positions (including columns)\n";
@@ -500,38 +635,51 @@ struct Pipeline {
     result.shortenNames = "kept: " + why;
     result.diagnostic += "shorten-names: " + result.shortenNames + '\n';
   }
+  ShortenedSource prepareShortening(const std::string& original) {
+    ResolveResult compactSource; compactSource.text = original;
+    auto input = take(preparePruning(*flatConfiguration,{},compactSource,options.profile,{}));
+    input.shortenNames = true;
+    input.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
+    input.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
+    input.assumeInstantiationEffects = options.assumeInstantiationEffects;
+    input.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies;
+    input.assumeArityDeadGuides = options.assumeArityDeadGuides;
+    input.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
+    input.assumeDiscardedArms = options.assumeDiscardedArms;
+    input.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
+    input.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
+    input.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
+    renderingSlot();
+    PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.timeout = options.stepTimeout; worker.deadline = deadline;
+    worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
+      result.processes.push_back({currentStep,spec}); return runner(spec);
+    };
+    auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
+    nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
+    const auto nativeStatus = applyNativeGate(input,*flatConfiguration,options.profile,nativeOptions);
+    if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
+    const auto model = take(extractPruning(input,worker));
+    if (!model.disabledReasons.empty()) throw Error{"shorten-names analysis: " + model.disabledReasons.front()};
+    auto candidate = take(shortenNamesSource(original,model));
+    take(shortenNamesInvariant(original,candidate.text,candidate.renames));
+    return candidate;
+  }
   bool shortenNames(const std::string& original) {
     const auto previousRuntime = result.runtime;
     try {
       step("shorten-names checks");
-      ResolveResult compactSource; compactSource.text = original;
-      auto input = take(preparePruning(*flatConfiguration,{},compactSource,options.profile,{}));
-      input.shortenNames = true;
-      input.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
-      input.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-      input.assumeInstantiationEffects = options.assumeInstantiationEffects;
-      input.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies;
-      input.assumeArityDeadGuides = options.assumeArityDeadGuides;
-      input.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers;
-      input.assumeDiscardedArms = options.assumeDiscardedArms;
-      input.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
-      input.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
-      input.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
-      PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
-      worker.timeout = options.stepTimeout; worker.deadline = deadline;
-      worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
-        result.processes.push_back({currentStep,spec}); return runner(spec);
-      };
-      auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
-      nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
-      const auto nativeStatus = applyNativeGate(input,*flatConfiguration,options.profile,nativeOptions);
-      if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
-      const auto model = take(extractPruning(input,worker));
-      if (!model.disabledReasons.empty()) throw Error{"shorten-names analysis: " + model.disabledReasons.front()};
-      const auto candidate = take(shortenNamesSource(original,model));
-      take(shortenNamesInvariant(original,candidate.text,candidate.renames));
+      ShortenedSource candidate;
+      if (preparedShortening) {
+        auto prepared = std::move(*preparedShortening); preparedShortening.reset();
+        result.processes.insert(result.processes.end(),prepared.processes.begin(),prepared.processes.end());
+        result.diagnostic += prepared.diagnostic;
+        deadline = prepared.deadline;
+        if (prepared.error) std::rethrow_exception(prepared.error);
+        candidate = std::move(*prepared.candidate);
+      } else candidate = prepareShortening(original);
       if (!candidate.namesKept.empty()) { keepShortenNames(candidate.namesKept); return false; }
-      const auto path = work.path / "shortened.cpp"; write(path,candidate.text);
+      const auto path = work.path / "shortened.cpp"; writeRendering(path,candidate.text);
       auto program = build(*flatConfiguration,path,true,"shortened");
       compareRuns(runs["flat"],execute(*flatConfiguration,program));
       checkedBytes(path,candidate.text);
@@ -704,9 +852,11 @@ struct Pipeline {
             // Keep raw authoritative even if flat preprocessing failed first.
             // Serially the raw build ran in its own step: its wait does not
             // consume this step's budget.
-            const auto rawWait = Clock::now();
-            if (!finishRaw()) return;
-            deadline += Clock::now() - rawWait;
+            if (!speculate(c) || options.jobs < 3) {
+              const auto rawWait = Clock::now();
+              if (!finishRaw()) return;
+              deadline += Clock::now() - rawWait;
+            }
             if (speculate(c)) {
               startBuild(flatGate,c,flatPath,true,"flat",
                   [rawPath,flatPath,rawBytes = rawChecked.text,flatBytes = result.resolution.text,phaseDeadline = deadline] {
@@ -795,7 +945,7 @@ struct Pipeline {
         }
         if (!selected) throw Error{"no configuration satisfies resolution; using raw"};
       } catch (const Error& e) { result.diagnostic += e.message + '\n'; }
-      if (!finishRaw()) throw *rawFailure;
+      if (result.artifact != "flat" && !finishRaw()) throw *rawFailure;
       if (result.artifact == "raw") result.runtime = rawRuntime;
       if (result.artifact == "flat") prune(raw);
       finishFlat();
