@@ -74,7 +74,10 @@ struct Gate {
   }
   // Fixture traces name /judge/...; the files live in the temporary tree.
   std::string judgePaths(std::string text) const {
-    const auto root = "\"" + pathToUtf8(judgeRoot) + '/';
+    // Escape like GCC's line markers (Windows paths contain backslashes).
+    std::string escaped;
+    for (const char ch : pathToUtf8(judgeRoot)) { if (ch == '\\' || ch == '"') escaped += '\\'; escaped += ch; }
+    const auto root = "\"" + escaped + '/';
     for (auto pos = text.find("\"/judge/"); pos != text.npos; pos = text.find("\"/judge/",pos + root.size()))
       text.replace(pos,8,root);
     return text;
