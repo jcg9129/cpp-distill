@@ -275,6 +275,52 @@ changed, each to its baseline-fixed value or to absent (40 definitions per profi
 MinGW `__code_model_medium__ 1`). The resolver regression now checks that the
 recaptured profiles know these names (e.g. `__SIZEOF_FLOAT80__`).
 
+## Native gate revision 2 (2026-12-29)
+
+The Library Checker atl sweep (GCC 15.2, run 52368494742) kept all 170
+examples flat on the native gate: 66 ordinary identifiers named like attributes
+(`uint64 const target`, `mode`), 58 `max_align_t`'s `__aligned__` in GCC's
+`stddef.h` (GCC-internal directories were untrusted) and 43 glibc
+`bits/fp-fast.h` consultations of `__FP_FAST_FMA`. Revision 2 (design §4.7):
+
+- attribute names are forbidden only inside attribute specifiers (bare
+  `aligned` only), on raw and expanded user tokens; macro bodies are
+  context-aware in the dependency closure; target/optimize pragmas stay blocked;
+- GCC-internal directories are trusted; intrinsic headers must lie on the
+  `<random>` SSE3 branch, which now has its own rules (below);
+- a raw scan of every traced system file closes the `-dU` gap for C/CRT and
+  other headers: each model-name spelling must be an audited site
+  (`opt_random.h`, `pmmintrin.h`, glibc `fp-fast.h` matched whole, `math.h`
+  comment, GCC `float.h`), and system directives that could paste a model name
+  or query a CPU builtin block. `FP_FAST_FMA{,F,L}` are derived model names;
+- `-dU` records are printed late by GCC (at the next text line or `#define`),
+  so an audited name's own record is accepted while its site was active.
+
+New finding: the SSE3 branch of `<random>` is not confined to `__generate`. It
+includes `pmmintrin.h` → `emmintrin.h`, `xmmintrin.h`, `mmintrin.h`,
+`mwaitintrin.h`, `mm_malloc.h`, and on GNU/Linux the libstdc++ `<stdlib.h>`
+wrapper, whose `using std::abs; using std::div;` changes global overload sets
+only on SSE3 CPUs. The gate forbids the reserved intrinsic names, blocks other
+first inclusions on that branch, blocks global (non-`std::`) `abs`/`div` when the
+wrapper first appears there, and blocks hosts without SSE3. On Library Checker
+this keeps programs that use unqualified `abs`/`div` flat; Timus (MinGW, wrapper
+included earlier by `<cassert>`) is unaffected.
+
+Evidence: the gcc:15.2 image layers (profile digest) and the WinLibs GCC 13.2.0
+r4 archive (profile SHA-256) were extracted to the session scratchpad; the
+audited files are byte-equal to upstream GCC `releases/gcc-{13,15}.2.0` and glibc
+`glibc-2.41`. Traces were emulated with local AArch64 GCC 15.2 (`-undef
+-nostdinc`, snapshot predefined macros, judge search order, no/SSE3-only/all ISA
+macros); the gate passes on them for `<bits/stdc++.h>`, `<random>` and `<cmath>`
+programs, blocks global `abs` on Linux only, and blocks the no-SSE3 host. Not
+verified on a real x86 judge or SDK build; the sweep should be rerun in CI.
+
+Validation (2026-12-29): LLVM-free Release build (`-j2`), all 11 CTest suites,
+Python suites profiles (96), drift (65) and matrix (17) pass. 15 gate tests.
+Codex review (gpt-6.1-sol, high): two findings fixed (`aligned()` means the
+biggest alignment; CPU-builtin names reached through system macro aliases in
+system directives).
+
 ## Once stubs after opaque headers replace the copy limit (2026-12-28)
 
 - Regression from #197: the Codeforces atl sweep at 68ab30e (run 52294410646,
