@@ -218,3 +218,18 @@ with normal spawning and with `DISTILL_FORCE_FORK_SPAWN=ON`. Each unit run has
 253 passes, no failures and the Windows-only skip. The targeted pipeline test
 also passes with the simulated GCC 13.3 identity. No LLVM build or package
 installation was used.
+
+## Addendum 2026-12-29: A22 SSE math on x86-64
+
+The user approved `__SSE_MATH__` and `__SSE2_MATH__` for approximate x86-64
+profiles (design.md A22). GCC's x86-64 default is `-mfpmath=sse`. Explicit ISA options such as
+`-mno-sse` also select x87 arithmetic, but the snapshot is captured with the
+judge options and reflects them. A22 covers the remaining risk, a capture
+compiler and judge configured with different defaults; it does not cover
+32-bit or explicit fpmath defaults, so judge options `-m32`, `-m16`,
+`-mfpmath=` and forwarded preprocessor options (`-Wp,`, `-Xpreprocessor`)
+keep the names unknown. The
+exception is implemented in `profile/facts.cpp` (`x86SseMathAllowed`), not as
+an allowlist pattern, because it depends on the triple and the judge options.
+Motivation: atl `predicates_floating.hpp` selects binary64 arithmetic with
+`defined(__x86_64__) && defined(__SSE2_MATH__)` before it reads `FLT_EVAL_METHOD`.

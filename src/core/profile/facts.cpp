@@ -47,6 +47,18 @@ FactOrigin origin(const std::string& text) {
 bool auditedGcc(const Profile& p) {
   return p.compiler.family == CompilerFamily::gcc && p.compiler.major >= 13 && p.compiler.major <= 16;
 }
+// A22: on an x86-64 triple, audited GCC defaults to -mfpmath=sse, so an
+// approximate snapshot's SSE math macros are licensed. Judge options that can
+// change the default (-m32, -m16, any -mfpmath=) keep them unknown, as does any
+// forwarded preprocessor option (-Wp,..., -Xpreprocessor), which could carry one.
+bool x86SseMathAllowed(const Profile& p, std::string_view name) {
+  if (name != "__SSE_MATH__" && name != "__SSE2_MATH__") return false;
+  if (!auditedGcc(p) || !p.triple.starts_with("x86_64-")) return false;
+  return std::none_of(p.flags.begin(), p.flags.end(), [](const auto& f) {
+    const std::string_view o = f;
+    return o == "-m32" || o == "-m16" || o.starts_with("-mfpmath=") || o.starts_with("-Wp,") || o.starts_with("-Xpreprocessor");
+  });
+}
 bool nonGccIdentity(std::string_view name) {
   static const std::set<std::string, std::less<>> names{
     "_MSC_VER", "_MSC_FULL_VER", "_MSC_BUILD", "_M_X64", "_M_AMD64", "_M_IX86",
@@ -152,7 +164,7 @@ MacroFact Profile::initialState(std::string_view name) const {
     const auto type = constantType(name);
     const bool permitted = !type.empty() ? consistentConstant(*this, type, fact) :
         (!nonGccIdentity(name) || (auditedGcc(*this) && fact.state == MacroState::undefined));
-    if (approximateAllowed(name) && permitted) { fact.provenance.push_back(FactOrigin::allowList); return fact; }
+    if ((approximateAllowed(name) || x86SseMathAllowed(*this, name)) && permitted) { fact.provenance.push_back(FactOrigin::allowList); return fact; }
     return {MacroState::unknown, {}, fact.provenance};
   }
   // Profiles without snapshots still establish explicit ordered command operations.
