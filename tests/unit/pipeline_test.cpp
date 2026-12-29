@@ -872,6 +872,121 @@ TEST(pipeline_jobs_rendering_records_retain_launch_specs) {
   }
 }
 
+namespace {
+// Delay the runner's completion, so the pipeline measures a controlled amount
+// of work even when the real compiler finishes immediately. Only one member
+// of each preprocessing pair is delayed; batching cannot hide that work.
+void renderingDelay(const ProcessSpec& spec, bool entering, std::string_view stage,
+                    std::chrono::milliseconds preprocessing, std::chrono::milliseconds build) {
+  if (entering) return;
+  const bool preprocess = std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end();
+  const auto source = std::string(stage) + ".cpp";
+  if (std::none_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
+        return pathFromUtf8(arg).filename() == source;
+      })) return;
+  std::this_thread::sleep_for(preprocess ? preprocessing : build);
+}
+void sameRenderingOutcome(const PipelineResult& parallel, const PipelineResult& serial) {
+  CHECK_EQ(parallel.exitCode,serial.exitCode); CHECK_EQ(parallel.artifact,serial.artifact);
+  CHECK_EQ(parallel.bytes,serial.bytes); CHECK_EQ(parallel.runtime,serial.runtime);
+  CHECK_EQ(stableReport(parallel.diagnostic),stableReport(serial.diagnostic));
+  CHECK_EQ(stableReport(parallel.report),stableReport(serial.report));
+  CHECK_EQ(parallel.checks.size(),serial.checks.size());
+  for (std::size_t i = 0; i < std::min(parallel.checks.size(),serial.checks.size()); ++i) {
+    CHECK_EQ(parallel.checks[i].artifact,serial.checks[i].artifact);
+    CHECK_EQ(stableReport(parallel.checks[i].status),stableReport(serial.checks[i].status));
+  }
+  CHECK_EQ(parallel.processes.size(),serial.processes.size());
+  // Timeouts retain their actual launch values, which reports intentionally
+  // omit. Compare the rest of each published launch spec exactly.
+  for (std::size_t i = 0; i < std::min(parallel.processes.size(),serial.processes.size()); ++i) {
+    const auto& a = parallel.processes[i]; const auto& b = serial.processes[i];
+    CHECK_EQ(a.step,b.step); CHECK_EQ(a.spec.argv.size(),b.spec.argv.size());
+    for (std::size_t j = 0; j < std::min(a.spec.argv.size(),b.spec.argv.size()); ++j)
+      CHECK_EQ(stableReport(a.spec.argv[j]),stableReport(b.spec.argv[j]));
+    CHECK_EQ(stableReport(pathToUtf8(a.spec.cwd)),stableReport(pathToUtf8(b.spec.cwd)));
+    CHECK_EQ(a.spec.stdinFile,b.spec.stdinFile); CHECK_EQ(a.spec.maxOutputBytes,b.spec.maxOutputBytes);
+    CHECK_EQ(a.spec.memoryLimitBytes,b.spec.memoryLimitBytes);
+  }
+}
+}
+TEST(pipeline_jobs_rendering_preprocessing_and_build_share_deadline) {
+  using namespace std::chrono_literals;
+  for (const auto* stage : {"unmarked", "compact"}) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+    f.options.samples.clear(); f.options.noLineMarkers = true;
+    f.options.compactWhitespace = std::string_view(stage) == "compact";
+    f.options.stepTimeout = 1000ms;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      renderingDelay(spec,entering,stage,650ms,650ms);
+    };
+    std::vector<std::string> progress;
+    f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+    f.options.jobs = 1; const auto serial = f.run();
+    CHECK_EQ(serial.artifact,"pruned");
+    CHECK(serial.diagnostic.find(std::string(stage) + " checks: step deadline exceeded in ") != serial.diagnostic.npos);
+    const auto serialProgress = std::exchange(progress,{});
+    for (const unsigned jobs : {2u,4u}) {
+      f.options.jobs = jobs; const auto parallel = f.run();
+      sameRenderingOutcome(parallel,serial); CHECK_EQ(progress,serialProgress); progress.clear();
+    }
+  }
+}
+TEST(pipeline_jobs_prepared_shortening_has_fresh_deadline_after_predecessors) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
+  f.options.samples.clear(); f.options.shortenNames = true; f.options.stepTimeout = 1000ms;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    renderingDelay(spec,entering,"pruned",650ms,0ms);
+    renderingDelay(spec,entering,"compact",650ms,0ms);
+  };
+  std::vector<std::string> progress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  f.options.jobs = 1; const auto serial = f.run();
+  CHECK_EQ(serial.artifact,"pruned"); CHECK(serial.shortenNames.starts_with("renamed="));
+  const auto serialProgress = std::exchange(progress,{});
+  for (const unsigned jobs : {2u,4u}) {
+    f.options.jobs = jobs; const auto parallel = f.run();
+    sameRenderingOutcome(parallel,serial); CHECK_EQ(progress,serialProgress); progress.clear();
+  }
+}
+
+TEST(pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget) {
+  using namespace std::chrono_literals;
+  for (const bool verifyFinal : {false,true}) {
+    Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
+    f.options.samples.clear(); f.options.shortenNames = true;
+    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 1000ms;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      for (const auto* stage : {"pruned", "unmarked", "compact", "shortened"})
+        renderingDelay(spec,entering,stage,0ms,650ms);
+    };
+    f.options.jobs = 1; const auto serial = f.run(); CHECK(serial.shortenNames.starts_with("renamed="));
+    for (const unsigned jobs : {2u,4u}) {
+      f.options.jobs = jobs; sameRenderingOutcome(f.run(),serial);
+    }
+  }
+}
+TEST(pipeline_jobs_shortening_worker_and_build_share_deadline) {
+  using namespace std::chrono_literals;
+  for (const bool verifyFinal : {false,true}) {
+    Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
+    f.options.samples.clear(); f.options.shortenNames = true;
+    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 1000ms;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      renderingDelay(spec,entering,"shortened",0ms,650ms);
+      if (!entering && spec.argv.size() == 3 && spec.argv[1] == "--internal-prune" &&
+          take(parsePruningModel(test::read(pathFromUtf8(spec.argv[2])))).shortenNames)
+        std::this_thread::sleep_for(650ms);
+    };
+    f.options.jobs = 1; const auto serial = f.run();
+    CHECK(serial.shortenNames.find("shorten-names checks: step deadline exceeded in ") != serial.shortenNames.npos);
+    for (const unsigned jobs : {2u,4u}) {
+      f.options.jobs = jobs; sameRenderingOutcome(f.run(),serial);
+    }
+  }
+}
+
 TEST(pipeline_jobs_expired_batch_has_no_launch_records) {
   for (const unsigned jobs : {1u,4u}) {
     Fixture f("int main(){return 0;}\n"); f.options.samples.clear(); f.options.jobs = jobs;

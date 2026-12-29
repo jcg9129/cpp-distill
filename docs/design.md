@@ -410,8 +410,14 @@ shared side effects. Runtime samples disable speculative builds. The CPU-based
 default affects scheduling only; reports omit it and remain deterministic.
 
 Every child retains its timeout and output cap; batches share the enclosing
-phase deadline, and a speculative build keeps the deadline of its launching
-phase. Results and report records are consumed in serial order, including
+phase deadline. Speculative baseline, raw and flat builds keep the deadline of
+their launching phase. Each speculative rendering instead records its own
+preparation (including worker processes) and build duration. At serial
+consumption, that work is charged to the fresh step budget together with the
+checks performed there, including preprocessing comparisons. Waiting for
+predecessors or free process slots consumes no part of that rendering's budget;
+a completed shortening preparation never restores an old absolute deadline.
+Results and report records are consumed in serial order, including
 failure precedence. Each record retains the actual launch specification,
 including its deadline-clipped timeout; a process that never launches has no
 record. Runner exceptions become result errors before rollback. Builds are

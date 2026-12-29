@@ -60,6 +60,7 @@ struct Pipeline {
   struct ProcessAttempt {
     Result<ProcessResult> outcome = Error{"process not started"};
     std::optional<ProcessRecord> record;
+    Clock::duration work{};
   };
   CompileCommand command;
   const DistillOptions& options;
@@ -88,12 +89,17 @@ struct Pipeline {
     std::optional<ProcessAttempt> finished;
   };
   std::vector<RenderingBuild> renderingBuilds;
+  struct PreparedRendering {
+    std::string bytes;
+    Clock::duration work;
+  };
+  std::map<std::string,PreparedRendering> preparedRenderings;
   struct PreparedShortening {
     std::optional<ShortenedSource> candidate;
     std::exception_ptr error;
     std::vector<ProcessRecord> processes;
     std::string diagnostic;
-    Clock::time_point deadline;
+    Clock::duration work{};
   };
   std::optional<PreparedShortening> preparedShortening;
   unsigned renderingJobs() const {
@@ -207,10 +213,27 @@ struct Pipeline {
   }
   std::filesystem::path build(const Configuration& c, const std::filesystem::path& file, bool generated, std::string_view name) {
     for (auto& pending : renderingBuilds) if (pending.name == name) {
+      const auto cwd = pathToUtf8(work.path);
+      // Serial would refuse to launch at all if preceding checks used up the
+      // budget. In particular, do not publish the speculative launch record.
+      if (std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count() <= 0)
+        throw Error{currentStep + ": step deadline exceeded in " + cwd};
+      const auto wait = Clock::now();
       if (pending.build.valid()) pending.finished = pending.build.get();
+      deadline += Clock::now() - wait;
       if (!pending.finished) throw Error{"rendering build was not scheduled"};
-      if (pending.finished->record) result.processes.push_back(*pending.finished->record);
-      take(std::move(pending.finished->outcome));
+      auto& attempt = *pending.finished;
+      if (attempt.record) {
+        result.processes.push_back(*attempt.record);
+        // Compilation follows preprocessing in the serial step, even when it
+        // has already finished. Charge only launch-to-completion work, never
+        // the time its result sat waiting for predecessor acceptance.
+        deadline -= attempt.work;
+        take(checkedProcess(std::move(attempt.outcome),attempt.record->spec,deadline,currentStep));
+        const auto program = work.path / (std::string(name) + ".exe");
+        if (!std::filesystem::is_regular_file(program))
+          throw Error{"compiler did not produce an executable for " + pathToUtf8(file)};
+      } else take(std::move(attempt.outcome));
       return work.path / (std::string(name) + ".exe");
     }
     ProcessSpec spec;
@@ -225,15 +248,20 @@ struct Pipeline {
   }
   // Joining a speculative rendering frees a slot without publishing its
   // outcome. Only build(), reached in serial check order, consumes the record.
-  void renderingSlot() {
-    if (availableJobs()) return;
+  Clock::duration renderingSlot() {
+    if (availableJobs()) return {};
     for (auto& pending : renderingBuilds) if (pending.build.valid()) {
-      pending.finished = pending.build.get(); return;
+      const auto wait = Clock::now();
+      pending.finished = pending.build.get();
+      const auto elapsed = Clock::now() - wait;
+      deadline += elapsed;
+      return elapsed;
     }
+    return {};
   }
   void launchRendering(std::string name, std::string phase, const std::filesystem::path& source,
                        Clock::time_point phaseDeadline) {
-    if (!availableJobs()) renderingSlot();
+    phaseDeadline += renderingSlot();
     RenderingBuild pending; pending.name = std::move(name); pending.step = std::move(phase);
     pending.source = source;
     const auto program = work.path / (pending.name + ".exe");
@@ -246,14 +274,13 @@ struct Pipeline {
       attempt.outcome = Error{pending.step + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
       pending.finished = std::move(attempt);
     } else {
-      pending.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,phase = pending.step,run = runner] {
+      const auto launched = Clock::now();
+      pending.build = std::async(std::launch::async,[spec,launched,phase = pending.step,run = runner] {
         ProcessAttempt attempt; attempt.record = ProcessRecord{phase,spec};
-        attempt.outcome = processTask([&]() -> Result<ProcessResult> {
-          auto built = checkedProcess(run(spec),spec,phaseDeadline,phase);
-          if (built.ok() && !std::filesystem::is_regular_file(program))
-            return Error{"compiler did not produce an executable for " + pathToUtf8(source)};
-          return built;
-        });
+        // Check the raw process outcome only at serial consumption, using that
+        // step's remaining budget. A timeout still wins over compiler failure.
+        attempt.outcome = processTask([&] { return run(spec); });
+        attempt.work = Clock::now() - launched;
         return attempt;
       });
     }
@@ -261,7 +288,7 @@ struct Pipeline {
   }
   void discardRenderings() {
     // Reap even rejected descendants before retrying or removing their files.
-    renderingBuilds.clear(); preparedShortening.reset();
+    renderingBuilds.clear(); preparedRenderings.clear(); preparedShortening.reset();
   }
   void writeRendering(const std::filesystem::path& path, std::string_view bytes) {
     if (std::any_of(renderingBuilds.begin(),renderingBuilds.end(),[&](const auto& b) { return b.source == path; }))
@@ -273,6 +300,7 @@ struct Pipeline {
         !lineMarkerObservations(*result.pruningModel,flatConfiguration->argv).empty()) return;
     const auto savedStep = currentStep;
     const auto savedDeadline = deadline;
+    const auto started = Clock::now();
     // Preparation has no visible state until the corresponding serial stage is
     // reached. Shortening's worker records and diagnostic are buffered too.
     auto savedResult = result;
@@ -281,6 +309,7 @@ struct Pipeline {
       auto bytes = take(withoutLineMarkers(rendered));
       take(unmarkedInvariant(rendered.provenance.text,bytes));
       auto path = work.path / "unmarked.cpp"; write(path,bytes);
+      preparedRenderings.emplace("unmarked",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
       if (!options.verifyFinal || !(options.compactWhitespace || options.shortenNames))
         launchRendering("unmarked",currentStep,path,deadline);
       if (options.compactWhitespace || options.shortenNames) {
@@ -288,10 +317,11 @@ struct Pipeline {
         auto compacted = take(compactWhitespace(bytes));
         take(unmarkedInvariant(bytes,compacted)); bytes = std::move(compacted);
         path = work.path / "compact.cpp"; write(path,bytes);
+        preparedRenderings.emplace("compact",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
         if (!options.verifyFinal || !options.shortenNames) launchRendering("compact",currentStep,path,deadline);
         if (options.shortenNames) {
           currentStep = "shorten-names checks"; deadline = Clock::now() + options.stepTimeout;
-          PreparedShortening prepared; prepared.deadline = deadline;
+          PreparedShortening prepared;
           const auto records = result.processes.size(), diagnostics = result.diagnostic.size();
           try { prepared.candidate = prepareShortening(bytes); }
           catch (...) { prepared.error = std::current_exception(); }
@@ -299,8 +329,11 @@ struct Pipeline {
           prepared.diagnostic = result.diagnostic.substr(diagnostics);
           if (prepared.candidate && prepared.candidate->namesKept.empty()) {
             path = work.path / "shortened.cpp"; write(path,prepared.candidate->text);
+            prepared.work = Clock::now() + options.stepTimeout - deadline;
             launchRendering("shortened",currentStep,path,deadline);
           }
+          if (!prepared.candidate || !prepared.candidate->namesKept.empty())
+            prepared.work = Clock::now() + options.stepTimeout - deadline;
           preparedShortening = std::move(prepared);
         }
       }
@@ -308,7 +341,15 @@ struct Pipeline {
       // Repeat a refused preparation at its serial point, where its existing
       // handler supplies the exact fallback and diagnostic.
     }
-    result = std::move(savedResult); currentStep = savedStep; deadline = savedDeadline;
+    result = std::move(savedResult); currentStep = savedStep;
+    // Descendant preparation is not work in the pruned checks step.
+    deadline = savedDeadline + (Clock::now() - started);
+  }
+  template<class Prepare> std::string renderingBytes(const std::string& name, Prepare prepare) {
+    auto pending = preparedRenderings.extract(name);
+    if (pending.empty()) return prepare();
+    deadline -= pending.mapped().work;
+    return std::move(pending.mapped().bytes);
   }
   // Capture the launching phase, including its effective process spec. The
   // worker never reads mutable pipeline state while successor phases run.
@@ -560,8 +601,11 @@ struct Pipeline {
     markedRuntime = result.runtime;
     try {
       step("unmarked checks");
-      const auto bytes = take(withoutLineMarkers(rendered));
-      take(unmarkedInvariant(rendered.provenance.text,bytes));
+      const auto bytes = renderingBytes("unmarked",[&] {
+        auto bytes = take(withoutLineMarkers(rendered));
+        take(unmarkedInvariant(rendered.provenance.text,bytes));
+        return bytes;
+      });
       const auto path = work.path / "unmarked.cpp"; writeRendering(path,bytes);
       const auto accept = [&] {
         result.lineMarkers = "omitted";
@@ -603,8 +647,11 @@ struct Pipeline {
     const auto previousRuntime = result.runtime;
     try {
       step("compact checks");
-      const auto bytes = take(compactWhitespace(original));
-      take(unmarkedInvariant(original,bytes));
+      const auto bytes = renderingBytes("compact",[&] {
+        auto bytes = take(compactWhitespace(original));
+        take(unmarkedInvariant(original,bytes));
+        return bytes;
+      });
       const auto path = work.path / "compact.cpp"; writeRendering(path,bytes);
       const auto accept = [&] {
         result.compactWhitespace = "compacted";
@@ -674,7 +721,7 @@ struct Pipeline {
         auto prepared = std::move(*preparedShortening); preparedShortening.reset();
         result.processes.insert(result.processes.end(),prepared.processes.begin(),prepared.processes.end());
         result.diagnostic += prepared.diagnostic;
-        deadline = prepared.deadline;
+        deadline -= prepared.work;
         if (prepared.error) std::rethrow_exception(prepared.error);
         candidate = std::move(*prepared.candidate);
       } else candidate = prepareShortening(original);
