@@ -8,6 +8,7 @@
 #include "core/render/render.h"
 #include "core/render/shorten_names.h"
 #include "core/prune/extract.h"
+#include <mutex>
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -389,6 +390,8 @@ int run(int argc, char** argv) {
           return r;
         };
         auto result = take(distillProgram(cmd, o, *evaluator, [&](const ProcessSpec& spec) {
+          // Default --jobs 2 may call runners concurrently; this one records shared state.
+          static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
           for (const auto& arg : spec.argv) {
             const auto p = pathFromUtf8(arg);
             if (p.filename() != "raw.cpp" && p.filename() != "flat.cpp" && p.filename() != "pruned.cpp" && p.filename() != "unmarked.cpp" && p.filename() != "compact.cpp" && p.filename() != "shortened.cpp") continue;

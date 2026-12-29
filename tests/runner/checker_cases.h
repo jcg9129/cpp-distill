@@ -50,6 +50,8 @@ void checkerCase(const distill::PipelineResult& baseline, const std::string& vic
 
   bool injected = false, buildFailed = false;
   ProcessRunner forcedRunner = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+    // Default --jobs 2 may call runners concurrently; this one records shared state.
+    static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
     for (const auto& arg : spec.argv) {
       const auto path = pathFromUtf8(arg);
       if (path.filename() != "pruned.cpp") continue;

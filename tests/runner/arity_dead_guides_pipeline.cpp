@@ -8,6 +8,7 @@
 #include "core/temporary.h"
 #include "evaluate.h"
 #include "profile.h"
+#include <mutex>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -116,6 +117,8 @@ int main(int argc, char** argv) {
         "template<class T> struct Q { Q(int) {} };\nQ(int) -> Q<long>;\nint main() { Q q(1); (void)q; return 0; }\n");
       unsigned extractions = 0;
       const auto runner = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+        // Default --jobs 2 may call runners concurrently; this one records shared state.
+        static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
         auto result = runProcess(spec); if (!result.ok()) return result;
         if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune" && !result.value().exitCode) {
           ++extractions;

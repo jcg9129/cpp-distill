@@ -3,6 +3,7 @@
 #include "core/path.h"
 #include "core/temporary.h"
 #include "evaluate.h"
+#include <mutex>
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
@@ -84,6 +85,8 @@ int run(int argc, char** argv) {
       DistillOptions options; options.pruningWorker = std::filesystem::absolute(pathFromUtf8(argv[2]));
       options.temporaryRoot = work.path;
       auto r = take(distillProgram(command,options,*evaluator,[&](const ProcessSpec& spec) {
+  // Default --jobs 2 may call runners concurrently; this one records shared state.
+  static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
         for (const auto& arg : spec.argv) {
           const auto path = pathFromUtf8(arg); const auto name = pathToUtf8(path.filename());
           if (name == "raw.cpp" || name == "flat.cpp" || name == "pruned.cpp") sizes[name] = read(path).size();
