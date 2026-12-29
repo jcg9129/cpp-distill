@@ -301,13 +301,17 @@ TEST(profile_embedded_shipped_atcoder_snapshot) {
     CHECK_EQ(fact.state, MacroState::known);
     CHECK(fact.definition.has_value());
   }
-  // The old captured overapproximation retains unknowns for retired names;
-  // no compiler definitions are reconstructed from the source audit.
-  for (const auto* name : {"__SSE2__", "__SHSTK__", "__GCC_DESTRUCTIVE_SIZE"}) {
+  // The A21 recapture (L1c run 52468774352) records the baseline-fixed names
+  // with their compiler definitions; model names such as __SHSTK__ stay unknown.
+  for (const auto& [name, value] : {std::pair{"__SSE2__", "1"}, {"__SSE2_MATH__", "1"}, {"__GCC_DESTRUCTIVE_SIZE", "64"}}) {
     const auto fact = p.initialState(name);
-    CHECK_EQ(fact.state, MacroState::unknown);
-    CHECK_EQ(fact.provenance, (std::vector{FactOrigin::nativeModel}));
+    CHECK_EQ(fact.state, MacroState::known);
+    CHECK(fact.definition.has_value());
+    if (fact.definition) CHECK_EQ(fact.definition->replacement, value);
   }
+  const auto shstk = p.initialState("__SHSTK__");
+  CHECK_EQ(shstk.state, MacroState::unknown);
+  CHECK_EQ(shstk.provenance, (std::vector{FactOrigin::nativeModel}));
   CHECK(!nativeDependencies(p.compiler).contains("__SSE2__"));
   CHECK(!nativeDependencies(p.compiler).contains("__GCC_DESTRUCTIVE_SIZE"));
   const auto win32 = p.initialState("_WIN32");
@@ -1326,7 +1330,7 @@ TEST(profile_digest_sha256_vectors_and_exact_input_bytes) {
   }
   CHECK_EQ(lookupProfile("codeforces").value().provenance.contentDigest,detail::sha256(input));
   CHECK_EQ(lookupProfile("atcoder").value().provenance.contentDigest,
-           "26a21770a045edf07df92a474347be1b16e7fcd0fbe0d4ebf206ac157585e14a");
+           "c1e51c6cb36aee6cc36681a3d0d6e4d95da0f1fac59a18dd406fbca7e9149d75");
   const auto text = test::read(profileFixture("mingw-gcc14-cpp23.toml"));
   const auto snapshot = test::read(profileFixture("mingw-predefined.txt"));
   auto p = synthetic(text); CHECK(p.ok()); if (!p.ok()) return;

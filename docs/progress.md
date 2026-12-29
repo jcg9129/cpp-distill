@@ -2763,3 +2763,21 @@ deleted afterwards): `unit`(+`_jobs`, `_verify_final`), `discarded_arms`
 arms), subtree-sum 53,573 → 53,323 (24 arms), GCC 15/Clang 22 ok; the 15
 `link_cut_tree_impl` constructors stay kept by D3h condition 4 (arity-4
 inherited guides). CI x86_64 sweep still to run.
+
+## L1c re-import after A21 (2026-12-29)
+
+`data/library/library.json` was not re-imported after #199/#201, so the three
+`-march=native` builds kept the 98/98/97 baseline-fixed names volatile (e.g.
+`ATOMIC_*_LOCK_FREE` stayed unknown). Re-imported byte for byte from L1c run
+52468774352 (main 00ad7d7): only those builds change; volatile lists now equal
+`data/native` models, standard inputs gain `__GCC_ATOMIC_*_LOCK_FREE 2` (Timus
+also `__cpp_aligned_new`), no value changes. The AtCoder snapshot had been
+missed by the #199 recapture: `atcoder-gcc15-gnupp23` predefined and probe
+expectations imported from the same run's `library-snapshot-atcoder-gcc15-gnupp23`
+artifact. Diff checked: only `unknown native-model` states change (40 definitions)
+plus digest-bound DPROBE/PART/END lines.
+
+`FLT_EVAL_METHOD` in atl `predicates_floating.hpp` stays unknown under
+`-march=native`: the float.h classification depends on
+`__FLT_EVAL_METHOD_TS_18661_3__` (16 with AVX512-FP16). Decision 2026-12-29:
+atl nests its `defined(__i386__)` test instead of a generator change.
