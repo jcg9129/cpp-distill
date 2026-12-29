@@ -297,17 +297,18 @@ might emit, each with the judge's flags, and preprocesses most of them twice for
 comparison. These options make a run faster. They don't change what distill
 checks about the file it writes. The defaults keep the full sequence.
 
-Measured with `--shorten-names` (which implies the other size options), judge
-cses, on a 6-core arm64 machine, one run each; the written file was
-byte-identical in every column:
+Historical measurements with one job as the default, `--shorten-names` (which
+implies the other size options), and judge cses, on a 6-core arm64 machine,
+one run each; the written file was byte-identical in every column:
 
 | Example | default | `--verify=final` | `--jobs=4` | both |
 | --- | ---: | ---: | ---: | ---: |
 | atl segment-tree quick-start (6.4 KB out) | 10.6 s | 7.0 s | 9.0 s | 6.6 s |
 | atl top-tree basic (73 KB out) | 21.1 s | 15.7 s | 18.7 s | 14.6 s |
 
-`--jobs` helps less than the number of cores suggests, because most builds
-depend on the result of the one before.
+The default is now two jobs. Without runtime samples, raw and flat verification
+builds overlap later analysis; every build still has to pass before its
+successor can be accepted.
 
 ### `--verify=all|final`
 
@@ -337,11 +338,14 @@ or `compact`. It works with `--verify-run`.
 ### `--jobs=N`, `-j N`
 
 Run independent compiler and preprocessor invocations concurrently, at most N
-at a time (default 1). Output, report contents and order, exit status and
+at a time (default 2). Output, report contents and order, exit status and
 diagnostics are the same as with one job; only the wall time changes. Commands
 with compiler flags distill doesn't model stay serial, because such flags can
 share files or load plugins. Each parallel job is a full compiler, so limit N to
-what the machine's memory allows.
+what the machine's memory allows. `-j 1` keeps execution serial. Without runtime
+samples, baseline, raw and flat builds can overlap successor preparation and
+analysis. A failed gate discards that speculative work, retaining the same
+fallback, diagnostic and progress as serial execution.
 
 ## Information
 

@@ -18,7 +18,7 @@ struct CliOptions {
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;
   bool shortenNames = false;
-  unsigned jobs = 1;
+  unsigned jobs = 2;
   bool verifyFinal = false;
   bool assumeInstantiationEffects = true, assumeLibrarySpelledMembers = true, assumeLibraryMacroValues = true, assumeUnspelledFunctions = true;
   bool assumeIdempotentStandardHeaders = true, assumeUnobservedGuardMacros = true;

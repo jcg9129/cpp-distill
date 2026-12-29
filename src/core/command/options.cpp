@@ -140,7 +140,7 @@ std::string distillHelp() {
       "                     implies --no-line-markers (else unchanged; report says why)\n"
       "  --shorten-names    readably shorten identifiers in a checked pruned artifact;\n"
       "                     implies --strip-comments --no-line-markers --compact-whitespace\n"
-      "  --jobs=N, -j N     concurrent independent compiler processes (default 1)\n"
+      "  --jobs=N, -j N     concurrent independent compiler processes (default 2)\n"
       "  --verify=all|final check all renderings (default all), or only the last,\n"
       "                     checking earlier renderings on failure; raw/flat/pruned unchanged\n"
       "  --verify-run <path> compare runs on a file or sorted directory *.in (repeatable)\n"

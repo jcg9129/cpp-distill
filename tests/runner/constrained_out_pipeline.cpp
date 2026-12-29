@@ -5,6 +5,7 @@
 #include "core/temporary.h"
 #include "evaluate.h"
 #include "profile.h"
+#include <mutex>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -115,6 +116,8 @@ int main(int argc, char** argv) {
         options.verifyFinal = final;
         unsigned extractions = 0; bool failedAssertion = false;
         const auto runner = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+          // Default --jobs 2 may call runners concurrently; this one records shared state.
+          static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
           auto result = runProcess(spec); if (!result.ok()) return result;
           if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune" && !result.value().exitCode) {
             ++extractions;

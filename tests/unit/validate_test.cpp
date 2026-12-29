@@ -493,7 +493,7 @@ TEST(validate_pp_trimming_options) {
 
 TEST(validate_speed_options_and_compiler_boundary) {
   const auto defaults = parseDistillOptions({"main.cpp"});
-  CHECK_EQ(defaults.value().jobs,1u); CHECK(!defaults.value().verifyFinal);
+  CHECK_EQ(defaults.value().jobs,2u); CHECK(!defaults.value().verifyFinal);
   for (const auto& args : std::vector<std::vector<std::string>>{
       {"--jobs=4","main.cpp"},
       {"--jobs","4","main.cpp"},
@@ -501,9 +501,10 @@ TEST(validate_speed_options_and_compiler_boundary) {
     const auto r = parseDistillOptions(args); CHECK(r.ok());
     CHECK_EQ(r.value().jobs,4u);
   }
+  CHECK_EQ(parseDistillOptions({"-j","1","main.cpp"}).value().jobs,1u);
   CHECK(!parseDistillOptions({"-j4","main.cpp"}).ok());
   const auto compiler = parseDistillOptions({"g++","--jobs=4","-j","4","main.cpp"});
-  CHECK_EQ(compiler.value().jobs,1u);
+  CHECK_EQ(compiler.value().jobs,2u);
   CHECK_EQ(compiler.value().compile,(std::vector<std::string>{"g++","--jobs=4","-j","4","main.cpp"}));
   for (const auto& args : std::vector<std::vector<std::string>>{
       {"--jobs"}, {"--jobs=0","main.cpp"}, {"--jobs=-1","main.cpp"},

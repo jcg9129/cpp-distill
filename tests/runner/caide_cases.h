@@ -47,6 +47,8 @@ int caideCase(const std::filesystem::path& dir, const std::filesystem::path& wor
       for (const auto& [key,text] : expected) if (key.starts_with("sample.")) samples.push_back(text);
       o.samples = take(collectRunSamples(samples,cwd));
       auto r = take(distillProgram(command.value(),o,*evaluator,[&](const ProcessSpec& spec) {
+  // Default --jobs 2 may call runners concurrently; this one records shared state.
+  static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
         auto process = runProcess(spec);
         // Full bounded diagnostics, including commands, for every SDK failure.
         std::ostringstream detail; detail << "cwd=" << spec.cwd << " argv=";

@@ -313,7 +313,7 @@ Distill options (before the compiler name):
 | `--judge <name\|file>` | judge profile (§4.3) |
 | `--keep <name>` | extra root; in source: `// distill: keep` before a declaration |
 | `--verify-run <path>` | also compare runs on a sample input (a file, or a directory of `*.in`, sorted, no recursion); repeatable |
-| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default 1). Options precede the compiler; compiler arguments are left intact. |
+| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default 2). Options precede the compiler; compiler arguments are left intact. |
 | `--verify=all\|final` | Check every rendering by default; `final` defers intermediate rendering builds and runs, checking them in reverse if the last fails. Raw, flat and pruned checks and every transformation invariant remain mandatory (§4.8). |
 | `--report <file>` | the report (§4.9) |
 | `--no-prune` | keep every declaration, but still resolve preprocessor conditionals for the judge and remove inactive `#if` branches (result `flat`); use `--merge-only` to keep everything |
@@ -378,21 +378,30 @@ limit fails its artifact; a deadline never promotes an unchecked artifact.
 
 ## 4. Components
 
-With `--jobs=N` (default 1), the pipeline batches independent initial compiler
+With `--jobs=N` (default 2), the pipeline batches independent initial compiler
 probes and the preprocessing pairs for raw, flat, marker omission and
-compaction. Without runtime samples it can also overlap the baseline build
-with raw preparation and its
-build, reserving a slot for the baseline. Every child retains its timeout and
-output cap; batches share the enclosing phase deadline. Results and report
-records are consumed in serial order, including failure precedence. Each record
-retains the actual launch specification, including its deadline-clipped timeout;
-a process that never launches has no record. Runner exceptions become result
-errors before baseline rollback. Speculative progress callbacks are buffered
-until the baseline succeeds and discarded if it fails. Later
-artifact builds remain verification gates for their successors by default;
-`--verify=final` changes only the rendering gates described below. Commands with
-unmodelled flags stay serial because those flags may introduce shared side
-effects.
+compaction. Without runtime samples and with at least two jobs, it also overlaps
+the baseline build with raw preparation and its build, the raw build with
+resolution, configuration selection and flat preprocessing checks, and the flat
+build with pruning analysis, retention, rendering and invariants. Raw is joined
+before launching the flat build; flat is joined before launching the pruned
+build (or before publishing an earlier analysis fallback). Outstanding builds
+reserve slots from the same N-process budget, which includes the pruning worker.
+`-j 1` keeps the serial pipeline. Commands with unmodelled flags stay serial
+because those flags may introduce shared side effects.
+
+Every child retains its timeout and output cap; batches share the enclosing
+phase deadline, and a speculative build keeps the deadline of its launching
+phase. Results and report records are consumed in serial order, including
+failure precedence. Each record retains the actual launch specification,
+including its deadline-clipped timeout; a process that never launches has no
+record. Runner exceptions become result errors before rollback. Builds are
+verification gates by outcome: successor work may run speculatively, but its
+snapshot changes and buffered progress callbacks are discarded unless the gate
+passes. Baseline failure takes precedence over raw failure; raw failure keeps
+the work files, and flat failure emits raw without speculative pruning records,
+diagnostics or progress. `--verify=final` changes only the rendering gates
+described below.
 
 Reports omit scheduling metadata (`--jobs`) and default check selections.
 Default reports retain their existing format, also with explicit `--verify=all`.

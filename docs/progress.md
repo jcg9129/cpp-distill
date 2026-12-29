@@ -35,6 +35,37 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   - CI artifacts downloaded to the session scratchpad, and temporary remote
     branches such as `sweep/*` after their run.
 
+## 2026-12-29: raw and flat verification build overlap
+
+Uncommitted work in the current worktree generalises baseline speculation to
+raw and flat verification builds and changes the default `--jobs` to 2.
+`-j 1` retains serial execution; runtime samples and unmodelled compiler flags
+retain serial build gates. Each pending build captures its launch spec, output
+cap and phase deadline, snapshots the result, and buffers successor progress.
+Raw joins after flat preprocessing and before the flat build; flat joins after
+pruning analysis/rendering/invariants and before the pruned build, or before an
+analysis fallback. Outstanding builds reserve compiler slots, including while
+the pruning worker runs. Failure restores the serial snapshot and diagnostic:
+baseline has precedence, raw keeps work files, flat falls back to raw without
+speculative pruning records or progress.
+
+Tests added for raw/flat failures and success against explicit `jobs=1`,
+including reports, result fields and progress, timeout/output caps, runner
+exceptions, missing executables, raw failure precedence over flat preprocessing
+failure, and flat failure precedence over a pruning `--keep` error. Rendezvous
+tests exercise raw versus flat preprocessing and flat versus pruning worker
+overlap at jobs 2 and 4, and the global process bound including serial jobs 1.
+Existing comparisons now select serial jobs explicitly.
+
+Verified on 2026-12-29: LLVM-free CMake/Ninja Release build (`-j2`), the complete
+`distill_unit_tests` run under `timeout 580` (431 passed, 0 failed, 3 platform
+skips), and `ctest --timeout 600 -j2` (11/11 passed), all through `sbx-check`.
+The skipped unit cases require Windows, macOS, or x86_64 Linux GCC. No LLVM SDK
+is available or downloaded, so LLVM-backed CLI/extraction checks remain for CI.
+The temporary build directory `/home/agent/.cache/distill-build/prb-1149867`
+was deleted after verification. `src/core/prune/prune.cpp` is unchanged. No
+commit was made; the next step is reviewing the worktree diff.
+
 ## Milestones
 
 | M | State |
