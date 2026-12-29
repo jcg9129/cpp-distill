@@ -558,20 +558,29 @@ back to checked raw/flat, while a raw difference exits 1, publishes no source,
 and keeps the work directory. Strict returns 3 unless selected bytes are
 pruned/target.
 
-`--jobs=N` / `-j N` opts into bounded compiler concurrency (default 1).
+`--jobs=N` / `-j N` selects bounded compiler concurrency (default 2).
 The parser consumes them only before the compiler/source token; a compiler's
 own `-j` or `--jobs` arguments are unchanged. Initial search/triple/macro probes
 run as a batch; their results are consumed in original order so an earlier
 parse or process failure still wins. Original/raw, raw/flat, marker omission
-and compaction `-E` pairs also run concurrently. Prefetched results are consumed by the original comparison
-expressions, retaining their process order and failure precedence. Without
-samples, the baseline build overlaps raw preparation and its build; it reserves one slot from the same N-process budget. Baseline
-failure still takes precedence over any speculative raw failure. Speculative
-results that the serial pipeline would not reach do not enter its report.
-Other artifact builds retain their current dependency gates. Each process
-retains its own timeout and output cap and its phase's deadline.
-Commands with unmodelled flags stay serial: those flags can request shared
-side-effect files or compiler plugins that make invocations dependent.
+and compaction `-E` pairs also run concurrently. Prefetched results are consumed
+by the original comparison expressions, retaining their process order and
+failure precedence. Without samples and with at least two jobs, the baseline
+build overlaps raw preparation and its build; the raw build overlaps resolution,
+configuration selection and flat preprocessing; the flat build overlaps pruning
+analysis, the native gate, worker extraction, retention, rendering and invariants.
+Raw is joined before the flat build, and flat before the pruned build or an
+analysis fallback. Outstanding builds reserve slots from the same N-process
+budget, including the pruning worker. `-j 1` keeps execution serial.
+
+Builds remain verification gates by outcome. Each gate snapshots the result and
+buffers successor progress; on failure it restores the snapshot and discards
+successor records, diagnostics and progress. Baseline failure takes precedence
+over raw failure. Raw failure keeps work files; flat failure emits raw with no
+trace of speculative pruning. Each process retains its actual launch spec,
+output cap and launching phase's deadline. A process that never launches has no
+record. Commands with unmodelled flags stay serial: those flags can request
+shared side-effect files or compiler plugins that make invocations dependent.
 Custom `ProcessRunner` callbacks must support concurrent calls with jobs > 1.
 
 Final-only verification of the whole pipeline would require a contract decision

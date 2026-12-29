@@ -113,7 +113,7 @@ must include the target's C/C++ standard headers and libraries.
 | `--compact-whitespace` | Opt-in trimming of leading horizontal whitespace, trailing whitespace and empty lines; implies `--no-line-markers` and requires its proof that source positions (including columns) are unobserved. Preserves literal/comment contents and spliced logical lines. If refused, output stays unchanged and the report says `whitespace kept: <why>`. |
 | `--verify-run <path>` | Compare runs on a file or sorted directory `*.in`; repeatable. |
 | `--verify=all\|final` | `final` skips the builds of intermediate renderings (marker removal, compaction) when a later rendering is requested; the written file is always fully checked. See [Speed](docs/options.md#speed). |
-| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default 1). Options precede the compiler; compiler arguments are left intact. |
+| `--jobs=N`, `-j N` | Run independent compiler invocations concurrently, at most N at a time (default 2). Options precede the compiler; compiler arguments are left intact. |
 | `--strict` | Exit 3 unless the written artifact is `pruned` with `target` verification. |
 | `-v` | Show progress on stderr. |
 | `--help` | Show help. |

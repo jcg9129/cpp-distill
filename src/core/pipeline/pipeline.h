@@ -17,7 +17,7 @@ struct DistillOptions {
   bool shortenNames = false;
   // Independent compiler invocations only; custom ProcessRunners must be safe
   // to call concurrently when jobs > 1. Reports retain serial order.
-  unsigned jobs = 1;
+  unsigned jobs = 2;
   // Defer intermediate rendering builds/runs, retaining every invariant and
   // all raw/flat/pruned checks. Check deferred renderings in reverse on failure.
   bool verifyFinal = false;

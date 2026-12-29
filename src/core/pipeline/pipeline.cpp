@@ -71,18 +71,29 @@ struct Pipeline {
   std::optional<Configuration> flatConfiguration;
   std::map<std::string,std::vector<ProcessResult>> runs;
   std::map<std::filesystem::path,ProcessAttempt> preprocessed;
-  std::future<Result<ProcessResult>> baselineBuild;
-  std::optional<PipelineResult> beforeBaseline;
-  std::optional<Configuration> baselineConfiguration;
-  ProcessRecord baselineRecord;
-  std::vector<std::string> speculativeProgress;
-  unsigned availableJobs() const { return options.jobs - (baselineBuild.valid() ? 1u : 0u); }
+  struct BuildGate {
+    std::future<Result<ProcessResult>> build;
+    std::optional<PipelineResult> before;
+    Configuration configuration;
+    std::vector<ResolutionDecision> satisfied;
+    ProcessRecord record;
+    std::vector<std::string> progress;
+  } baselineGate, rawGate, flatGate;
+  std::optional<Error> rawFailure;
+  unsigned availableJobs() const {
+    return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid());
+  }
+  bool speculate(const Configuration& c) const {
+    return options.jobs > 1 && options.samples.empty() && independentCompilerCommand(command) && independentCompilerCommand(c.command);
+  }
   Pipeline(const CompileCommand& c, const DistillOptions& o, ConditionEvaluator& e, ProcessRunner r)
       : command(c), options(o), evaluator(e), runner(std::move(r)), work(".distill-work-", o.temporaryRoot) {}
   void progress(std::string_view message) {
     if (!options.progress) return;
-    if (beforeBaseline) speculativeProgress.emplace_back(message);
-    else options.progress(message);
+    for (auto* gate : {&flatGate,&rawGate,&baselineGate}) if (gate->before) {
+      gate->progress.emplace_back(message); return;
+    }
+    options.progress(message);
   }
   void step(std::string_view name) {
     deadline = Clock::now() + options.stepTimeout;
@@ -182,41 +193,73 @@ struct Pipeline {
     if (!std::filesystem::is_regular_file(program)) throw Error{"compiler did not produce an executable for " + pathToUtf8(file)};
     return program;
   }
-  void startBaseline(const Configuration& c) {
-    beforeBaseline = result; baselineConfiguration = c;
-    const auto program = work.path / "baseline.exe";
+  // Capture the launching phase, including its effective process spec. The
+  // worker never reads mutable pipeline state while successor phases run.
+  void startBuild(BuildGate& gate, const Configuration& c, const std::filesystem::path& source,
+                  bool generated, std::string_view name, std::function<void()> verify = {},
+                  std::vector<ResolutionDecision> satisfied = {}) {
+    const auto program = work.path / (std::string(name) + ".exe");
     std::filesystem::remove(program);
-    ProcessSpec spec; spec.argv = argv(c,command.source,program,false); spec.cwd = command.cwd;
+    ProcessSpec spec; spec.argv = argv(c,source,program,generated); spec.cwd = generated ? work.path : command.cwd;
     spec.timeout = (std::min)(options.stepTimeout,std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
     if (spec.timeout.count() <= 0) throw Error{currentStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
     spec.maxOutputBytes = (std::min)(spec.maxOutputBytes,options.maxProcessOutput);
-    baselineRecord = {currentStep,spec}; result.processes.push_back(baselineRecord);
+    gate.before = result; gate.configuration = c; gate.satisfied = std::move(satisfied);
+    gate.record = {currentStep,spec}; result.processes.push_back(gate.record);
     const auto phaseDeadline = deadline;
-    baselineBuild = std::async(std::launch::async,[spec,program,source = command.source,phaseDeadline,run = runner]() -> Result<ProcessResult> {
+    gate.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,processStep = currentStep,
+                                              verify = std::move(verify),run = runner]() -> Result<ProcessResult> {
       return processTask([&]() -> Result<ProcessResult> {
-        auto result = checkedProcess(run(spec),spec,phaseDeadline,"baseline build");
-        if (result.ok() && !std::filesystem::is_regular_file(program))
-          return Error{"compiler did not produce an executable for " + pathToUtf8(source)};
+        auto result = checkedProcess(run(spec),spec,phaseDeadline,processStep);
+        if (result.ok()) {
+          if (!std::filesystem::is_regular_file(program))
+            return Error{"compiler did not produce an executable for " + pathToUtf8(source)};
+          if (verify) verify();
+        }
         return result;
       });
     });
   }
-  void finishBaseline() {
-    if (!baselineBuild.valid()) return;
-    auto built = baselineBuild.get();
+  Result<bool> finishBuild(BuildGate& gate) {
+    if (!gate.build.valid()) return true;
+    auto built = gate.build.get();
     if (!built.ok()) {
-      // Earlier failures are authoritative. Discard speculative raw work from
-      // the serial report and retain the baseline failure's original wording.
-      result = std::move(*beforeBaseline);
-      speculativeProgress.clear();
-      beforeBaseline.reset();
-      result.processes.push_back(baselineRecord);
-      result.checks.push_back({"baseline",built.error().message,baselineConfiguration,{}});
-      throw Error{"baseline failed: " + built.error().message};
+      // Publish only the gate's launch record, dropping all successor state.
+      result = std::move(*gate.before);
+      result.processes.push_back(gate.record);
     }
-    beforeBaseline.reset(); baselineConfiguration.reset();
-    for (const auto& message : speculativeProgress) progress(message);
-    speculativeProgress.clear();
+    gate.before.reset();
+    auto messages = std::exchange(gate.progress,{});
+    if (!built.ok()) return built.error();
+    if (options.progress) for (const auto& message : messages) options.progress(message);
+    return true;
+  }
+  void finishBaseline() {
+    auto built = finishBuild(baselineGate);
+    if (built.ok()) return;
+    // Raw may already have launched in the baseline's last available slot.
+    // Reap it without restoring its newer snapshot over the earlier failure.
+    if (rawGate.build.valid()) rawGate.build.get();
+    rawGate.before.reset(); rawGate.progress.clear();
+    result.checks.push_back({"baseline",built.error().message,baselineGate.configuration,{}});
+    throw Error{"baseline failed: " + built.error().message};
+  }
+  bool finishRaw() {
+    auto built = finishBuild(rawGate);
+    if (!built.ok()) {
+      work.keep = true; result.keptWork = work.path;
+      result.checks.push_back({"raw",built.error().message,rawGate.configuration,{}});
+      rawFailure = Error{"raw failed: " + built.error().message + "; work files kept at " + pathToUtf8(work.path)};
+    }
+    return !rawFailure;
+  }
+  bool finishFlat() {
+    auto built = finishBuild(flatGate);
+    if (built.ok()) return true;
+    result.checks.push_back({"flat",built.error().message,flatGate.configuration,flatGate.satisfied});
+    result.diagnostic += "flat rejected: " + built.error().message + "; using raw\n";
+    flatConfiguration.reset();
+    return false;
   }
   std::vector<ProcessResult> execute(const Configuration& c, const std::filesystem::path& program) {
     if (options.samples.empty()) return {};
@@ -311,6 +354,7 @@ struct Pipeline {
         take(staticNameInvariant(*result.pruningModel,*result.retention,bytes));
         if (Clock::now() >= deadline) throw Error{"pruned rendering deadline exceeded"};
         const auto path = work.path / "pruned.cpp"; write(path,bytes);
+        if (!finishFlat()) return;
         step("pruned checks");
         check = "build";
         auto program = build(*flatConfiguration,path,true,"pruned");
@@ -324,6 +368,7 @@ struct Pipeline {
         if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
         return;
       } catch (const Error& e) {
+        if (!finishFlat()) return;
         if (e.message.starts_with("--keep ")) throw;
         result.runtime = flatRuntime;
         result.checks.push_back({"pruned",e.message,flatConfiguration,{}});
@@ -546,7 +591,7 @@ struct Pipeline {
         result.diagnostic += "warning: profile dialect " + options.profile->dialect.name + " overrides " + *command.dialect() + " for flat\n";
       step("baseline build");
       try {
-        if (options.jobs > 1 && options.samples.empty() && independentCompilerCommand(command)) startBaseline(local);
+        if (speculate(local)) startBuild(baselineGate,local,command.source,false,"baseline");
         else runs["baseline"] = execute(local,build(local, command.source, false,"baseline"));
       }
       catch (const Error& e) {
@@ -569,10 +614,17 @@ struct Pipeline {
       try {
         rawLocal = configuration(take(flatCommand(command, nullptr, command.compiler, false)), "local");
         compare(rawLocal, command.source, true, rawPath, raw, &local);
-        auto rawProgram = build(rawLocal, rawPath, true,"raw");
-        compareRuns(runs["baseline"],execute(rawLocal,rawProgram));
-        checkedBytes(rawPath, rawChecked.text);
-        if (Clock::now() >= deadline) throw Error{"raw checks deadline exceeded"};
+        if (speculate(rawLocal)) {
+          startBuild(rawGate,rawLocal,rawPath,true,"raw",[rawPath,bytes = rawChecked.text,phaseDeadline = deadline] {
+            checkedBytes(rawPath,bytes);
+            if (Clock::now() >= phaseDeadline) throw Error{"raw checks deadline exceeded"};
+          });
+        } else {
+          auto rawProgram = build(rawLocal, rawPath, true,"raw");
+          compareRuns(runs["baseline"],execute(rawLocal,rawProgram));
+          checkedBytes(rawPath, rawChecked.text);
+          if (Clock::now() >= deadline) throw Error{"raw checks deadline exceeded"};
+        }
       } catch (const Error& e) {
         finishBaseline();
         work.keep = true; result.keptWork = work.path;
@@ -621,11 +673,21 @@ struct Pipeline {
           try {
             compare(c, rawPath, false, flatPath, raw);
             if (!options.samples.empty()) runs["original flat configuration"] = execute(c,build(c,command.source,false,"original-flat"));
-            const auto flatProgram = build(c,flatPath,true,"flat");
-            runs["flat"] = execute(c,flatProgram);
-            compareRuns(runs["original flat configuration"],runs["flat"]);
-            checkedBytes(rawPath, rawChecked.text); checkedBytes(flatPath, result.resolution.text);
-            if (Clock::now() >= deadline) throw Error{"flat checks deadline exceeded"};
+            // Keep raw authoritative even if flat preprocessing failed first.
+            if (!finishRaw()) return;
+            if (speculate(c)) {
+              startBuild(flatGate,c,flatPath,true,"flat",
+                  [rawPath,flatPath,rawBytes = rawChecked.text,flatBytes = result.resolution.text,phaseDeadline = deadline] {
+                    checkedBytes(rawPath,rawBytes); checkedBytes(flatPath,flatBytes);
+                    if (Clock::now() >= phaseDeadline) throw Error{"flat checks deadline exceeded"};
+                  },observed.decisions);
+            } else {
+              const auto flatProgram = build(c,flatPath,true,"flat");
+              runs["flat"] = execute(c,flatProgram);
+              compareRuns(runs["original flat configuration"],runs["flat"]);
+              checkedBytes(rawPath, rawChecked.text); checkedBytes(flatPath, result.resolution.text);
+              if (Clock::now() >= deadline) throw Error{"flat checks deadline exceeded"};
+            }
             result.checks.push_back({"flat", "passed", c, observed.decisions});
             result.artifact = "flat"; result.bytes = result.resolution.text; flatConfiguration = c;
             for (const auto& d : result.resolution.decisions) if (d.decision == Decision::trueValue || d.decision == Decision::falseValue) {
@@ -701,9 +763,11 @@ struct Pipeline {
         }
         if (!selected) throw Error{"no configuration satisfies resolution; using raw"};
       } catch (const Error& e) { result.diagnostic += e.message + '\n'; }
+      if (!finishRaw()) throw *rawFailure;
       if (result.artifact == "raw") result.runtime = rawRuntime;
       if (result.artifact == "flat") prune(raw);
-      else if (!options.keep.empty()) throw Error{"--keep " + options.keep.front() + ": requires a checked flat configuration"};
+      finishFlat();
+      if (result.artifact == "raw" && !options.keep.empty()) throw Error{"--keep " + options.keep.front() + ": requires a checked flat configuration"};
       if ((options.noLineMarkers || options.compactWhitespace || options.shortenNames) && result.lineMarkers.empty())
         keepMarkers(result.pruningModel ? "no checked pruned artifact" : "no parse");
       if ((options.compactWhitespace || options.shortenNames) && result.compactWhitespace.empty())
@@ -718,7 +782,10 @@ struct Pipeline {
       result.resultLine = "distill: wrote " + result.artifact + " (" + result.verification + "), runtime " + result.runtime;
     } catch (const Error& e) {
       auto failure = e;
-      try { finishBaseline(); } catch (const Error& baselineError) { failure = baselineError; }
+      try {
+        finishBaseline();
+        if (!finishRaw()) failure = *rawFailure;
+      } catch (const Error& baselineError) { failure = baselineError; }
       result.exitCode = 1; result.bytes.clear(); result.artifact.clear();
       result.diagnostic += failure.message + '\n';
       result.resultLine = "distill: nothing written, runtime " + result.runtime;
