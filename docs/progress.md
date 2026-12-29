@@ -2781,3 +2781,19 @@ plus digest-bound DPROBE/PART/END lines.
 `-march=native`: the float.h classification depends on
 `__FLT_EVAL_METHOD_TS_18661_3__` (16 with AVX512-FP16). Decision 2026-12-29:
 atl nests its `defined(__i386__)` test instead of a generator change.
+
+## D3e rule 4 refinement measured, not pursued (2026-12-29)
+
+atl sweep at 68ab30e, qoj-gcc15-cpp23 (170 examples, 6.71 MB pruned `short`):
+rule 4 (library or language spelling) keeps 430 KB (6.4%). Replacing the global
+scanned member-name union (32,663 names) by the judge build's own inventory
+(26,026) would remove 6.8 KB (0.1%): `power`, `mul`, `reduce`, `add` are spelled
+in the build's own reachable libstdc++ headers. Only names from the headers each
+example includes would remove 161 KB (2.4%, ~950 B/example; measured with local
+GCC 15.2 headers), which needs per-header member inventories in the L1c generator
+and schema. Decision (user, 2026-12-29): not worth the generator/schema change;
+A12 stays as is.
+
+Also on 2026-12-29: atl-cpp PR #154 (3ce1aee) with #202/#203 prunes the three
+geometry examples on 9 of 12 judges. The remaining three are atcoder and kattis
+(link libraries; audits deferred) and uoj gcc10 (atl does not build on GCC 10).
