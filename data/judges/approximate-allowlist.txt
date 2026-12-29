@@ -4,6 +4,8 @@
 # Explicit command operations are separate. Audit:
 # docs/reviews/2026-11-18-approximate-allowlist.md (user, 2026-11-18).
 # Compiler identity and dialect; no optimization, ISA, library or build defaults.
+# Exception (A22, design.md): __SSE_MATH__/__SSE2_MATH__ on x86_64 triples,
+# licensed in profile/facts.cpp (x86SseMathAllowed), not by a pattern here.
 __GNUC__
 __GNUC_MINOR__
 __GNUC_PATCHLEVEL__

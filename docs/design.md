@@ -277,6 +277,16 @@ these, and only these; the report lists each one an output depended on, and
   `__FP_FAST_FMAL` can follow CPU features again, so such options are never
   admitted under A21 without a separate audit. Independent verification:
   [reviews/2026-12-28-native-baseline-verification.md](reviews/2026-12-28-native-baseline-verification.md).
+- **A22 (`x86-64-sse-math`)** (user, 2026-12-29) On an x86-64 target, the
+  judge's GCC uses the default `-mfpmath=sse`: it was not configured
+  `--with-fpmath=387`. Approximate profiles of audited GCC 13–16 with an
+  `x86_64-` triple may therefore use their snapshot's `__SSE_MATH__` and
+  `__SSE2_MATH__`. Explicit ISA options such as `-mno-sse` are reflected in
+  the snapshot itself; judge options `-m32`, `-m16`, any `-mfpmath=` and any
+  forwarded preprocessor option (`-Wp,`, `-Xpreprocessor`) keep both unknown,
+  because A22 does not establish agreement of those defaults. Other ISA, optimization and floating-evaluation macros, including
+  `__SSE2__` and `__FLT_EVAL_METHOD__`, stay outside the approximate
+  allowlist. Under `-march=native`, both names are also A21 baseline-fixed.
 
 **Reserved** means what C++ reserves: identifiers containing `__` anywhere,
 or beginning with `_` and a capital letter (R4-A).
