@@ -98,8 +98,11 @@ struct Gate {
       }
     const auto status = run();
     CHECK(status.starts_with("native gate: blocked:"));
-    if (status.find(why) == status.npos) std::cerr << "Expected " << why << "; got " << status << '\n';
-    CHECK(status.find(why) != status.npos);
+    // Paths mix separators on Windows; compare them independently of that.
+    auto slashes = [](std::string text) { std::replace(text.begin(),text.end(),'\\','/'); return text; };
+    const bool found = slashes(status).find(slashes(why)) != std::string::npos;
+    if (!found) std::cerr << "Expected " << why << "; got " << status << '\n';
+    CHECK(found);
     CHECK(!m.disabledReasons.empty());
     CHECK(std::find(m.disabledReasons.begin(),m.disabledReasons.end(),"native gate: pending") == m.disabledReasons.end());
   }
