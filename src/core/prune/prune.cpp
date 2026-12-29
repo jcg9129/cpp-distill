@@ -528,10 +528,19 @@ static Result<PruningResult> retentionPass(const PruningModel& m) {
       for (auto id : index[t.text]) keepName(id, "name: " + t.text + " in structural text", noFamily);
     } else lexical[owner].push_back(t.text);
   }
+  // One visited set for the whole pass. A finished walk has already kept every
+  // user family reachable from the entities it visited, and retention is
+  // monotone, so walking an entity again (from any cause) could keep nothing
+  // new and cannot change a recorded reason or cause. The rule-3
+  // counterfactual below only adds to the same kept state before it is
+  // discarded, and no walk follows that discard. A per-walk set made this
+  // O(kept uses x system graph): ~60% of in-process time for atl
+  // bipartite-matching/dag (2026-12-29).
+  std::vector<bool> systemSeen(m.systemEntities.size());
   auto system = [&](std::size_t start, FamilyId cause) {
-    std::vector<bool> seen(m.systemEntities.size()); std::vector<std::size_t> pending{start};
+    std::vector<std::size_t> pending{start};
     while (!pending.empty()) {
-      auto id = pending.back(); pending.pop_back(); if (seen[id]) continue; seen[id] = true;
+      auto id = pending.back(); pending.pop_back(); if (systemSeen[id]) continue; systemSeen[id] = true;
       for (auto user : m.systemEntities[id].userEdges) keep(user, "AST: system entity " + m.systemEntities[id].label, cause);
       for (auto next : m.systemEntities[id].systemEdges) pending.push_back(next);
     }

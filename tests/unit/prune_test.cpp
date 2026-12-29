@@ -204,6 +204,39 @@ TEST(prune_system_edges_transitive_cycles_positive_only) {
   b.m.systemUses.clear(); CHECK(!b.run().families[hook].kept);
   b.m.systemUses = {{noFamily,0}}; CHECK(b.run().families[hook].kept);
 }
+TEST(prune_system_walks_share_visited_entities) {
+  // Several kept families reach one reconverging system graph. Each entity is
+  // walked once per pass; reasons and causes stay those of the first walk.
+  Model b; auto main = b.add("main","int main(){return f()+g();}");
+  auto f = b.add("f","int f(){return 0;}"); auto g = b.add("g","int g(){return 0;}");
+  auto hook = b.add("hook","void hook(){}"); auto late = b.add("late","void late(){}");
+  auto dead = b.add("dead","void dead(){}");
+  b.m.families[main].edges = {f,g};
+  // 0 -> {1,2} -> 3 (diamond), 3 -> 0 (cycle); 4 is reached only from g.
+  b.m.systemEntities = {{"top",{}, {1,2}}, {"left",{}, {3}}, {"right",{}, {3}}, {"bottom",{hook}, {0}},
+                        {"only-g",{late}, {3}}};
+  b.m.systemUses = {{f,0},{g,0},{g,4},{dead,0}};
+  auto r = b.run();
+  for (auto id : {main,f,g,hook,late}) CHECK(r.families[id].kept);
+  CHECK(!r.families[dead].kept);
+  CHECK_EQ(r.families[hook].reason,"AST: system entity bottom"); CHECK_EQ(r.families[hook].cause,f);
+  CHECK_EQ(r.families[late].reason,"AST: system entity only-g"); CHECK_EQ(r.families[late].cause,g);
+  // Without the first use, g's walk keeps the hook instead.
+  b.m.systemUses = {{g,0},{g,4}};
+  r = b.run(); CHECK_EQ(r.families[hook].cause,g); CHECK(r.families[late].kept);
+  // Many users of one long chain stay linear (old per-walk sets: users x chain).
+  Model big; auto root = big.add("main","int main(){}");
+  constexpr std::size_t users = 3000, chain = 3000;
+  std::vector<FamilyId> ids;
+  for (std::size_t i = 0; i < users; ++i) ids.push_back(big.add("u" + std::to_string(i),"void u(){}"));
+  big.m.families[root].edges = ids;
+  auto tail = big.add("tail","void tail(){}");
+  for (std::size_t i = 0; i < chain; ++i)
+    big.m.systemEntities.push_back({"e" + std::to_string(i), i + 1 == chain ? std::vector<FamilyId>{tail} : std::vector<FamilyId>{},
+                                    i + 1 == chain ? std::vector<std::size_t>{} : std::vector<std::size_t>{i + 1}});
+  for (auto id : ids) big.m.systemUses.push_back({id,0});
+  auto rb = big.run(); CHECK(rb.families[tail].kept); CHECK_EQ(rb.families[tail].cause,ids.front());
+}
 TEST(prune_instantiation_effects_preserve_reverse_transitive_triggers) {
   Model b;
   auto effect = b.add("Inject","template<class T> struct Inject {};",FamilyKind::record);
