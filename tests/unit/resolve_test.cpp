@@ -12,12 +12,14 @@ namespace {
 struct Fake final : ConditionEvaluator {
   std::vector<ConditionInput> inputs;
   std::function<Result<bool>(const ConditionInput&)> answer = [](const auto&) { return true; };
+  // Off only for integer models the native GCC oracle cannot represent.
+  bool oracle = true;
   Result<bool> evaluate(const ConditionInput& in) override {
     inputs.push_back(in);
     // Pure logic tests remain in-memory locally. CI also checks every synthetic
     // input they construct, independently of the fake's chosen response.
     const char* mode = std::getenv("DISTILL_TEST_EVALUATOR");
-    if (mode && std::string_view(mode) != "gcc") {
+    if (oracle && mode && std::string_view(mode) != "gcc") {
       test::TempDirectory temp; auto oracle = testing::testEvaluator(temp.path);
       if (oracle) (void)oracle->evaluate(in);
     }
@@ -921,6 +923,9 @@ TEST(resolve_recaptured_native_snapshots_know_baseline_fixed_names) {
   for (const auto* name : {"timus-gcc13-cpp23", "library-checker-gcc15-cpp23"}) {
     auto loaded = lookupProfile(name); CHECK(loaded.ok()); if (!loaded.ok()) continue;
     auto p = loaded.value();
+    // Timus is LLP64 (x86_64-w64-mingw32); the Linux LP64 GCC oracle of the
+    // differential run cannot model it, so only the resolver's result is checked.
+    evaluator.oracle = p.triple.find("mingw") == std::string::npos;
     CHECK_EQ(p.initialState("__GCC_ATOMIC_INT_LOCK_FREE").state,MacroState::unknown);
     CHECK(!nativeDependencies(p.compiler).contains("__GCC_ATOMIC_INT_LOCK_FREE"));
     ResolveOptions options; options.profile = &p;
