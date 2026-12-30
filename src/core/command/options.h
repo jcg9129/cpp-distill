@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <algorithm>
+#include <thread>
 #include "core/result.h"
 #include <optional>
 #include <string>
@@ -18,7 +20,7 @@ struct CliOptions {
   bool assumeDiscardedArms = true;
   bool assumeLibrarySpelledNames = true;
   bool shortenNames = false;
-  unsigned jobs = 2;
+  unsigned jobs = std::clamp(std::thread::hardware_concurrency(),2u,4u);
   bool verifyFinal = false;
   bool assumeInstantiationEffects = true, assumeLibrarySpelledMembers = true, assumeLibraryMacroValues = true, assumeUnspelledFunctions = true;
   bool assumeIdempotentStandardHeaders = true, assumeUnobservedGuardMacros = true;

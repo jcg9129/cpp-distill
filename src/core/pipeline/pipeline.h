@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <algorithm>
+#include <thread>
 #include "core/prune/extract.h"
 
 namespace distill {
@@ -17,7 +19,7 @@ struct DistillOptions {
   bool shortenNames = false;
   // Independent compiler invocations only; custom ProcessRunners must be safe
   // to call concurrently when jobs > 1. Reports retain serial order.
-  unsigned jobs = 2;
+  unsigned jobs = std::clamp(std::thread::hardware_concurrency(),2u,4u);
   // Defer intermediate rendering builds/runs, retaining every invariant and
   // all raw/flat/pruned checks. Check deferred renderings in reverse on failure.
   bool verifyFinal = false;

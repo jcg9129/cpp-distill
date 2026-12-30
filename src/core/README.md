@@ -558,7 +558,8 @@ back to checked raw/flat, while a raw difference exits 1, publishes no source,
 and keeps the work directory. Strict returns 3 unless selected bytes are
 pruned/target.
 
-`--jobs=N` / `-j N` selects bounded compiler concurrency (default 2).
+`--jobs=N` / `-j N` selects bounded compiler concurrency (default: hardware
+thread count clamped to 2–4; 2 if unknown).
 The parser consumes them only before the compiler/source token; a compiler's
 own `-j` or `--jobs` arguments are unchanged. Initial search/triple/macro probes
 run as a batch; their results are consumed in original order so an earlier
@@ -569,9 +570,17 @@ failure precedence. Without samples and with at least two jobs, the baseline
 build overlaps raw preparation and its build; the raw build overlaps resolution,
 configuration selection and flat preprocessing; the flat build overlaps pruning
 analysis, the native gate, worker extraction, retention, rendering and invariants.
-Raw is joined before the flat build, and flat before the pruned build or an
-analysis fallback. Outstanding builds reserve slots from the same N-process
-budget, including the pruning worker. `-j 1` keeps execution serial.
+With at least three jobs, raw also overlaps flat's build and pruning analysis;
+raw is joined before consuming flat's outcome. With two jobs, raw is joined
+before launching flat, leaving a slot for analysis. Flat is joined before the
+pruned build or an analysis fallback. Pruned then overlaps the requested
+rendering builds, including shortening's preparation worker. Prepared shortening
+records and diagnostics are buffered; each rendering build record and outcome is
+consumed at its original serial check point. Unaccepted descendants leave no
+visible state. Under `--verify=final`, deferred rendering builds remain deferred
+until step-back. Outstanding builds reserve slots from the same N-process budget,
+including the pruning worker. A rendering build can be reaped to free a slot
+without publishing its outcome. `-j 1` keeps execution serial.
 
 Builds remain verification gates by outcome. Each gate snapshots the result and
 buffers successor progress; on failure it restores the snapshot and discards

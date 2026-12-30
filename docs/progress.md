@@ -2828,3 +2828,51 @@ A12 stays as is.
 Also on 2026-12-29: atl-cpp PR #154 (3ce1aee) with #202/#203 prunes the three
 geometry examples on 9 of 12 judges. The remaining three are atcoder and kattis
 (link libraries; audits deferred) and uoj gcc10 (atl does not build on GCC 10).
+
+## PR C: overlap more verification builds (2026-12-29)
+
+Uncommitted work on the PR #206 base extends the verification scheduler without
+changing the serial acceptance order. With three or more jobs, raw, flat and the
+pruning worker can overlap; raw is joined before consuming flat's outcome, and
+flat before pruned's build or an analysis fallback. Two jobs retain the previous
+raw-before-flat join. Raw failure reaps flat before deleting speculative files,
+retaining the serial kept-work listing and baseline > raw > flat precedence.
+
+Pruned's mandatory build overlaps preparation and builds of unmarked, compact
+and shortened candidates. Builds, preprocessing and both pruning workers share
+the N-process budget; an outstanding rendering can be reaped without publishing
+its outcome to make room. Shortening preparation buffers its records and
+diagnostic. Rendering outcomes are consumed at the original check points;
+failed predecessors discard all unused descendant state. `--verify=final`
+continues to defer intermediate builds and checks them only on step-back.
+Unmodelled flags and runtime samples keep speculative builds disabled.
+
+CLI and SDK defaults now use the hardware thread count clamped to 2–4 (2 for an
+unknown count). Scheduling stays absent from reports. Help and option/design
+references describe the new joins, scheduling and default.
+
+The expanded unit matrix compares jobs 2, 3, 4 and 8 against 1 for raw, flat,
+pruned and rendering faults, including failures, timeouts, output caps,
+preprocessing failures, kept-work listings and progress, with shortening and
+final verification independently on/off. Rendezvous tests cover raw/flat/worker
+overlap, rendering overlap, and the global process bound. Rendering launch specs
+are compared with the actual runner calls. No files in `src/core/prune/` changed.
+
+Validation (2026-12-29): LLVM-free Release/Ninja configure and build passed
+with `-j2`. The complete unit binary under `timeout 580` passed: **433 passed,
+0 failed, 3 applicability/platform skips**, with no failed checks. The targeted
+overlap selection also passed (3 tests). Complete `ctest --timeout 600 -j2`
+passed **11/11** entries: `unit`, `unit_jobs`, `unit_verify_final`,
+`embedded_members`, `library_macros`, `portable_traits_generator`, `inline_cases`,
+`resolve_cases`, `pipeline_cases`, `checker_models`, `caide_assertion_tokens`.
+The enlarged real-compiler fault matrix (640 pipeline runs) is split into the
+`unit_jobs_matrix_raw_flat` and `unit_jobs_matrix_rendering` entries, 300 seconds
+each, so `ctest -j2` runs them concurrently. Like the other equivalence matrices,
+macOS and Windows run representative faults (5 per half) at 2, 3 and 8 jobs;
+both Linux CI entries run every fault at 2, 3, 4 and 8 jobs; the CI unit job limit is 15 minutes,
+since a cold compiler cache build alone took 6.5 of the previous 10.
+LLVM SDK tests were not run; no SDK was downloaded.
+
+The temporary build directory `$HOME/.cache/distill-build/prc-2423195` and
+worktree scratch file were deleted. Changes remain uncommitted and ready for
+review; no running jobs, untracked worktree files or remaining blockers.
