@@ -668,7 +668,7 @@ public:
       // Module-build/load pragmas can invoke the ModuleLoader even without
       // -fmodules. Audit the introducer without consuming preprocessor tokens.
       // Generated/unknown pragmas are conservatively uncacheable in all files.
-      if (kind != PIK_HashPragma || loc.isMacroID()) cacheRefuse("generated pragma");
+      if (kind != PIK_HashPragma || loc.isMacroID()) cacheRefuse("generated pragma at " + loc.printToString(e.sm));
       else {
         const auto file = e.sm.getFileID(loc);
         auto [it,inserted] = cacheSafePragmas.try_emplace(file.getHashValue());
@@ -701,7 +701,7 @@ public:
         }
         const auto offset = e.sm.getFileOffset(loc);
         if (std::none_of(it->second.begin(),it->second.end(),[&](auto r) { return r.begin <= offset && offset < r.end; }))
-          cacheRefuse("unaudited pragma");
+          cacheRefuse("unaudited pragma at " + loc.printToString(e.sm));
       }
     }
     // The core audits literal #pragma directives. An operator-generated pragma
