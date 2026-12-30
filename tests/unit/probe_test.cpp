@@ -3,8 +3,11 @@
 #include "core/probe/probe.h"
 #include "core/process/process.h"
 #include "core/profile/profile.h"
+#include "core/validate/configuration.h"
 #include <algorithm>
+#include <cstdlib>
 #include <future>
+#include <mutex>
 #include <sstream>
 
 using namespace distill;
@@ -229,4 +232,192 @@ TEST(probe_temporary_root_default_and_override) {
     CHECK(!std::filesystem::exists(source.parent_path()));
     CHECK(std::filesystem::is_empty(temp.path));
   }
+}
+
+namespace {
+struct MemoProbeFixture {
+  test::TempDirectory temp;
+  ProbeCache cache;
+  ProbeOptions options;
+  std::vector<std::string> executed, consumed;
+  std::vector<ProcessSpec> reused;
+  std::string failing, failure;
+  static std::string phase(const ProcessSpec& spec) {
+    for (const auto* flag : {"-v", "-dumpmachine", "-dM", "-P", "-dD"})
+      if (std::find(spec.argv.begin(),spec.argv.end(),flag) != spec.argv.end()) return flag;
+    throw std::runtime_error("unexpected probe argv");
+  }
+  MemoProbeFixture() {
+    options.temporaryRoot = temp.path; options.cache = &cache;
+    options.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
+      const auto name = phase(spec); executed.push_back(name);
+      if (name != "-dumpmachine") {
+        const auto text = test::read(pathFromUtf8(spec.argv[4]));
+        if (name == "-P") CHECK(text.starts_with("#ifdef "));
+        else CHECK(text.empty());
+      }
+      ProcessResult result; result.exitCode = 0;
+      if (name == "-v") result.stderrText = test::fixture("gcc15-search.txt");
+      if (name == "-dumpmachine") result.stdoutText = "x86_64-linux-gnu\n";
+      if (name == "-dM") result.stdoutText = test::fixture("gcc15-macros.txt");
+      if (name == "-dD") result.stdoutText = "# 1 \"/usr/include/stdc-predef.h\" 1 3 4\n#define STARTUP 1\n";
+      if (name == failing) {
+        if (failure == "runner") return Error{"synthetic runner failure"};
+        if (failure == "exit") result.exitCode = 1;
+        if (failure == "timeout") result.timedOut = true;
+        if (failure == "signal") result.signal = 9;
+        if (failure == "cap") result.stdoutTruncated = true;
+        if (failure == "parse") {
+          if (name == "-v") result.stderrText.clear();
+          if (name == "-dumpmachine") result.stdoutText = "invalid triple\n";
+          if (name == "-dM") result.stdoutText = "#define BAD(\n";
+          if (name == "-P") result.stdoutText = "%:define INVALID 1\n";
+          if (name == "-dD") result.stdoutText = "# 1 \"unexpected.h\" 1\n#define BAD 1\n";
+        }
+      }
+      return result;
+    };
+    options.reused = [this](const ProcessSpec& spec) -> Result<bool> { reused.push_back(spec); return true; };
+  }
+  CompileCommand command(std::vector<std::string> flags = {}) {
+    flags.insert(flags.begin(),"g++"); flags.push_back("main.cpp");
+    return parseCompileCommand(flags,temp.path).value();
+  }
+  void batch() {
+    options.batchRunner = [this](const std::vector<ProcessSpec>& specs) {
+      CHECK_EQ(specs.size(),4u);
+      CHECK_EQ(phase(specs.back()),"-dD");
+      std::vector<Result<ProcessResult>> results;
+      for (const auto& spec : specs) results.push_back(options.runner(spec));
+      return results;
+    };
+    options.batchConsumed = [this](const ProcessSpec& spec) {
+      const auto name = phase(spec);
+      if (name == "-dD") CHECK_EQ(executed.back(),"-P");
+      consumed.push_back(name);
+    };
+  }
+};
+}
+TEST(probe_memo_identical_configurations_reuse_only_successful_outcome) {
+  MemoProbeFixture f;
+  auto command = f.command({"-std=c++23", "-O2"});
+  const auto first = probeConfiguration(command,"local",f.options); CHECK(first.ok());
+  CHECK_EQ(f.executed.size(),5u); CHECK(f.reused.empty());
+  // Timeout is a budget, not part of the observed compiler configuration.
+  f.options.timeout = std::chrono::milliseconds(99);
+  std::filesystem::create_directory(f.temp.path/"other-root");
+  f.options.temporaryRoot = f.temp.path/"other-root";
+  const auto second = probeConfiguration(command,"check",f.options); CHECK(second.ok());
+  CHECK_EQ(f.executed.size(),5u); CHECK_EQ(f.reused.size(),5u);
+  CHECK_EQ(second.value().kind,"check");
+  CHECK_EQ(first.value().probe.macros,second.value().probe.macros);
+  CHECK_EQ(first.value().probe.startupMacros,second.value().probe.startupMacros);
+  CHECK_EQ(first.value().probe.special,second.value().probe.special);
+  CHECK_EQ(first.value().probe.triple,second.value().probe.triple);
+  std::vector<std::string> phases;
+  for (const auto& spec : f.reused) {
+    phases.push_back(MemoProbeFixture::phase(spec));
+    CHECK_EQ(spec.timeout,f.options.timeout);
+    if (phases.back() != "-dumpmachine")
+      CHECK_EQ(pathFromUtf8(spec.argv[4]).parent_path().parent_path(),*f.options.temporaryRoot);
+  }
+  CHECK_EQ(phases,(std::vector<std::string>{"-v","-dumpmachine","-dM","-P","-dD"}));
+}
+TEST(probe_memo_effective_flags_cwd_compiler_and_limits_are_distinct) {
+  MemoProbeFixture f;
+  const auto base = f.command({"-O2"});
+  CHECK(probeConfiguration(base,"local",f.options).ok());
+  std::vector<CompileCommand> variants{f.command({"-O3"}),f.command({"-O2","-DVALUE=1"}),
+      f.command({"-O2","-Irelative"}),f.command({"-O2","-m32"})};
+  auto cwd = base; cwd.cwd /= "other"; variants.push_back(cwd);
+  auto compiler = base; compiler.compiler = "/other/g++"; variants.push_back(compiler);
+  for (const auto& variant : variants) {
+    const auto before = f.executed.size();
+    CHECK(probeConfiguration(variant,"local",f.options).ok());
+    CHECK_EQ(f.executed.size(),before + 5);
+  }
+  auto before = f.executed.size();
+  f.options.maxOutputBytes /= 2;
+  CHECK(probeConfiguration(base,"local",f.options).ok());
+  CHECK_EQ(f.executed.size(),before + 5);
+  before = f.executed.size(); f.options.defines = {"EXTRA=1"};
+  CHECK(probeConfiguration(base,"local",f.options).ok());
+  CHECK_EQ(f.executed.size(),before + 5);
+  CHECK(f.reused.empty());
+}
+TEST(probe_memo_environment_changes_reprobe) {
+  // Mutate only this test's own variable; restore it on every exit path.
+  struct Environment {
+    const char* name = "DISTILL_UNIT_PROBE_MEMO_ENV";
+    std::optional<std::string> previous;
+    Environment() { if (const auto* value = std::getenv(name)) previous = value; }
+    void set(const char* value) {
+#ifdef _WIN32
+      CHECK_EQ(_putenv_s(name,value ? value : ""),0);
+#else
+      CHECK_EQ(value ? setenv(name,value,1) : unsetenv(name),0);
+#endif
+    }
+    ~Environment() { set(previous ? previous->c_str() : nullptr); }
+  } environment;
+  MemoProbeFixture f; const auto command = f.command();
+  environment.set("first"); CHECK(probeConfiguration(command,"local",f.options).ok());
+  environment.set("second"); CHECK(probeConfiguration(command,"local",f.options).ok());
+  CHECK_EQ(f.executed.size(),10u); CHECK(f.reused.empty());
+  CHECK(probeConfiguration(command,"local",f.options).ok());
+  CHECK_EQ(f.executed.size(),10u); CHECK_EQ(f.reused.size(),5u);
+}
+TEST(probe_memo_failures_and_timeouts_are_never_reused) {
+  for (const bool batch : {false,true})
+    for (const auto* phase : {"-v","-dumpmachine","-dM","-P","-dD"})
+      for (const auto* failure : {"runner","exit","timeout","signal","cap","parse"}) {
+        MemoProbeFixture f; if (batch) f.batch();
+        f.failing = phase; f.failure = failure;
+        const auto command = f.command();
+        CHECK(!probeConfiguration(command,"local",f.options).ok());
+        const auto before = f.executed.size();
+        CHECK(!probeConfiguration(command,"local",f.options).ok());
+        CHECK_EQ(f.executed.size(),before * 2); CHECK(f.reused.empty());
+        CHECK(f.cache.successful.empty());
+        f.failing.clear(); CHECK(probeConfiguration(command,"local",f.options).ok());
+        CHECK_EQ(f.executed.size(),before * 2 + 5);
+        CHECK(probeConfiguration(command,"local",f.options).ok());
+        CHECK_EQ(f.executed.size(),before * 2 + 5); CHECK_EQ(f.reused.size(),5u);
+      }
+}
+TEST(probe_startup_is_batched_but_consumed_after_special) {
+  const std::vector<std::string> serial{"-v","-dumpmachine","-dM","-P","-dD"};
+  for (const bool batch : {false,true}) {
+    MemoProbeFixture f; if (batch) f.batch();
+    CHECK(probeConfiguration(f.command(),"local",f.options).ok());
+    CHECK_EQ(f.executed,batch ? (std::vector<std::string>{"-v","-dumpmachine","-dM","-dD","-P"}) : serial);
+    if (batch) CHECK_EQ(f.consumed,(std::vector<std::string>{"-v","-dumpmachine","-dM","-dD"}));
+  }
+}
+TEST(probe_startup_can_overlap_macro_table_with_two_jobs) {
+  MemoProbeFixture f;
+  std::promise<void> macrosStarted, startupStarted;
+  auto macros = macrosStarted.get_future().share(), startup = startupStarted.get_future().share();
+  std::mutex mutex;
+  const auto serialRunner = f.options.runner;
+  f.options.runner = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+    const auto phase = MemoProbeFixture::phase(spec);
+    if (phase == "-dM") {
+      macrosStarted.set_value();
+      CHECK(startup.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    }
+    if (phase == "-dD") {
+      startupStarted.set_value();
+      CHECK(macros.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    }
+    std::lock_guard lock(mutex);
+    return serialRunner(spec);
+  };
+  f.options.batchRunner = [&](const std::vector<ProcessSpec>& specs) {
+    CHECK_EQ(specs.size(),4u);
+    return runProcessBatch(specs,2,f.options.runner);
+  };
+  CHECK(probeConfiguration(f.command(),"local",f.options).ok());
+  CHECK_EQ(f.executed.size(),5u);
 }

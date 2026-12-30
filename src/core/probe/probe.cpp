@@ -184,8 +184,37 @@ Result<ProbeResult> probe(const std::filesystem::path& compiler, const CompileCo
   const std::vector<ProcessSpec> initialSpecs{
       specification({"-xc++", "-E", "-v", pathToUtf8(input), "-o", pathToUtf8(temp.path / "empty.i")}, searchFlags),
       specification({"-dumpmachine"}, target),
-      specification({"-xc++", "-dM", "-E", pathToUtf8(input)}, configured)};
+      specification({"-xc++", "-dM", "-E", pathToUtf8(input)}, configured),
+      specification({"-xc++", "-dD", "-E", pathToUtf8(input)}, configured)};
+  std::optional<ProbeCache::Key> key;
+  if (options.cache) {
+    auto environment = processEnvironment();
+    if (!environment.ok()) return environment.error();
+    key = ProbeCache::Key{{}, command.dialect(), std::move(environment.value())};
+    for (std::size_t i = 0; i < initialSpecs.size(); ++i) {
+      const auto& spec = initialSpecs[i];
+      ProbeCache::Spec normalized{spec.argv, spec.cwd, spec.stdinFile,
+                                  spec.maxOutputBytes, spec.memoryLimitBytes};
+      // Only generated operands are normalized; every configured byte stays.
+      if (i != 1) normalized.argv[4] = "<probe>/empty.cpp";
+      if (i == 0) normalized.argv[6] = "<probe>/empty.i";
+      key->initialSpecs.push_back(std::move(normalized));
+    }
+    const auto found = options.cache->successful.find(*key);
+    if (found != options.cache->successful.end()) {
+      // Special's source is determined by the cached -dM table; its argv uses
+      // the same configured flags as the macro and startup probes.
+      if (options.reused) for (const auto& spec : {initialSpecs[0], initialSpecs[1], initialSpecs[2],
+            specification({"-xc++", "-E", "-P", pathToUtf8(input)}, configured), initialSpecs[3]}) {
+        auto recorded = options.reused(spec);
+        if (!recorded.ok()) return recorded.error();
+      }
+      return found->second;
+    }
+  }
   std::vector<Result<ProcessResult>> initial;
+  // batchRunner joins every job before returning: startup has finished reading
+  // the empty input before the special probe rewrites it.
   if (options.batchRunner) initial = options.batchRunner(initialSpecs);
   auto initialResult = [&](std::size_t i) {
     if (!options.batchRunner) return checked(options.runner(initialSpecs[i]));
@@ -234,8 +263,8 @@ Result<ProbeResult> probe(const std::filesystem::path& compiler, const CompileCo
   for (const auto& t : scanned.value().identifiers) present.insert(t.text);
   std::map<std::string, bool, std::less<>> probes;
   for (std::size_t i = 0; i < ordered.size(); ++i) probes[ordered[i]] = present.contains(prefix + std::to_string(i));
-  { std::ofstream file(input, std::ios::binary); }
-  auto startup = execute({"-xc++", "-dD", "-E", pathToUtf8(input)}, configured);
+  if (!options.batchRunner) { std::ofstream file(input, std::ios::binary); }
+  auto startup = initialResult(3);
   if (!startup.ok()) return startup.error();
   MacroTable startupMacros;
   SourceLocation at;
@@ -252,8 +281,10 @@ Result<ProbeResult> probe(const std::filesystem::path& compiler, const CompileCo
       for (const auto& [name, macro] : parsed.value()) startupMacros[name] = macro;
     }
   }
-  return ProbeResult{std::move(lists.value()), triple, std::move(table.value()), identity,
+  ProbeResult result{std::move(lists.value()), triple, std::move(table.value()), identity,
                      std::move(dialect), std::move(probes), std::move(startupMacros)};
+  if (key) options.cache->successful.emplace(std::move(*key), result);
+  return result;
 }
 } // namespace
 bool isGccInternalIncludeDir(const std::filesystem::path& path) {

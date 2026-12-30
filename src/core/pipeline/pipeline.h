@@ -50,7 +50,7 @@ struct ArtifactCheck {
   std::optional<Configuration> configuration;
   std::vector<ResolutionDecision> satisfied;
 };
-struct ProcessRecord { std::string step; ProcessSpec spec; };
+struct ProcessRecord { std::string step; ProcessSpec spec; bool reusedProbe = false; };
 struct PipelineResult {
   int exitCode = 1;
   std::string artifact, verification = "local", runtime = "not requested", bytes;

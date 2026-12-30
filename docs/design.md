@@ -587,6 +587,22 @@ the `"…"` and `<…>` search lists (`-E -v`), the target triple
 those macros, and the dialect from `-std=` (or the compiler's default from
 `__cplusplus` and `__STRICT_ANSI__`).
 
+Each Pipeline owns an in-memory cache of successful, completely parsed probe
+outcomes. Its key contains the compiler and full effective probe argv (only
+generated input/output operands are normalized), cwd, inherited environment,
+stdin, output cap and memory limit, plus the requested dialect. Timeouts are
+budgets rather than identity; reuse still checks the requesting step's deadline
+and records its clipped timeout. Failures, timeouts, truncated output and parse
+errors are never cached. Nothing is persisted or shared between Pipeline runs;
+the environment is used only for identity and is never reported.
+
+With batching enabled, `-dD -E` startup-header provenance joins `-E -v`,
+`-dumpmachine` and `-dM -E` in the initial batch, within the existing process
+bound and deadline. The batch joins before its empty input is rewritten for
+the special-builtins `-E -P` probe, whose prefix depends on the macro table.
+Results are consumed in serial order: search, triple, macros, special builtins,
+startup. Without a batch runner (`--jobs=1`), execution keeps that same order.
+
 The Clang parse uses `-nostdinc++ -nostdlibinc`, the probed search lists in
 order minus GCC's own compiler-internal include directory (Clang's embedded
 resource headers replace it, placed so `include_next` from libstdc++ reaches
@@ -3509,6 +3525,12 @@ Clarifications from D3b (implementation, reviewed):
   fast-math options).
 
 ### 4.9 Report
+
+Every successful requested probe retains all five process records in serial
+consumption order, including cache hits under the step that requested them. A hit is marked
+`process <step> reused probe cwd="..." argv: ...`; ordinary process records
+retain `process <step> cwd="..." argv: ...`. Reused records describe the current
+request's temporary operands and budget, and do not represent new child processes.
 
 Header: result (artifact, verification level, runtime status), the
 configuration used per artifact and the facts it satisfied, profile and its

@@ -73,6 +73,7 @@ struct Pipeline {
   std::optional<Configuration> flatConfiguration;
   std::map<std::string,std::vector<ProcessResult>> runs;
   std::map<std::filesystem::path,ProcessAttempt> preprocessed;
+  ProbeCache probeCache;
   struct BuildGate {
     std::future<Result<ProcessResult>> build;
     std::optional<PipelineResult> before;
@@ -127,16 +128,23 @@ struct Pipeline {
     currentStep = name;
     progress(name);
   }
-  Result<ProcessResult> limited(const ProcessSpec& input, bool compilation = true, bool preprocessing = false,
-                                bool record = true, std::optional<ProcessRecord>* launched = nullptr) {
-    renderingSlot();
+  Result<ProcessSpec> prepareProcess(const ProcessSpec& input, Clock::time_point processDeadline,
+                                    bool preprocessing = false) {
     auto spec = input;
-    // Both the per-run cap and the enclosing phase deadline apply (§3/§4.6).
-    const auto processDeadline = compilation ? deadline : std::min(deadline,Clock::now() + options.stepTimeout);
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(processDeadline - Clock::now());
     if (left.count() <= 0) return Error{currentStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
     spec.timeout = std::min(spec.timeout, left);
     spec.maxOutputBytes = std::min(spec.maxOutputBytes, preprocessing ? options.maxPreprocessOutput : options.maxProcessOutput);
+    return spec;
+  }
+  Result<ProcessResult> limited(const ProcessSpec& input, bool compilation = true, bool preprocessing = false,
+                                bool record = true, std::optional<ProcessRecord>* launched = nullptr) {
+    renderingSlot();
+    // Both the per-run cap and the enclosing phase deadline apply (§3/§4.6).
+    const auto processDeadline = compilation ? deadline : std::min(deadline,Clock::now() + options.stepTimeout);
+    auto prepared = prepareProcess(input,processDeadline,preprocessing);
+    if (!prepared.ok()) return prepared.error();
+    const auto& spec = prepared.value();
     if (record) result.processes.push_back({currentStep, spec});
     if (launched) *launched = ProcessRecord{currentStep,spec};
     auto run = processTask([&] { return runner(spec); });
@@ -177,6 +185,14 @@ struct Pipeline {
   ProbeOptions probeOptions() {
     ProbeOptions po; po.temporaryRoot = work.path;
     po.timeout = options.stepTimeout; po.maxOutputBytes = options.maxProcessOutput;
+    po.cache = &probeCache;
+    po.reused = [this](const ProcessSpec& input) -> Result<bool> {
+      renderingSlot();
+      auto spec = prepareProcess(input,deadline);
+      if (!spec.ok()) return spec.error();
+      result.processes.push_back({currentStep,std::move(spec.value()),true});
+      return true;
+    };
     po.runner = [this](const ProcessSpec& s) { return limited(s); };
     if (options.jobs > 1) {
       auto pending = std::make_shared<std::vector<ProcessAttempt>>();
@@ -186,7 +202,10 @@ struct Pipeline {
         for (auto& attempt : *pending) outcomes.push_back(std::move(attempt.outcome));
         return outcomes;
       };
-      po.batchConsumed = [this,pending,next = std::size_t{}](const ProcessSpec&) mutable {
+      po.batchConsumed = [this,pending,next = std::size_t{}](const ProcessSpec& spec) mutable {
+        // Startup used to launch after special's output was parsed. It still
+        // requires remaining step budget there, even though its batch joined.
+        if (next == 3) take(prepareProcess(spec,deadline));
         auto& attempt = pending->at(next++);
         if (attempt.record) result.processes.push_back(std::move(*attempt.record));
       };

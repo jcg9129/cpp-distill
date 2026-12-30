@@ -35,6 +35,34 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   - CI artifacts downloaded to the session scratchpad, and temporary remote
     branches such as `sweep/*` after their run.
 
+## 2026-12-30: reuse identical compiler probes within one run (PR D)
+
+Uncommitted changes add a Pipeline-owned, success-only parsed probe cache keyed
+by effective probe argv, compiler, cwd, inherited environment and all non-timeout
+ProcessSpec fields, with generated probe operands normalized. Cache hits retain
+all five process records at the requesting step, marked `reused probe`, and
+check that step's remaining budget. No cross-run cache or build argv changes.
+Startup `-dD -E` joins the initial batch; the batch finishes reading the empty
+input before special-builtins preparation rewrites it. Serial execution and
+report consumption order remain search/triple/macros/special/startup.
+
+Unit coverage adds fake-runner cache identity, failure/timeout/parse retries,
+environment changes, startup batch ordering and two-job overlap, plus Pipeline
+reuse visibility, run isolation and expired-step checks. Launch-spec tests now
+match actual launches only against non-reused records: hits are intentionally
+visible without starting a process. Serial/parallel report comparisons retain
+all records and also compare the reuse marker.
+
+Verified on 2026-12-30: LLVM-free CMake/Ninja Release build (`-j3`), the focused
+probe selection (36 passed), the complete `distill_unit_tests` run (446 passed,
+0 failed, 3 platform skips), and `ctest --timeout 600 -j2` (13/13 passed).
+The exhaustive serial/parallel matrices remain enabled. The existing skips
+require Windows, macOS, or x86_64 Linux GCC; LLVM/SDK and other-platform builds
+were not run. Build directory `/home/agent/.cache/distill-build/prd`, test logs
+and generated Python bytecode were deleted by exact path after verification.
+No commit was made and no untracked files remain. The next step is reviewing
+the uncommitted worktree diff; no local checks are pending.
+
 ## 2026-12-29: raw and flat verification build overlap
 
 Uncommitted work in the current worktree generalises baseline speculation to
