@@ -2876,3 +2876,62 @@ LLVM SDK tests were not run; no SDK was downloaded.
 The temporary build directory `$HOME/.cache/distill-build/prc-2423195` and
 worktree scratch file were deleted. Changes remain uncommitted and ready for
 review; no running jobs, untracked worktree files or remaining blockers.
+
+## PR E: fast preprocessed-output comparison (2026-12-30)
+
+Marked and unmarked comparisons now use a lightweight instantiation of the
+existing scanner core, borrowing token spellings, interning file names and
+keeping tokens, locations and marker membership in flat vectors. It omits line
+text, identifier duplicates, directive operand copies and per-byte location
+arrays. Splices, raw strings needing CRLF normalization and scanner errors
+fall back to the unchanged owning parser. Marker parsing, pragma boundaries,
+diagnostic spelling and error precedence stay the same; file mappers retain
+their per-line calls and left-before-right order, including stateful mappers.
+The shared lexer also checks a candidate's first character before comparing
+literal prefixes and punctuation spellings.
+
+Added an owning-parser comparison oracle and four differential tests: the
+adversarial cross-product, 1,600 seeded generated cases, a header-shaped stream
+with interning rehashes and mismatches at several positions, and mapper call
+order/exceptions. They cover markers/system flags, raw marker-shaped text,
+pragmas, splices, CRLF, malformed directives and exact errors. All four also
+pass with AddressSanitizer and UndefinedBehaviorSanitizer.
+An additional temporary verifier compared every owning scanner field (including
+line text, byte offsets, comments, identifier duplicates and directive operands)
+against the original HEAD scanner on the corpus, 5,000 generated/binary inputs
+and the real `-E` output: zero differences.
+
+Local GCC 15.2 Release timing used real `g++-15 -std=c++23 -O2 -E` output from
+`<bits/stdc++.h>` and a small main: **5,340,678 bytes / 194,828 lines**.
+One warmup, median of five comparisons of distinct buffers with an added space
+(no byte-equality shortcut); marked comparison includes an identity FileMapper:
+
+| Comparison | Before (unchanged HEAD sources) | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Marked | 1111.59 ms | 319.964 ms | 3.47× |
+| Unmarked | 1151.55 ms | 342.803 ms | 3.36× |
+
+The optional `distill_preprocess_bench` target is excluded from the default
+build and CTest. Build it explicitly, then run
+`tests/unit/distill_preprocess_bench path/to/output.E`; it also times the owning
+reference with the current scanner. Local timings are indicative, not a CI
+performance threshold.
+
+Validation: the requested LLVM-free Release/Ninja configure and `-j3` build
+passed. `tests/unit/distill_unit_tests` completed with **441 passed, 1 failed,
+3 platform/applicability skips**: the existing
+`pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget` test exceeded
+its 3000 ms step budget once (13 assertions in that one test). Its isolated
+retry passed **1/1**, and the subsequent complete `ctest --timeout 600 -j2`
+passed **13/13** entries in **155.61 seconds**, including `unit_jobs` and both
+exhaustive matrices. No timeout or assertion was changed. An earlier full run
+also had 441/1/3, solely because invoking the binary with `./` left a literal
+`/./` in the path expected by `process_explicit_path_lookup`; that test passes
+with the documented invocation. The four new tests pass under ASan/UBSan;
+the targeted preprocess selection passes 9/9. LLVM SDK tests were not run,
+and no SDK was downloaded.
+
+Cleanup completed: `$HOME/.cache/distill-build/pre` and the worktree's
+`.preprocess-scratch` directory (fixtures, temporary verifiers, binaries and
+logs) were deleted by exact path. Changes remain uncommitted and ready for
+review; no running jobs, untracked worktree files or remaining blockers.

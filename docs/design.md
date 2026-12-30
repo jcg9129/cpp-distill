@@ -1700,6 +1700,14 @@ differ only in their line, and violations of A1–A3 by that configuration's
 headers. It can't detect a difference that the configuration doesn't
 exhibit.
 
+Both marked and unmarked comparisons use a lightweight mode of the same
+scanner: token spellings borrow the input, file names are interned, and line
+locations and marker membership use flat vectors. Splices and raw strings
+requiring CRLF normalization use the owning parser instead. Both paths retain
+the same marker parser, pragma boundary tokens, first-difference diagnostics
+and left-before-right error precedence. File mappers still run once per
+ordinary physical line, in order, and never for system-header lines.
+
 Verification level of the written artifact: `target` if its configuration
 has the judge's preprocessing environment: the profile is a reproduced build,
 the configuration's compiler probes identically to the snapshot (macros and
