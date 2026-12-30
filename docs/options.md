@@ -371,7 +371,11 @@ or `compact`. It works with `--verify-run`.
 ### `--jobs=N`, `-j N`
 
 Run independent compiler and preprocessor invocations concurrently, at most N
-at a time (default: hardware thread count clamped to 2–4; 2 if unknown). Output,
+at a time (default: a positive integer in `DISTILL_JOBS` if set, else the hardware
+thread count clamped to 2–4; 2 if unknown). The flag overrides `DISTILL_JOBS`; an
+empty `DISTILL_JOBS` is ignored and any other non-positive or non-numeric value is a
+usage error unless `--jobs` is given. Like `DISTILL_CACHE_DIR`, it is read only
+for flatten runs, not by the judge modes. Output,
 report contents and order, exit status and diagnostics are the same as with one job; only the wall time changes. Commands
 with compiler flags distill doesn't model stay serial, because such flags can
 share files or load plugins. Each parallel job is a full compiler, so limit N to

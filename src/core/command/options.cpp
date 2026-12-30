@@ -8,7 +8,7 @@
 namespace distill {
 Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   CliOptions o;
-  bool speedOptionSpecified = false, cacheOptionSpecified = false;
+  bool speedOptionSpecified = false, cacheOptionSpecified = false, jobsSpecified = false;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto& a = args[i];
     if (a == "--help") { o.help = true; return o; }
@@ -48,7 +48,7 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
       }
     }
     else if (a == "--jobs" || a == "-j" || a.starts_with("--jobs=")) {
-      speedOptionSpecified = true;
+      speedOptionSpecified = true; jobsSpecified = true;
       std::string value;
       if (a == "--jobs" || a == "-j") {
         if (++i == args.size()) return Error{"missing value for " + a};
@@ -104,6 +104,14 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   else if (!o.cacheDirectory) {
     if (const char* directory = std::getenv("DISTILL_CACHE_DIR"); directory && *directory) o.cacheDirectory = directory;
   }
+  // DISTILL_JOBS sets the default --jobs; the flag wins. Read only for flatten runs, like DISTILL_CACHE_DIR.
+  if (!jobsSpecified) if (const char* jobs = std::getenv("DISTILL_JOBS"); jobs && *jobs) {
+    const std::string_view value(jobs); unsigned parsed = 0;
+    const auto r = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (r.ec != std::errc{} || r.ptr != value.data() + value.size() || parsed == 0)
+      return Error{"DISTILL_JOBS requires a positive integer"};
+    o.jobs = parsed;
+  }
   if (o.mergeOnly) {
     const char* conflict = nullptr;
     if (o.shortenNames) conflict = "--shorten-names";
@@ -153,7 +161,8 @@ std::string distillHelp() {
       "                     implies --no-line-markers (else unchanged; report says why)\n"
       "  --shorten-names    readably shorten identifiers in a checked pruned artifact;\n"
       "                     implies --strip-comments --no-line-markers --compact-whitespace\n"
-      "  --jobs=N, -j N     concurrent independent compiler processes (default 2-4, CPU count)\n"
+      "  --jobs=N, -j N     concurrent independent compiler processes (default DISTILL_JOBS,\n"
+      "                     else 2-4 by CPU count)\n"
       "  --verify=all|final check all renderings (default all), or only the last,\n"
       "                     checking earlier renderings on failure; raw/flat/pruned unchanged\n"
       "  --verify-run <path> compare runs on a file or sorted directory *.in (repeatable)\n"

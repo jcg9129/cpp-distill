@@ -217,3 +217,22 @@ TEST(prune_cache_parent_argv_status_sidecar_and_protocol_are_separate) {
   };
   CHECK(extractPruning(input,options).ok()); CHECK_EQ(status,"disabled");
 }
+
+TEST(options_jobs_environment_default_and_flag_precedence) {
+  Environment env("DISTILL_JOBS"); env.set(nullptr);
+  auto jobs = [](std::vector<std::string> args) {
+    args.push_back("main.cpp"); auto r = parseDistillOptions(args);
+    if (!r.ok()) throw std::runtime_error(r.error().message);
+    return r.value().jobs;
+  };
+  const auto fallback = jobs({});
+  CHECK(fallback >= 2u && fallback <= 4u);
+  env.set("8"); CHECK_EQ(jobs({}),8u);
+  CHECK_EQ(jobs({"--jobs=3"}),3u); CHECK_EQ(jobs({"-j","1"}),1u);
+  env.set(""); CHECK_EQ(jobs({}),fallback);
+  for (const char* bad : {"0","-1","4x","x"}) {
+    env.set(bad); CHECK(!parseDistillOptions({"main.cpp"}).ok());
+    CHECK(parseDistillOptions({"--jobs=2","main.cpp"}).ok());
+  }
+  env.set(nullptr);
+}

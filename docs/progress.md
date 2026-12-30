@@ -3234,3 +3234,9 @@ Cleanup completed: `$HOME/.cache/distill-build/prf`, including the temporary
 build and test logs, was deleted by exact path. `git diff --check` passes;
 changes remain uncommitted and ready for review, with no running jobs,
 untracked worktree files or remaining blockers.
+
+## 2026-12-30: `DISTILL_JOBS` default for `--jobs`
+
+`DISTILL_JOBS=N` sets the default concurrency for flatten runs, so a machine with more cores than the 2–4 default
+can set it once instead of passing `-j N` every time. `--jobs` overrides it; an empty value is ignored and an invalid
+one is a usage error unless `--jobs` is given. Test: `options_jobs_environment_default_and_flag_precedence`.
