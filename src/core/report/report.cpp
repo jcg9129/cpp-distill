@@ -62,6 +62,7 @@ void facts(std::ostream& out, const std::vector<ResolutionDecision>& decisions, 
 std::string renderReport(const PipelineResult& r, const CompileCommand& command, const Profile* profile) {
   std::ostringstream out;
   out << r.resultLine << '\n';
+  out << "pruning analysis cache: " << r.pruningCache << '\n';
   out << "profile: " << (profile ? profile->name + " updated " + profile->provenance.updated : "none") << '\n';
   if (profile) {
     out << profileSelectionLine(*profile)

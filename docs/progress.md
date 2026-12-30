@@ -132,6 +132,62 @@ untracked files remain. The next step is reviewing the uncommitted changes in
 `tests/unit/CMakeLists.txt`, and the three updated docs; no local checks are
 pending.
 
+## 2026-12-30: opt-in exact pruning worker cache (PR J)
+
+Uncommitted work adds `--cache-dir <dir>`, the `DISTILL_CACHE_DIR` default,
+and `--no-cache` (which overrides both), with a report status line. Both internal worker entry
+points share `src/clang/cache_worker.cpp`; the parent passes the absolute
+directory on argv and reads an input-sibling status file. No cache status enters
+the serialized model or worker stdout/stderr. Existing pruning, rendering and
+verification gates remain in place. Prepared shortening analysis buffers its
+cache status with its other speculative report state.
+
+`src/core/prune/cache.{h,cpp}` implements the LLVM-free key/entry codec,
+SHA-256 integrity, abstract observation revalidation, multiple states per key
+and concurrent atomic publication. `src/clang/cache_vfs.{h,cpp}` records the
+resource-over-real VFS and returned file handles, including negative searches,
+full metadata, actual buffer hashes, listings, canonicalization, cwd and other
+virtual operations. It records constexpr analysis's physical real_path call
+without changing that call's semantics. The executable/input/environment key
+also identifies embedded resources. Time-macro expansion, diagnostics, tracing,
+non-regular reads, unaudited invocation/pragma paths and unrecorded operations
+prevent storage. Hits revalidate every observation; `DISTILL_CACHE_VERIFY=1`
+also recomputes and compares exact stdout. The full argument, source/environment
+and VFS audits, quiescent-input requirement, conservative refusals and disposable
+layout are in design §4.7.1. The repository actually pins LLVM 23.1.5 and C++20;
+the brief's LLVM 22/C++23 labels do not change those existing build settings.
+The VFS virtual surface was inspected in upstream 22.1.0 and 23.1.5 source.
+
+Verified locally on 2026-12-30 in
+`/home/agent/.cache/codex-worktrees/cpp-distill-20261230-172106-316658`:
+
+- Requested LLVM-free CMake/Ninja Release configure and build (`-j3`), including
+  compilation of the new Clang-independent CI harness.
+- Seven focused `prune_cache_` unit tests passed (key framing/environment,
+  binary entries, schema/integrity/corruption, negative/read changes, restored
+  mtimes, concurrent writers, CLI precedence, worker argv/status plumbing).
+- `ctest --timeout 600 -j2 --output-on-failure`: 15/15 suites passed, 209.56 s.
+- After the speculative shortening report-state adjustment, the affected
+  `unit`, `unit_jobs_matrix_rendering`, and `unit_verify_final` suites passed
+  again (3/3, 82.83 s). Incremental builds passed. `git diff --check` passed.
+
+Unverified: **every src/clang compilation and every Clang/CLI worker test**,
+other-platform builds, and actual hit-rate/performance measurements. There is
+no LLVM SDK on this VM, and none was built or downloaded. The new `pruning_cache`
+CTest is wired only when both real worker targets exist; it covers protocol
+identity, header changes with restored mtime, earlier -I and -isystem shadowing,
+all three time macros in system headers, successful and forced-failing VERIFY,
+corruption, changing parent worker directories, and real CLI hit/disable paths.
+The next step is reviewing the uncommitted diff and running the SDK-enabled CI
+build and `ctest --test-dir build-resolver -R '^pruning_cache$' --output-on-failure`
+plus the existing Clang suites; do not build/download LLVM on this VM.
+
+The designated build directory `/home/agent/.cache/distill-build/prj` and the
+created `ci/extensions/__pycache__` and `ci/library/__pycache__` directories were
+removed by exact path after verification. No jobs remain running; no commit
+was made. New cache source/test files intentionally remain untracked with the
+other uncommitted changes for review.
+
 ## 2026-12-30: reuse identical compiler probes within one run (PR D)
 
 Uncommitted changes add a Pipeline-owned, success-only parsed probe cache keyed

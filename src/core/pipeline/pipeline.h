@@ -32,6 +32,7 @@ struct DistillOptions {
   bool compactWhitespace = false;
   std::vector<std::string> keep;
   std::filesystem::path pruningWorker;
+  std::optional<std::filesystem::path> cacheDirectory;
   // CLI selection and internal callers share the same bounded comparisons.
   std::vector<RunSample> samples;
   const Profile* profile = nullptr;
@@ -55,6 +56,7 @@ struct PipelineResult {
   int exitCode = 1;
   std::string artifact, verification = "local", runtime = "not requested", bytes;
   std::string diagnostic, resultLine, report;
+  std::string pruningCache = "disabled";
   std::vector<std::string> optionLines;
   // With noLineMarkers: "omitted" or "kept: <first reason>"; empty otherwise.
   std::string lineMarkers;

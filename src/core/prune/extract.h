@@ -22,6 +22,8 @@ bool standardProvenanceCommand(const CompileCommand&, const std::vector<std::str
 bool standardProvenanceEnvironment();
 struct PruneWorkerOptions {
   std::filesystem::path executable, temporaryRoot;
+  std::optional<std::filesystem::path> cacheDirectory;
+  std::function<void(std::string)> cacheStatus;
   std::chrono::milliseconds timeout{30000};
   std::optional<std::chrono::steady_clock::time_point> deadline;
   std::size_t maxOutputBytes = 64 * 1024 * 1024;

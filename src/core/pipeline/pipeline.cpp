@@ -99,7 +99,7 @@ struct Pipeline {
     std::optional<ShortenedSource> candidate;
     std::exception_ptr error;
     std::vector<ProcessRecord> processes;
-    std::string diagnostic;
+    std::string diagnostic, pruningCache;
     Clock::duration work{};
   };
   std::optional<PreparedShortening> preparedShortening;
@@ -108,6 +108,7 @@ struct Pipeline {
     std::exception_ptr error;
     std::vector<ProcessRecord> processes;
     std::string diagnostic;
+    std::optional<std::string> pruningCache; // Worker cache status, published with the attempt.
     Clock::duration work{};
     bool deadlineSensitive = false;
   };
@@ -363,6 +364,7 @@ struct Pipeline {
           catch (...) { prepared.error = std::current_exception(); }
           prepared.processes.assign(result.processes.begin() + records,result.processes.end());
           prepared.diagnostic = result.diagnostic.substr(diagnostics);
+          prepared.pruningCache = result.pruningCache;
           if (prepared.candidate && prepared.candidate->namesKept.empty()) {
             path = work.path / "shortened.cpp"; write(path,prepared.candidate->text);
             prepared.work = Clock::now() + options.stepTimeout - deadline;
@@ -540,7 +542,8 @@ struct Pipeline {
   PruningModel analyzePruning(const Configuration& c, const InlineResult& raw, const ResolveResult& resolution,
                               bool withoutA16A18A19, Clock::time_point& phaseDeadline,
                               const std::function<void()>& slot, const ProcessRunner& runWorker,
-                              const ProcessRunner& runNative, std::string& diagnostic) {
+                              const ProcessRunner& runNative, std::string& diagnostic,
+                              const std::function<void(std::string)>& cacheStatus) {
     auto m = take(preparePruning(c,raw,resolution,options.profile,options.keep));
     m.shortenNames = options.shortenNames;
     m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
@@ -556,6 +559,7 @@ struct Pipeline {
     m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
     slot();
     PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.cacheDirectory = options.cacheDirectory; worker.cacheStatus = cacheStatus;
     worker.timeout = options.stepTimeout; worker.deadline = phaseDeadline;
     worker.runner = runWorker;
     auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
@@ -599,7 +603,8 @@ struct Pipeline {
         return checkedProcess(processTask([&] { return runWorker(spec); }),spec,phaseDeadline,"pruning analysis");
       };
       try {
-        prepared.model = analyzePruning(c,raw,resolution,false,phaseDeadline,[] {},runWorker,runNative,prepared.diagnostic);
+        prepared.model = analyzePruning(c,raw,resolution,false,phaseDeadline,[] {},runWorker,runNative,prepared.diagnostic,
+            [&prepared](std::string status) { prepared.pruningCache = std::move(status); });
       } catch (...) { prepared.error = std::current_exception(); }
       prepared.work = Clock::now() - started;
       prepared.deadlineSensitive = std::chrono::duration_cast<std::chrono::milliseconds>(phaseDeadline - Clock::now()).count() <= 0;
@@ -629,6 +634,7 @@ struct Pipeline {
         deadline -= prepared->work;
         result.processes.insert(result.processes.end(),prepared->processes.begin(),prepared->processes.end());
         result.diagnostic += prepared->diagnostic;
+        if (prepared->pruningCache) result.pruningCache = std::move(*prepared->pruningCache);
         if (prepared->error) std::rethrow_exception(prepared->error);
         return std::move(*prepared->model);
       }
@@ -637,7 +643,8 @@ struct Pipeline {
         [this] { renderingSlot(); },
         [this](const ProcessSpec& spec) -> Result<ProcessResult> {
           result.processes.push_back({currentStep,spec}); return runner(spec);
-        },[this](const ProcessSpec& spec) { return limited(spec,true,true); },result.diagnostic);
+        },[this](const ProcessSpec& spec) { return limited(spec,true,true); },result.diagnostic,
+        [this](std::string status) { result.pruningCache = std::move(status); });
   }
   void prune(const InlineResult& raw) {
     if (options.noPrune && options.keep.empty()) {
@@ -836,6 +843,8 @@ struct Pipeline {
     input.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
     renderingSlot();
     PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.cacheDirectory = options.cacheDirectory;
+    worker.cacheStatus = [this](std::string status) { result.pruningCache = std::move(status); };
     worker.timeout = options.stepTimeout; worker.deadline = deadline;
     worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
       result.processes.push_back({currentStep,spec}); return runner(spec);
@@ -859,6 +868,7 @@ struct Pipeline {
         auto prepared = std::move(*preparedShortening); preparedShortening.reset();
         result.processes.insert(result.processes.end(),prepared.processes.begin(),prepared.processes.end());
         result.diagnostic += prepared.diagnostic;
+        result.pruningCache = std::move(prepared.pruningCache);
         deadline -= prepared.work;
         if (prepared.error) std::rethrow_exception(prepared.error);
         candidate = std::move(*prepared.candidate);
@@ -1185,6 +1195,7 @@ struct Pipeline {
       result.diagnostic += "shorten-names assumption disabled: A15 library-spelled-names (--no-assume=library-spelled-names)\n";
     if (!options.assumeLibraryMacroValues)
       result.diagnostic += "resolution assumption disabled: A9 library-macro-values (--no-assume=library-macro-values); __cpp_lib_* facts retained\n";
+    if (options.cacheDirectory && result.pruningCache == "disabled") result.pruningCache = "not stored: analysis not run";
     result.report = renderReport(result, command, options.profile);
     return std::move(result);
   }

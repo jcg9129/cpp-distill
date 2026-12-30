@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/prune_extract.h"
+#include "clang/cache_vfs.h"
 #include "clang/constexpr_arms.h"
 #include "clang/Sema/SemaConsumer.h"
 #include "core/names/names.h"
@@ -558,6 +559,7 @@ bool positionToken(std::string_view name) {
 }
 class Macros final : public PPCallbacks {
   Extraction& e;
+  std::map<unsigned,std::vector<EditRange>> cacheSafePragmas;
   std::map<std::string,MacroFact,std::less<>> sourceBindings;
   std::set<unsigned> systemMacroInvocations;
   std::set<std::string,std::less<>> expandedLibraryMemberNames;
@@ -662,6 +664,44 @@ public:
   std::map<unsigned,FileID> headerFiles;
   explicit Macros(Extraction& x) : e(x) {}
   void PragmaDirective(clang::SourceLocation loc, PragmaIntroducerKind kind) override {
+    if (cacheRecording()) {
+      // Module-build/load pragmas can invoke the ModuleLoader even without
+      // -fmodules. Audit the introducer without consuming preprocessor tokens.
+      // Generated/unknown pragmas are conservatively uncacheable in all files.
+      if (kind != PIK_HashPragma || loc.isMacroID()) cacheRefuse("generated pragma");
+      else {
+        const auto file = e.sm.getFileID(loc);
+        auto [it,inserted] = cacheSafePragmas.try_emplace(file.getHashValue());
+        if (inserted) {
+          bool invalid = false;
+          const auto buffer = e.sm.getBufferData(file,&invalid);
+          if (invalid) cacheRefuse("unreadable pragma");
+          else {
+            // The core scanner emits no Clang diagnostics or token-table
+            // mutations. Cache this scan once per file, including inactive text.
+            const auto scan = scanDirectives(std::string_view(buffer.data(),buffer.size()));
+            if (!scan.ok()) cacheRefuse("unreadable pragma");
+            else for (const auto& line : scan.value().lines) if (line.directive && line.directive->name == "pragma") {
+              const auto& words = line.directive->tokens;
+              bool safe = false;
+              if (!words.empty()) {
+                safe = words[0].text == "once" || words[0].text == "pack" || words[0].text == "message";
+                if (words.size() >= 2 && (words[0].text == "GCC" || words[0].text == "clang")) {
+                  const auto& name = words[1].text;
+                  safe = name == "diagnostic" || name == "system_header" || name == "dependency" || name == "poison";
+                  if (words[0].text == "GCC") safe |= name == "warning" || name == "error" || name == "optimize" ||
+                      name == "target" || name == "visibility" || name == "push_options" || name == "pop_options" || name == "reset_options";
+                }
+              }
+              if (safe) it->second.push_back({line.begin,line.end});
+            }
+          }
+        }
+        const auto offset = e.sm.getFileOffset(loc);
+        if (std::none_of(it->second.begin(),it->second.end(),[&](auto r) { return r.begin <= offset && offset < r.end; }))
+          cacheRefuse("unaudited pragma");
+      }
+    }
     // The core audits literal #pragma directives. An operator-generated pragma
     // has no such source directive/range, so it needs a separate future audit.
     if (e.user(loc) && kind != PIK_HashPragma) e.disable("unsupported generated user pragma at " + loc.printToString(e.sm));
@@ -757,7 +797,9 @@ public:
   void MacroUndefined(const clang::Token& name, const MacroDefinition&, const MacroDirective*) override {
     if (e.user(name.getLocation())) sourceBindings[name.getIdentifierInfo()->getName().str()] = {MacroState::undefined,{}, {}};
   }
+  void PragmaDebug(SourceLocation, llvm::StringRef) override { cacheRefuse("Clang debug pragma"); }
   void MacroExpands(const clang::Token& token, const MacroDefinition& definition, SourceRange range, const MacroArgs* args) override {
+    if (const auto* id = token.getIdentifierInfo()) cacheMacro(id->getName());
     shortenNamesMacro(token,definition.getMacroInfo());
     if (e.model.shortenNames && args) if (const auto* mi = definition.getMacroInfo()) {
       const bool hash = std::any_of(mi->tokens_begin(),mi->tokens_end(),[](const auto& t) { return t.isOneOf(tok::hash,tok::hashat,tok::hashhash); });
@@ -1795,23 +1837,28 @@ public:
   }
 };
 } // namespace
+namespace {
+class CacheDiagnosticPrinter final : public TextDiagnosticPrinter {
+public:
+  using TextDiagnosticPrinter::TextDiagnosticPrinter;
+  void HandleDiagnostic(DiagnosticsEngine::Level level, const Diagnostic& info) override {
+    if (level != DiagnosticsEngine::Ignored) cacheRefuse("Clang diagnostics");
+    TextDiagnosticPrinter::HandleDiagnostic(level,info);
+  }
+};
+} // namespace
 static Result<PruningModel> extractPass(PruningModel model, bool certifiedConstructors) {
   auto invocation = std::make_shared<CompilerInvocation>();
-  auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
-  auto overlay = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
-  overlay->pushOverlay(memory);
-  for (const auto& resource : resources()) {
-    auto path = std::string(pruningResourceDirectory) + "/include/" + resource.path;
-    memory->addFile(path,0,llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(reinterpret_cast<const char*>(resource.data),resource.size),path));
-  }
-  auto diagnostics = CompilerInstance::createDiagnostics(*overlay,invocation->getDiagnosticOpts(),new TextDiagnosticPrinter(llvm::errs(),invocation->getDiagnosticOpts()),true);
+  auto overlay = pruningFileSystem();
+  auto diagnostics = CompilerInstance::createDiagnostics(*overlay,invocation->getDiagnosticOpts(),new CacheDiagnosticPrinter(llvm::errs(),invocation->getDiagnosticOpts()),true);
   std::vector<const char*> argv; for (const auto& s : model.parseArgv) argv.push_back(s.c_str());
   if (!diagnostics || !CompilerInvocation::CreateFromArgs(*invocation,argv,*diagnostics)) {
+    cacheRefuse("invalid Clang parse configuration");
     model.disabledReasons.push_back("invalid Clang parse configuration"); return model;
   }
   CompilerInstance compiler(invocation); compiler.setVirtualFileSystem(overlay); compiler.setDiagnostics(diagnostics);
   compiler.createFileManager(); compiler.createSourceManager();
-  if (!compiler.createTarget()) { model.disabledReasons.push_back("unsupported Clang target"); return model; }
+  if (!compiler.createTarget()) { cacheRefuse("unsupported Clang target"); model.disabledReasons.push_back("unsupported Clang target"); return model; }
   compiler.createPreprocessor(TU_Complete); compiler.createASTContext();
   model.parseWidths = LiteralWidths{compiler.getTarget().getIntWidth(),compiler.getTarget().getLongWidth(),compiler.getTarget().getLongLongWidth()};
   // createPreprocessor initializes the target's builtin table, but registering
@@ -1832,6 +1879,7 @@ static Result<PruningModel> extractPass(PruningModel model, bool certifiedConstr
   ParseAST(compiler.getPreprocessor(),&consumer,compiler.getASTContext());
   diagnostics->getClient()->EndSourceFile();
   if (diagnostics->hasErrorOccurred()) extraction.disable("Clang parse error");
+  if (diagnostics->hasErrorOccurred() || diagnostics->getNumWarnings()) cacheRefuse("Clang diagnostics");
   for (const auto& [location,source] : extraction.noUniqueAddressSpellings)
     if (!extraction.verifiedNoUniqueAddress.contains(location))
       extraction.disable("unsupported attribute: no_unique_address at " + source.printToString(sm));

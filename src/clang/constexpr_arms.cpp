@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "clang/cache_vfs.h"
 #include "clang/constexpr_arms.h"
 #include "core/prune/extract.h"
 #include "core/names/adl.h"
@@ -312,7 +313,7 @@ struct Analysis {
   }
   static std::optional<std::string> real(llvm::StringRef path) {
     llvm::SmallString<256> s;
-    if (llvm::sys::fs::real_path(path,s)) return std::nullopt;
+    if (pruningRealPath(path,s)) return std::nullopt;
     return normal(s);
   }
   // The embedded Clang builtin headers, by path relative to the resource

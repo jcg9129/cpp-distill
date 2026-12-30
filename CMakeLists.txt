@@ -55,6 +55,7 @@ add_library(distill_core STATIC
   src/core/prune/prune.cpp
   src/core/prune/protocol.cpp
   src/core/prune/native_gate.cpp
+  src/core/prune/cache.cpp
   src/core/prune/extract.cpp
   src/core/names/names.cpp
   src/core/inline/search.cpp
@@ -125,7 +126,7 @@ if(DISTILL_LLVM_DIR AND NOT DISTILL_PROFILE_ONLY)
     DEPENDS distill_embed_resources ${RESOURCE_DEPENDS} VERBATIM)
   add_library(distill_resources STATIC ${GENERATED_FILES})
   target_include_directories(distill_resources PRIVATE spike)
-  add_library(distill_clang STATIC src/clang/evaluate.cpp src/clang/prune_extract.cpp src/clang/constexpr_arms.cpp)
+  add_library(distill_clang STATIC src/clang/cache_vfs.cpp src/clang/cache_worker.cpp src/clang/evaluate.cpp src/clang/prune_extract.cpp src/clang/constexpr_arms.cpp)
   if(MSVC)
     # The D3g-D3j analysis instantiates enough RecursiveASTVisitor templates to
     # exceed COFF's default section limit (C1128).
