@@ -346,7 +346,12 @@ what the machine's memory allows. `-j 1` keeps execution serial. Without runtime
 samples, baseline, raw and flat builds can overlap successor preparation and
 analysis. With three or more jobs, raw, flat and pruning analysis can run
 together; raw is joined before consuming flat's outcome. With two jobs, raw is
-joined before launching flat. Once flat passes, rendering builds overlap pruned
+joined before launching flat. With four or more jobs, baseline also overlaps
+resolution, configuration selection, flat checks and pruning analysis; it is
+joined before accepting raw's outcome. Four slots allow baseline, raw, flat and
+the pruning worker to run together. Two or three jobs keep the baseline join
+before resolution. Waiting for predecessor builds does not spend a later step's
+time budget. Once flat passes, rendering builds overlap pruned
 and each other. Results are accepted in serial order; a failed predecessor
 discards unused descendant records, diagnostics and progress. `--verify=final`
 still builds only the last requested rendering ahead, checking deferred stages

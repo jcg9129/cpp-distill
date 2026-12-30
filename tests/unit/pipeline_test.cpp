@@ -50,6 +50,11 @@ struct Fixture {
   }
   PipelineResult run(std::string fault = {}) {
     built.clear();
+    // A baseline fault can be paired with a speculative successor fault. The
+    // serial run never reaches that successor; its outcome must still win.
+    const auto separator = fault.find('+');
+    const auto baselineFault = fault.starts_with("baseline-") ? fault.substr(0,separator) : std::string{};
+    if (separator != fault.npos) fault.erase(0,separator + 1);
     std::mutex builtMutex;
     return take(distillProgram(command,options,*evaluator,[&](const ProcessSpec& spec) -> Result<ProcessResult> {
       struct Observation {
@@ -60,12 +65,13 @@ struct Fixture {
       if (std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) {
             return pathFromUtf8(arg).filename() == "baseline.exe";
           })) {
-        if (fault == "baseline-throw-error") throw Error{"failure"};
-        if (fault == "baseline-throw-standard") throw std::runtime_error("failure");
-        if (fault == "baseline-throw-unknown") throw 42;
+        if (baselineFault == "baseline-throw-error") throw Error{"failure"};
+        if (baselineFault == "baseline-throw-standard") throw std::runtime_error("failure");
+        if (baselineFault == "baseline-throw-unknown") throw 42;
       }
-      for (const auto* stage : {"raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
-        if (fault == std::string(stage) + "-build-throw" &&
+      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
+        const auto& stageFault = std::string_view(stage) == "baseline" ? baselineFault : fault;
+        if (stageFault == std::string(stage) + "-build-throw" &&
             std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
               return pathFromUtf8(arg).filename() == std::string(stage) + ".exe";
             })) throw std::runtime_error("test-only build runner exception");
@@ -129,7 +135,8 @@ struct Fixture {
         }
       }
       auto result = runProcess(spec);
-      for (const auto* stage : {"raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
+      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
+        const auto& stageFault = std::string_view(stage) == "baseline" ? baselineFault : fault;
         const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
         if (!result.ok() || output == spec.argv.end() || output + 1 == spec.argv.end()) continue;
         const auto program = pathFromUtf8(*(output + 1));
@@ -140,9 +147,9 @@ struct Fixture {
         const bool rendering = std::string_view(stage) == "unmarked" || std::string_view(stage) == "compact" || std::string_view(stage) == "shortened";
         if (rendering && fault == "rendering-timeouts") result.value().timedOut = true;
         if (rendering && fault == "rendering-caps") result.value().stdoutTruncated = true;
-        if (fault == std::string(stage) + "-build-timeout") result.value().timedOut = true;
-        if (fault == std::string(stage) + "-build-cap") result.value().stderrTruncated = true;
-        if (fault == std::string(stage) + "-build-no-output") std::filesystem::remove(program);
+        if (stageFault == std::string(stage) + "-build-timeout") result.value().timedOut = true;
+        if (stageFault == std::string(stage) + "-build-cap") result.value().stderrTruncated = true;
+        if (stageFault == std::string(stage) + "-build-no-output") std::filesystem::remove(program);
       }
       const auto program = pathFromUtf8(spec.argv.front()).filename();
       if (result.ok() && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end()) {
@@ -160,7 +167,7 @@ struct Fixture {
       }
       if (result.ok() && fault == "probe-timeout" && std::find(spec.argv.begin(),spec.argv.end(),"-dumpmachine") != spec.argv.end())
         result.value().timedOut = true;
-      if (result.ok() && (fault == "baseline-build" || fault == "both-build") &&
+      if (result.ok() && (baselineFault == "baseline-build" || fault == "both-build") &&
           std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
             const auto name = pathFromUtf8(arg).filename();
             return name == "baseline.exe" || (fault == "both-build" && name == "raw.exe");
@@ -202,6 +209,15 @@ struct Fixture {
         result.value().stdoutText = "different output";
       return result;
     }));
+  }
+};
+struct ObservedEvaluator final : ConditionEvaluator {
+  std::unique_ptr<ConditionEvaluator> delegate;
+  std::function<void()> observe;
+  explicit ObservedEvaluator(std::unique_ptr<ConditionEvaluator> evaluator) : delegate(std::move(evaluator)) {}
+  Result<bool> evaluate(const ConditionInput& input) override {
+    if (observe) observe();
+    return delegate->evaluate(input);
   }
 };
 }
@@ -1153,10 +1169,205 @@ TEST(pipeline_jobs_global_bound_and_baseline_raw_overlap) {
   }
 }
 
+TEST(pipeline_jobs_baseline_overlaps_later_stages_and_faults_match_serial) {
+  for (const auto* fault : equivalenceCases(
+      {"", "baseline-build", "baseline-build-timeout", "baseline-build-cap", "baseline-build-throw", "baseline-build-no-output"},
+      {"baseline-throw-error", "baseline-throw-standard", "baseline-throw-unknown"}))
+    for (const auto* stage : {"resolution", "selection", "flat preprocessing", "flat build", "analysis"}) {
+    Fixture f("#if 1\nint unused(){return 7;}\nint main(){return 0;}\n#endif\n");
+    f.options.samples.clear();
+    auto evaluator = std::make_unique<ObservedEvaluator>(std::move(f.evaluator));
+    auto& observed = *evaluator; f.evaluator = std::move(evaluator);
+    std::vector<std::string> progress;
+    f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+    f.options.jobs = 1; const auto serial = f.run(fault);
+    const auto serialProgress = std::exchange(progress,{});
+    for (const unsigned jobs : equivalenceCases({4u},{8u})) {
+      f.options.jobs = jobs;
+      test::Rendezvous overlap(2,std::chrono::seconds(2));
+      std::atomic<bool> baselineActive = false, met = false;
+      std::atomic<unsigned> evaluations = 0;
+      const auto meet = [&] {
+        if (met.exchange(true)) return;
+        CHECK(baselineActive); overlap.arriveAndWait();
+      };
+      // Evaluation 1 is resolution; 2 is the selected configuration's
+      // satisfaction check. Selection probes may be reused, so no process marks it.
+      observed.observe = [&] {
+        const auto n = ++evaluations;
+        if ((std::string_view(stage) == "resolution" && n == 1) || (std::string_view(stage) == "selection" && n == 2)) meet();
+      };
+      f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+        const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
+        const auto name = output == spec.argv.end() || output + 1 == spec.argv.end() ? std::string{} :
+            pathToUtf8(pathFromUtf8(*(output + 1)).filename());
+        if (name == "baseline.exe") {
+          baselineActive = entering;
+          if (entering) overlap.arriveAndWait();
+        }
+        if (!entering) return;
+        const std::string_view target = stage;
+        if ((target == "flat build" && name == "flat.exe") ||
+            (target == "analysis" && spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") ||
+            (target == "flat preprocessing" && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
+             std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "flat.cpp"; }))) meet();
+      };
+      const auto parallel = f.run(fault);
+      CHECK(met); CHECK(overlap.completed()); CHECK(!baselineActive);
+      sameRenderingOutcome(parallel,serial); CHECK_EQ(progress,serialProgress); progress.clear();
+      observed.observe = {}; f.observeProcess = {};
+    }
+  }
+}
+
+TEST(pipeline_jobs_global_bound_and_baseline_raw_flat_analysis_overlap) {
+  for (const unsigned jobs : {4u,8u}) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+    f.options.samples.clear(); f.options.jobs = jobs;
+    test::Rendezvous buildsAndWorker(4,std::chrono::seconds(2));
+    std::mutex mutex;
+    unsigned active = 0, peak = 0;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      {
+        std::lock_guard lock(mutex);
+        if (!entering) { --active; return; }
+        peak = std::max(peak,++active);
+      }
+      const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
+      const auto name = output == spec.argv.end() || output + 1 == spec.argv.end() ? std::string{} :
+          pathToUtf8(pathFromUtf8(*(output + 1)).filename());
+      if (name == "baseline.exe" || name == "raw.exe" || name == "flat.exe" ||
+          (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune")) buildsAndWorker.arriveAndWait();
+    };
+    const auto result = f.run();
+    CHECK_EQ(result.exitCode,0); CHECK_EQ(result.artifact,"pruned");
+    CHECK(buildsAndWorker.completed()); CHECK_EQ(active,0u); CHECK(peak >= 4u && peak <= jobs);
+  }
+}
+
+TEST(pipeline_jobs_baseline_later_steps_keep_fresh_deadlines) {
+  using namespace std::chrono_literals;
+  Fixture f("#if 1\nint unused(){return 7;}\nint main(){return 0;}\n#endif\n");
+  f.options.samples.clear(); f.options.stepTimeout = 3000ms;
+  auto evaluator = std::make_unique<ObservedEvaluator>(std::move(f.evaluator));
+  auto& observed = *evaluator; f.evaluator = std::move(evaluator);
+  std::vector<std::string> progress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  std::optional<PipelineResult> serial;
+  std::vector<std::string> serialProgress;
+  for (const unsigned jobs : {1u,4u,8u}) {
+    f.options.jobs = jobs;
+    std::atomic<bool> evaluated = false, selectionDelayed = false;
+    // Delay resolution (evaluation 1) and selection's satisfaction check (2).
+    std::atomic<unsigned> evaluations = 0;
+    observed.observe = [&] {
+      const auto n = ++evaluations; evaluated = true;
+      if (n == 1) std::this_thread::sleep_for(1700ms);
+      if (n == 2 && !selectionDelayed.exchange(true)) std::this_thread::sleep_for(1700ms);
+    };
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering) return;
+      if (std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "baseline.exe"; }))
+        std::this_thread::sleep_for(1700ms);
+      renderingDelay(spec,entering,"flat",1700ms,0ms);
+      if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") std::this_thread::sleep_for(1700ms);
+    };
+    const auto result = f.run(); CHECK_EQ(result.exitCode,0); CHECK_EQ(result.artifact,"pruned");
+    CHECK(evaluated); CHECK(selectionDelayed);
+    if (!serial) { serial = result; serialProgress = std::exchange(progress,{}); }
+    else { sameRenderingOutcome(result,*serial); CHECK_EQ(progress,serialProgress); progress.clear(); }
+    observed.observe = {}; f.observeProcess = {};
+  }
+}
+
+TEST(pipeline_jobs_baseline_flat_preprocessing_and_build_share_deadline) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+  f.options.samples.clear(); f.options.stepTimeout = 3000ms;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    if (!entering && std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "baseline.exe"; }))
+      std::this_thread::sleep_for(1700ms);
+    renderingDelay(spec,entering,"flat",1700ms,1700ms);
+  };
+  std::vector<std::string> progress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  f.options.jobs = 1; const auto serial = f.run();
+  CHECK_EQ(serial.artifact,"raw"); CHECK(serial.diagnostic.find("flat checks: step deadline exceeded in ") != serial.diagnostic.npos);
+  const auto serialProgress = std::exchange(progress,{});
+  for (const unsigned jobs : {4u,8u}) {
+    f.options.jobs = jobs;
+    sameRenderingOutcome(f.run(),serial); CHECK_EQ(progress,serialProgress); progress.clear();
+  }
+}
+
+TEST(pipeline_jobs_baseline_failure_precedes_resolution_and_satisfaction_throws) {
+  // 0: distill Error, 1: std::exception, 2: a non-standard exception type.
+  for (const unsigned kind : {0u,1u,2u}) for (const unsigned evaluation : {1u,2u}) {
+    Fixture f("#if 1\nint main(){return 0;}\n#endif\n"); f.options.samples.clear();
+    f.options.jobs = 1; const auto serial = f.run("baseline-build");
+    auto evaluator = std::make_unique<ObservedEvaluator>(std::move(f.evaluator));
+    auto& observed = *evaluator; f.evaluator = std::move(evaluator);
+    for (const unsigned jobs : {4u,8u}) {
+      unsigned calls = 0;
+      observed.observe = [&] {
+        if (++calls != evaluation) return;
+        if (kind == 2) throw 7;
+        if (kind == 1) throw std::runtime_error("test-only evaluator exception");
+        throw Error{"test-only evaluator error"};
+      };
+      f.options.jobs = jobs;
+      sameRenderingOutcome(f.run("baseline-build"),serial); CHECK_EQ(calls,evaluation);
+      observed.observe = {};
+    }
+  }
+}
+
+TEST(pipeline_jobs_baseline_failure_survives_non_speculative_flat_fallback) {
+  Fixture f("#if 1\nint main(){return 0;}\n#endif\n"); f.options.samples.clear();
+  auto profile = take(testing::captureProfile(f.gcc,f.temp.path));
+  // The profile explicitly permits preprocessing with this opaque option, but
+  // its selected command still disables speculative compilation.
+  profile.flags.push_back("-fno-plt"); profile.inert.push_back("-fno-plt");
+  f.options.profile = &profile;
+  std::vector<std::string> progress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  f.options.jobs = 1; const auto serial = f.run("baseline-build");
+  const auto serialProgress = std::exchange(progress,{});
+  for (const unsigned jobs : {4u,8u}) {
+    f.options.jobs = jobs;
+    bool flatPreprocessed = false;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
+          std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "flat.cpp"; }))
+        flatPreprocessed = true;
+    };
+    sameRenderingOutcome(f.run("baseline-build"),serial); CHECK(flatPreprocessed);
+    CHECK_EQ(progress,serialProgress); progress.clear();
+  }
+}
+
+TEST(pipeline_jobs_baseline_wait_does_not_spend_flat_step_budget) {
+  using namespace std::chrono_literals;
+  Fixture f("int main(){return 0;}\n"); f.options.samples.clear(); f.options.noPrune = true;
+  f.options.stepTimeout = 3000ms;
+  auto profile = take(testing::captureProfile(f.gcc,f.temp.path));
+  profile.flags.push_back("-fno-plt"); profile.inert.push_back("-fno-plt");
+  f.options.profile = &profile;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    if (!entering && std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "baseline.exe"; }))
+      std::this_thread::sleep_for(1700ms);
+    renderingDelay(spec,entering,"flat",0ms,1700ms);
+  };
+  f.options.jobs = 1; const auto serial = f.run(); CHECK_EQ(serial.artifact,"flat");
+  for (const unsigned jobs : {4u,8u}) {
+    f.options.jobs = jobs; sameRenderingOutcome(f.run(),serial);
+  }
+}
+
 // These runs have no samples, so raw/flat builds can overlap successor work.
 // The serial-equivalence fault matrix: every fault x rendering option x
 // verification mode, compared against --jobs 1 at 2, 3, 4 and 8 jobs. Split in
-// two tests (raw/flat and rendering faults) that ctest runs in parallel. Other
+// three tests (baseline, raw/flat and rendering faults). Other
 // platforms than Linux keep representative faults at 2, 3 and 8 jobs.
 static void checkGatesMatchSerial(std::initializer_list<const char*> representative,
                                   std::initializer_list<const char*> additional) {
@@ -1205,8 +1416,18 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
       CHECK_EQ(parallel.processes.size(),serial.processes.size());
       CHECK_EQ(parallel.checks.size(),serial.checks.size());
       CHECK_EQ(progress,serialProgress); progress.clear();
-      CHECK(flatPreprocessed);
-      if (std::string_view(fault).starts_with("raw-build")) {
+      if (std::string_view(fault).starts_with("baseline-")) {
+        CHECK_EQ(parallel.exitCode,1); CHECK(!parallel.keptWork);
+        CHECK(parallel.diagnostic.starts_with("baseline failed: "));
+        const bool reachedFlat = jobs >= 4 && std::string_view(fault).find("+raw-preprocess") == std::string_view::npos;
+        CHECK_EQ(flatPreprocessed,reachedFlat);
+        CHECK_EQ(pruningStarted,reachedFlat && std::string_view(fault).find("+flat-preprocess") == std::string_view::npos);
+        CHECK_EQ(parallel.checks.size(),1u); CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
+        CHECK(std::none_of(parallel.processes.begin(),parallel.processes.end(),[](const auto& p) {
+          return p.step != "probe local compiler" && p.step != "baseline build";
+        }));
+      } else if (std::string_view(fault).starts_with("raw-build")) {
+        CHECK(flatPreprocessed);
         CHECK_EQ(parallel.exitCode,1); CHECK(parallel.keptWork);
         CHECK(parallel.diagnostic.starts_with("raw failed: "));
         if (jobs < 3 || std::string_view(fault) == "raw-build-and-flat-preprocess") CHECK(!pruningStarted);
@@ -1215,6 +1436,7 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
           return p.step == "select configuration" || p.step == "flat checks";
         }));
       } else {
+        CHECK(flatPreprocessed);
         CHECK(pruningStarted);
         if (std::string_view(fault).starts_with("flat-build")) {
           CHECK_EQ(parallel.artifact,"raw"); CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
@@ -1226,6 +1448,16 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
       }
     }
   }
+}
+
+TEST(pipeline_jobs_matrix_baseline_gates_match_serial) {
+  checkGatesMatchSerial({"baseline-build", "baseline-build-timeout", "baseline-build-cap",
+       "baseline-build-throw", "baseline-build-no-output"},
+      {"baseline-throw-error", "baseline-throw-standard", "baseline-throw-unknown",
+       "baseline-build+raw-preprocess", "baseline-build+raw-build",
+       "baseline-build+flat-preprocess", "baseline-build+flat-build",
+       "baseline-build-timeout+flat-build-cap", "baseline-build-cap+raw-build-timeout",
+       "baseline-build-no-output+flat-build-throw", "baseline-build+disabled", "baseline-build+render"});
 }
 
 

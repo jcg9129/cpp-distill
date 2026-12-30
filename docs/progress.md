@@ -2963,3 +2963,54 @@ Cleanup completed: `$HOME/.cache/distill-build/pre` and the worktree's
 `.preprocess-scratch` directory (fixtures, temporary verifiers, binaries and
 logs) were deleted by exact path. Changes remain uncommitted and ready for
 review; no running jobs, untracked worktree files or remaining blockers.
+
+## PR F: defer baseline acceptance through successor analysis (2026-12-30)
+
+At four or more jobs, eligible runs leave the baseline gate open through
+condition resolution, configuration selection, flat checks and pruning
+analysis/retention/rendering. Baseline is accepted before raw, raw before flat,
+and flat before the pruned build or an analysis fallback. Four slots cover the
+baseline, raw and flat builds plus the pruning worker; jobs 2–3 retain the old
+baseline join before resolution, and jobs 1 stays serial.
+
+Baseline rejection uses the existing gate snapshot, progress buffering and work
+file inventory. It reaps descendants before removing later files, retains only
+the serial baseline check and records, and remains authoritative through later
+fallback/exception handlers. Repeated joins restore the rejected snapshot so a
+non-speculative flat handler cannot append state to a baseline failure. Existing
+predecessor-wait accounting excludes baseline waits from the waiting step;
+baseline/raw/flat builds retain their launching deadlines and later phases get
+fresh budgets.
+
+The baseline fault matrix covers failures, timeouts, caps, runner exceptions and
+missing executables, including paired successor failures, both rendering modes
+and both verification modes at jobs 2, 3, 4 and 8. Representative combinations
+run on every platform and the complete selection runs on Linux. Rendezvous
+tests cover baseline overlap with resolution, selection, flat preprocessing,
+flat building and analysis, and all four processes together within the bound.
+New 3000 ms/1700 ms deadline tests check fresh phase budgets, the shared flat
+preprocessing/build budget and exclusion of a baseline join from a synchronous
+flat build's budget. Evaluator throws and non-speculative flat fallbacks also
+preserve baseline failure precedence. CTest gives the baseline matrix its own
+entry alongside the existing raw/flat and rendering matrices.
+
+The optional pruning-worker launch before flat preprocessing completes was
+skipped: it would add worker-result rollback and deadline accounting before the
+comparison passes. The existing pruning launch already overlaps baseline,
+raw and flat without that extra path. Design §4 and the jobs option notes now
+describe the joins, threshold and budgets.
+
+Validation (2026-12-30): the requested LLVM-free Release/Ninja configure and
+`-j3` build passed. The complete `tests/unit/distill_unit_tests` binary passed
+**450 tests, 0 failures, 3 platform/applicability skips**, with no failed checks.
+Complete `ctest --timeout 600 -j2` passed **14/14** entries in **204.10 seconds**;
+`unit_jobs` completed in 173.05 seconds. All three exhaustive fault matrices
+passed. No timing-sensitive failures or isolated retries occurred. The three
+unit skips cover Windows pipe cancellation, macOS spawn inheritance and the
+x86_64-only shipped-profile fixture on this aarch64 Linux VM. LLVM SDK and
+other-platform tests were not run; no SDK was downloaded.
+
+Cleanup completed: `$HOME/.cache/distill-build/prf`, including the temporary
+build and test logs, was deleted by exact path. `git diff --check` passes;
+changes remain uncommitted and ready for review, with no running jobs,
+untracked worktree files or remaining blockers.

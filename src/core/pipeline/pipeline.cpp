@@ -107,7 +107,7 @@ struct Pipeline {
     return unsigned(std::count_if(renderingBuilds.begin(),renderingBuilds.end(),
         [](const auto& b) { return b.build.valid(); }));
   }
-  std::optional<Error> rawFailure;
+  std::optional<Error> baselineFailure, rawFailure;
   unsigned availableJobs() const {
     return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid()) - renderingJobs();
   }
@@ -420,16 +420,36 @@ struct Pipeline {
     return true;
   }
   void finishBaseline() {
+    if (baselineFailure) {
+      // A successor's fallback handler may have caught the first rejection and
+      // appended state. Reapply the rejected snapshot on every subsequent join.
+      result = *baselineGate.before;
+      throw *baselineFailure;
+    }
     auto built = finishBuild(baselineGate);
     if (built.ok()) return;
-    // Raw may already have launched in the baseline's last available slot.
-    // Reap it without restoring its newer snapshot over the earlier failure.
+    // Reap every descendant before cleanup, without restoring a newer snapshot
+    // over the baseline failure. Analysis workers have returned before a join.
     if (rawGate.build.valid()) rawGate.build.get();
+    if (flatGate.build.valid()) flatGate.build.get();
+    discardRenderings();
     rawGate.before.reset(); rawGate.progress.clear();
+    flatGate.before.reset(); flatGate.progress.clear();
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(work.path,ec)) {
+      const auto name = entry.path().filename();
+      if (!baselineGate.files.contains(name) && name != "baseline.exe")
+        std::filesystem::remove_all(entry.path(),ec);
+    }
     result.checks.push_back({"baseline",built.error().message,baselineGate.configuration,{}});
-    throw Error{"baseline failed: " + built.error().message};
+    baselineGate.before = result;
+    baselineFailure = Error{"baseline failed: " + built.error().message};
+    throw *baselineFailure;
   }
   bool finishRaw() {
+    // Never consume a descendant snapshot or publish its buffered progress
+    // before its parent. Callers exclude this predecessor wait from their step.
+    finishBaseline();
     auto built = finishBuild(rawGate);
     if (!built.ok()) {
       // Reap successors before cleanup: a compiler may still be writing files.
@@ -873,7 +893,9 @@ struct Pipeline {
         result.checks.push_back({"raw", e.message, rawLocal, {}});
         throw Error{"raw failed: " + e.message + "; work files kept at " + pathToUtf8(work.path)};
       }
-      finishBaseline();
+      // Baseline, raw, flat and the analysis worker each need a process slot.
+      // With fewer than four jobs retain the original baseline join point.
+      if (!speculate(rawLocal) || options.jobs < 4) finishBaseline();
       result.checks.push_back({"raw", "passed", rawLocal, {}});
       result.artifact = "raw"; result.bytes = rawChecked.text; result.assumptions = raw.assumptions;
       result.verification = targetEquivalent(rawLocal, options.profile, hostDependent(command)) ? "target" : "local";
@@ -1030,9 +1052,10 @@ struct Pipeline {
       result.resultLine = "distill: wrote " + result.artifact + " (" + result.verification + "), runtime " + result.runtime;
     } catch (const Error& e) {
       fail(e);
-    } catch (const std::exception&) {
-      // A successor's non-Error exception must not hide an earlier gate's
-      // failure (baseline > raw), which serially would have stopped first.
+    } catch (...) {
+      // A successor's non-Error exception (of any type, e.g. from a supplied
+      // evaluator) must not hide an earlier gate's failure (baseline > raw),
+      // which serially would have stopped first.
       std::optional<Error> gate;
       try {
         finishBaseline();
