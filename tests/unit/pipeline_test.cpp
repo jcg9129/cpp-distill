@@ -37,6 +37,7 @@ struct Fixture {
   DistillOptions options;
   bool strippedKeepObserved = false;
   bool constantExpansionObserved = false;
+  bool syntheticNative = false;
   std::map<std::string,std::string> built;
   std::function<void(const ProcessSpec&,bool)> observeProcess;
   explicit Fixture(std::string text) {
@@ -56,6 +57,8 @@ struct Fixture {
     const auto baselineFault = fault.starts_with("baseline-") ? fault.substr(0,separator) : std::string{};
     if (separator != fault.npos) fault.erase(0,separator + 1);
     std::mutex builtMutex;
+    std::atomic<bool> retryRung = false;
+    std::atomic<unsigned> workerCalls = 0, nativeCalls = 0;
     return take(distillProgram(command,options,*evaluator,[&](const ProcessSpec& spec) -> Result<ProcessResult> {
       struct Observation {
         const Fixture& fixture; const ProcessSpec& spec;
@@ -76,8 +79,45 @@ struct Fixture {
               return pathFromUtf8(arg).filename() == std::string(stage) + ".exe";
             })) throw std::runtime_error("test-only build runner exception");
       }
+      const bool preprocessing = std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end();
+      const bool flatSource = std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) {
+        return pathFromUtf8(arg).filename() == "flat.cpp";
+      });
+      if (fault == "flat-preprocess-throw" && preprocessing && flatSource)
+        throw std::runtime_error("test-only flat preprocessing exception");
+      const bool native = pathToUtf8(spec.cwd.filename()).starts_with(".distill-native-");
+      if (native && fault == "native-throw") throw std::runtime_error("test-only native runner exception");
+      if (native && (fault == "native-failure" || fault == "native-timeout" ||
+          (fault == "native-timeout-once" && ++nativeCalls == 1))) {
+        ProcessResult r; r.exitCode = 1; r.timedOut = fault != "native-failure";
+        r.stderrText = "test-only native failure"; return r;
+      }
       if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") {
         auto m = take(parsePruningModel(test::read(pathFromUtf8(spec.argv[2]))));
+        ++workerCalls;
+        retryRung = !m.assumeDiscardedArms;
+        if (fault == "worker-throw-unknown" || fault == "flat-build-worker-unknown" ||
+            fault == "raw-build-worker-unknown") throw 42;
+        if (fault == "worker-throw" || fault == "raw-build-worker-throw" ||
+            (fault == "retry-worker-throw" && retryRung)) throw std::runtime_error("test-only worker exception");
+        if (fault == "worker-error") return Error{"test-only worker error"};
+        if (fault == "worker-failure" || fault == "worker-timeout" || fault == "worker-cap" ||
+            (fault == "worker-timeout-once" && workerCalls == 1)) {
+          ProcessResult r; r.exitCode = 1; r.timedOut = fault == "worker-timeout" || fault == "worker-timeout-once";
+          r.stderrTruncated = fault == "worker-cap"; r.stderrText = "test-only worker failure"; return r;
+        }
+        if (fault.starts_with("retry-") && m.assumeDiscardedArms) {
+          CHECK_EQ(m.discardedArmsGate,"applied");
+          ConstexprArm arm; arm.ifOffset = m.text.find("if constexpr");
+          arm.condition.begin = m.text.find("false",arm.ifOffset); arm.condition.end = arm.condition.begin + 5;
+          arm.arm.begin = m.text.find('{',arm.ifOffset); arm.arm.end = m.text.find('}',arm.arm.begin) + 1;
+          arm.wouldRemove = true; arm.instances = {0}; arm.instanceCount = 1; arm.reason = "test-only discarded arm";
+          m.constexprArms.push_back(arm);
+        }
+        if (fault.starts_with("retry-") && retryRung) {
+          CHECK(!m.assumeUninstantiatedBodies); CHECK(!m.assumeArityDeadGuides);
+          CHECK(!m.assumeConstrainedOutMembers); CHECK(!m.assumeDiscardedArms);
+        }
         if (m.shortenNames) m.libraryMemberNamesComputed = fault != "shortenNames-library";
         CHECK_EQ(m.assumeIdempotentStandardHeaders,options.assumeIdempotentStandardHeaders);
         CHECK_EQ(m.assumeUnobservedGuardMacros,options.assumeUnobservedGuardMacros);
@@ -135,6 +175,25 @@ struct Fixture {
         }
       }
       auto result = runProcess(spec);
+      if (result.ok() && syntheticNative) {
+        // Exercise the audited gate on every host, using real compilation but
+        // a synthetic x86-64 GCC 15.2 probe identity. This TU has no headers or
+        // target queries; no claim about the host's native inventory is made.
+        if (std::find(spec.argv.begin(),spec.argv.end(),"-dumpmachine") != spec.argv.end())
+          result.value().stdoutText = "x86_64-linux-gnu\n";
+        if (std::find(spec.argv.begin(),spec.argv.end(),"-dM") != spec.argv.end()) {
+          auto& macros = result.value().stdoutText;
+          for (const auto& [name,value] : std::map<std::string,std::string>{{"__GNUC__","15"},{"__GNUC_MINOR__","2"},{"__GNUC_PATCHLEVEL__","0"}})
+            macros = std::regex_replace(macros,std::regex("#define " + name + " [^\n]*"),"#define " + name + " " + value);
+          if (macros.find("#define __x86_64__ ") == macros.npos) macros += "#define __x86_64__ 1\n";
+        }
+      }
+      if (result.ok() && fault == "flat-compare" && preprocessing && flatSource)
+        result.value().stdoutText += "int test_only_flat_mismatch;\n";
+      if (result.ok() && fault.starts_with("retry-") && !retryRung &&
+          std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "pruned.exe"; })) {
+        result.value().exitCode = 1; result.value().stderrText = "test-only first-rung build failure";
+      }
       for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
         const auto& stageFault = std::string_view(stage) == "baseline" ? baselineFault : fault;
         const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
@@ -196,11 +255,11 @@ struct Fixture {
       if (result.ok() && (fault == "unmarked-build" || renderingBuilds) && std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "unmarked.cpp"; }) &&
           std::find(spec.argv.begin(),spec.argv.end(),"-E") == spec.argv.end() && spec.argv.size() > 1)
         result.value().exitCode = 1;
-      if (result.ok() && (fault == "raw-build" || fault == "raw-build-and-flat-preprocess") && std::find(spec.argv.begin(),spec.argv.end(),"-E") == spec.argv.end() &&
+      if (result.ok() && (fault == "raw-build" || fault == "raw-build-and-flat-preprocess" || fault == "raw-build-worker-throw" || fault == "raw-build-worker-unknown") && std::find(spec.argv.begin(),spec.argv.end(),"-E") == spec.argv.end() &&
           std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "raw.cpp"; })) {
         result.value().exitCode = 1; result.value().stderrText = "test-only raw build failure";
       }
-      if (result.ok() && fault == "flat-build" && std::find(spec.argv.begin(),spec.argv.end(),"-E") == spec.argv.end() &&
+      if (result.ok() && (fault == "flat-build" || fault == "flat-build-worker-unknown") && std::find(spec.argv.begin(),spec.argv.end(),"-E") == spec.argv.end() &&
           std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "flat.cpp"; })) {
         result.value().exitCode = 1; result.value().stderrText = "test-only flat build failure";
       }
@@ -734,9 +793,13 @@ TEST(pipeline_shortening_runs_after_trimming_and_compaction) {
 namespace {
 std::string stableReport(const std::string& report) {
   std::istringstream input(report); std::string line, output;
-  const std::regex temporary(R"(\.distill-(work|probe|prune)-[0-9]+-[0-9]+)");
+  const std::regex temporary(R"(\.distill-(work|probe|prune|native)-[0-9]+-[0-9]+)");
+  // Worker failure context echoes the actual deadline-clipped launch timeout,
+  // just as ProcessSpec does. It varies with sub-millisecond preparation time.
+  const std::regex timeout("timeout_ms=[0-9]+");
   while (std::getline(input,line)) {
-    output += std::regex_replace(line,temporary,".distill-$1-TEMP") + '\n';
+    line = std::regex_replace(line,temporary,".distill-$1-TEMP");
+    output += std::regex_replace(line,timeout,"timeout_ms=TIMEOUT") + '\n';
   }
   return output;
 }
@@ -1421,7 +1484,7 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
         CHECK(parallel.diagnostic.starts_with("baseline failed: "));
         const bool reachedFlat = jobs >= 4 && std::string_view(fault).find("+raw-preprocess") == std::string_view::npos;
         CHECK_EQ(flatPreprocessed,reachedFlat);
-        CHECK_EQ(pruningStarted,reachedFlat && std::string_view(fault).find("+flat-preprocess") == std::string_view::npos);
+        CHECK_EQ(pruningStarted,reachedFlat);
         CHECK_EQ(parallel.checks.size(),1u); CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
         CHECK(std::none_of(parallel.processes.begin(),parallel.processes.end(),[](const auto& p) {
           return p.step != "probe local compiler" && p.step != "baseline build";
@@ -1430,7 +1493,7 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
         CHECK(flatPreprocessed);
         CHECK_EQ(parallel.exitCode,1); CHECK(parallel.keptWork);
         CHECK(parallel.diagnostic.starts_with("raw failed: "));
-        if (jobs < 3 || std::string_view(fault) == "raw-build-and-flat-preprocess") CHECK(!pruningStarted);
+        CHECK_EQ(pruningStarted,jobs >= 3);
         CHECK(!parallel.pruningModel); CHECK(!parallel.retention);
         CHECK(std::none_of(parallel.processes.begin(),parallel.processes.end(),[](const auto& p) {
           return p.step == "select configuration" || p.step == "flat checks";
@@ -1476,6 +1539,223 @@ TEST(pipeline_jobs_matrix_rendering_gates_match_serial) {
        "unmarked-build-cap", "compact-build-cap", "shortened-build-cap",
        "unmarked-preprocess", "compact-and-shortened-build",
        "rendering-timeouts", "rendering-caps"});
+}
+
+namespace {
+bool pruningWorker(const ProcessSpec& spec) {
+  return spec.argv.size() == 3 && spec.argv[1] == "--internal-prune";
+}
+bool flatPreprocessing(const ProcessSpec& spec) {
+  return std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
+      std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "flat.cpp"; });
+}
+void sameAnalysisOutcome(const PipelineResult& parallel, const PipelineResult& serial) {
+  sameRenderingOutcome(parallel,serial);
+  CHECK_EQ(parallel.verification,serial.verification); CHECK_EQ(parallel.resultLine,serial.resultLine);
+  CHECK_EQ(parallel.assumptions,serial.assumptions); CHECK_EQ(parallel.optionLines,serial.optionLines);
+  CHECK_EQ(parallel.lineMarkers,serial.lineMarkers); CHECK_EQ(parallel.compactWhitespace,serial.compactWhitespace);
+  CHECK_EQ(parallel.shortenNames,serial.shortenNames); CHECK_EQ(parallel.resolution.text,serial.resolution.text);
+  CHECK_EQ(parallel.pruningModel.has_value(),serial.pruningModel.has_value());
+  CHECK_EQ(parallel.retention.has_value(),serial.retention.has_value());
+  CHECK_EQ(parallel.keptWork.has_value(),serial.keptWork.has_value());
+  const auto files = [](const std::optional<std::filesystem::path>& directory) {
+    std::map<std::string,std::string> listing;
+    if (directory) for (const auto& entry : std::filesystem::recursive_directory_iterator(*directory)) {
+      const auto name = pathToUtf8(entry.path().lexically_relative(*directory));
+      listing[name] = entry.path().extension() == ".cpp" ? test::read(entry.path()) : "";
+    }
+    return listing;
+  };
+  CHECK_EQ(files(parallel.keptWork),files(serial.keptWork));
+}
+Profile syntheticNativeProfile(Fixture& f) {
+  auto profile = take(testing::captureProfile(f.gcc,f.temp.path));
+  f.syntheticNative = true;
+  profile.compiler = {CompilerFamily::gcc,15,2,0}; profile.triple = "x86_64-linux-gnu";
+  profile.dialect = {"c++23",false,202302}; profile.flags.push_back("-march=native");
+  profile.check = {pathToUtf8(f.gcc)};
+  f.command = take(parseCompileCommand({pathToUtf8(f.gcc),"-std=c++23","-march=native","main.cpp"},f.temp.path));
+  return profile;
+}
+void analysisMatrix(Fixture& f, const std::string& fault) {
+  std::vector<std::string> progress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  f.options.jobs = 1; const auto serial = f.run(fault);
+  const auto serialProgress = std::exchange(progress,{});
+  for (const unsigned jobs : equivalenceCases({2u,3u,8u},{4u})) {
+    f.options.jobs = jobs;
+    sameAnalysisOutcome(f.run(fault),serial);
+    CHECK_EQ(progress,serialProgress); progress.clear();
+  }
+  f.options.progress = {};
+}
+}
+
+TEST(pipeline_jobs_matrix_analysis_overlaps_flat_compare_and_respects_bound) {
+  for (const unsigned jobs : equivalenceCases({1u,2u,3u,8u},{4u})) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+    f.options.samples.clear(); f.options.jobs = jobs;
+    test::Rendezvous overlap(2,std::chrono::seconds(2));
+    std::mutex mutex;
+    unsigned active = 0, peak = 0;
+    bool workerActive = false, flatActive = false, met = false;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      const bool worker = pruningWorker(spec), flat = flatPreprocessing(spec);
+      {
+        std::lock_guard lock(mutex);
+        if (entering) { ++active; peak = std::max(peak,active); } else --active;
+        if (worker) workerActive = entering;
+        if (flat) flatActive = entering;
+        met |= workerActive && flatActive;
+      }
+      if (entering && jobs >= 3 && (worker || flat)) overlap.arriveAndWait();
+    };
+    const auto result = f.run(); CHECK_EQ(result.exitCode,0); CHECK_EQ(result.artifact,"pruned");
+    CHECK_EQ(active,0u); CHECK(peak <= jobs);
+    CHECK_EQ(met,jobs >= 3); CHECK_EQ(overlap.completed(),jobs >= 3);
+    // Buffered worker records appear only after every flat-check record.
+    bool analysis = false;
+    for (const auto& p : result.processes) {
+      if (p.step == "pruning analysis") analysis = true;
+      if (p.step == "flat checks") CHECK(!analysis);
+      if (pruningWorker(p.spec)) CHECK_EQ(p.step,"pruning analysis");
+    }
+  }
+}
+
+TEST(pipeline_jobs_matrix_analysis_faults_match_serial) {
+  for (const auto* fault : equivalenceCases(
+      {"", "flat-preprocess", "flat-compare", "flat-build", "worker-failure", "worker-throw", "worker-timeout"},
+      {"flat-preprocess-throw", "flat-build-throw", "flat-build-timeout", "raw-build", "raw-build-worker-throw",
+       "baseline-build", "baseline-build+worker-throw", "baseline-build+flat-compare",
+       "baseline-build+flat-preprocess-throw", "baseline-build+worker-throw-unknown",
+       "raw-build-worker-unknown", "flat-build-worker-unknown", "worker-error", "worker-cap", "worker-timeout-once", "disabled", "render"})) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n"); f.options.samples.clear();
+    analysisMatrix(f,fault);
+  }
+}
+
+TEST(pipeline_jobs_matrix_analysis_unknown_worker_exception_is_awaited) {
+  Fixture f("int main(){return 0;}\n"); f.options.samples.clear();
+  std::vector<std::string> progress, serialProgress;
+  f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+  for (const unsigned jobs : equivalenceCases({1u,2u,3u,8u},{4u})) {
+    f.options.jobs = jobs;
+    bool caught = false;
+    try { f.run("worker-throw-unknown"); } catch (int value) { caught = true; CHECK_EQ(value,42); }
+    CHECK(caught);
+    if (jobs == 1) serialProgress = progress;
+    else CHECK_EQ(progress,serialProgress);
+    progress.clear();
+    // Unwinding has awaited the worker and removed its entire work tree.
+    for (const auto& entry : std::filesystem::directory_iterator(f.temp.path))
+      CHECK(!pathToUtf8(entry.path().filename()).starts_with(".distill-"));
+  }
+}
+
+TEST(pipeline_jobs_matrix_analysis_keep_options_and_demotion_match_serial) {
+  for (const auto* keep : {"unused","missing"}) for (const bool noPrune : {false,true}) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n"); f.options.samples.clear();
+    f.options.keep = {keep}; f.options.noPrune = noPrune;
+    f.options.assumeInstantiationEffects = false; f.options.assumeLibrarySpelledMembers = false;
+    f.options.assumeUnspelledFunctions = false; f.options.assumeIdempotentStandardHeaders = false;
+    f.options.assumeUnobservedGuardMacros = false; f.options.assumeLibrarySpelledNames = false;
+    f.options.assumeUninstantiatedBodies = false; f.options.assumeDiscardedArms = false;
+    f.options.assumeConstrainedOutMembers = false; f.options.assumeArityDeadGuides = false;
+    f.options.shortenNames = true;
+    analysisMatrix(f,""); analysisMatrix(f,"flat-build");
+  }
+  // The host disagrees with a judge-only macro fact. Selection demotes the
+  // conditional and publishes that resolution before starting analysis.
+  Fixture f("#if DISTILL_FIXTURE_JUDGE\nint chosen(){return 1;}\n#else\nint chosen(){return 2;}\n#endif\nint main(){return chosen()-2;}\n");
+  f.options.samples.clear();
+  auto profile = take(testing::captureProfile(f.gcc,f.temp.path));
+  profile.flags.erase(std::find(profile.flags.begin(),profile.flags.end(),"-DDISTILL_FIXTURE_JUDGE=1"));
+  f.options.profile = &profile;
+  analysisMatrix(f,"");
+  const auto result = f.run(); CHECK(result.diagnostic.find("flat: demoted") != result.diagnostic.npos);
+}
+
+TEST(pipeline_jobs_matrix_analysis_native_gate_faults_match_serial) {
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n"); f.options.samples.clear();
+  auto profile = syntheticNativeProfile(f); f.options.profile = &profile;
+  for (const auto* fault : equivalenceCases({"", "native-failure", "native-throw"},{"native-timeout", "native-timeout-once"})) {
+    std::atomic<unsigned> nativeCalls = 0;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering && pathToUtf8(spec.cwd.filename()).starts_with(".distill-native-")) ++nativeCalls;
+    };
+    analysisMatrix(f,fault); CHECK(nativeCalls > 0);
+  }
+}
+
+TEST(pipeline_jobs_matrix_analysis_retry_rung_stays_serial) {
+  Fixture f("int main(){if constexpr(false){int value=123;value+=456;value+=789;value+=123;value+=456;value+=789;return value;}return 0;}\n");
+  f.options.samples.clear();
+  auto profile = take(testing::captureProfile(f.gcc,f.temp.path)); f.options.profile = &profile;
+  for (const auto* fault : {"retry-build","retry-worker-throw"}) {
+    std::atomic<unsigned> workers = 0;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) { if (entering && pruningWorker(spec)) ++workers; };
+    analysisMatrix(f,fault);
+    CHECK_EQ(workers,2u * (1u + equivalenceCases({2u,3u,8u},{4u}).size()));
+    const auto result = f.run(fault);
+    CHECK(result.diagnostic.find("retried without A16, A18, A19 and D3j") != result.diagnostic.npos);
+  }
+}
+
+TEST(pipeline_jobs_deadline_analysis_keeps_fresh_budget_after_flat_checks) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+  f.options.samples.clear(); f.options.stepTimeout = 3000ms;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    renderingDelay(spec,entering,"flat",1700ms,0ms);
+    if (entering && pruningWorker(spec)) CHECK(spec.timeout > 2500ms);
+    if (!entering && pruningWorker(spec)) std::this_thread::sleep_for(1700ms);
+  };
+  analysisMatrix(f,"");
+}
+
+TEST(pipeline_jobs_deadline_analysis_native_and_worker_share_budget) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+  f.options.samples.clear(); f.options.stepTimeout = 3000ms;
+  auto profile = syntheticNativeProfile(f); f.options.profile = &profile;
+  std::atomic<unsigned> workers = 0;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    if (!entering && pathToUtf8(spec.cwd.filename()).starts_with(".distill-native-") &&
+        std::find(spec.argv.begin(),spec.argv.end(),"-dU") != spec.argv.end()) std::this_thread::sleep_for(1700ms);
+    if (entering && pruningWorker(spec)) { ++workers; CHECK(spec.timeout < 1500ms); }
+    if (!entering && pruningWorker(spec)) std::this_thread::sleep_for(1700ms);
+  };
+  analysisMatrix(f,""); CHECK(workers > 0);
+}
+
+TEST(pipeline_jobs_deadline_analysis_expired_speculation_repeats_serially) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+  f.options.samples.clear(); f.options.stepTimeout = 1500ms;
+  // Only the early worker is slow. Serial (including the repeated attempt)
+  // has a fresh budget and succeeds. Predecessor progress is still buffered.
+  f.options.jobs = 1; const auto serial = f.run(); CHECK_EQ(serial.artifact,"pruned");
+  for (const unsigned jobs : {3u,4u,8u}) {
+    std::atomic<unsigned> workers = 0;
+    // Hold flat preprocessing until the speculative worker has entered.
+    test::Rendezvous early(2,2s);
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering && flatPreprocessing(spec)) early.arriveAndWait();
+      if (entering && pruningWorker(spec) && ++workers == 1) { early.arriveAndWait(); std::this_thread::sleep_for(1700ms); }
+    };
+    f.options.jobs = jobs; sameAnalysisOutcome(f.run(),serial); CHECK_EQ(workers,2u); CHECK(early.completed());
+  }
+}
+
+TEST(pipeline_jobs_deadline_analysis_timeout_matches_serial) {
+  using namespace std::chrono_literals;
+  Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
+  f.options.samples.clear(); f.options.stepTimeout = 1500ms;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    if (!entering && pruningWorker(spec)) std::this_thread::sleep_for(1700ms);
+  };
+  analysisMatrix(f,"");
 }
 
 TEST(pipeline_jobs_flat_failure_precedes_pruning_keep_error) {

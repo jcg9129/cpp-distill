@@ -384,8 +384,13 @@ flat, marker omission and compaction. Without runtime samples and with at least
 two jobs, it also overlaps the baseline build with raw preparation and its build,
 the raw build with resolution, configuration selection and flat preprocessing
 checks, and the flat build with pruning analysis, retention, rendering and
-invariants. With at least three jobs, flat's build and pruning analysis start
-while raw's build may still run. With two jobs, raw is joined before the flat
+invariants. With at least three jobs, the first pruning-analysis attempt starts
+at entry to `checkFlat`, alongside the flat preprocessing comparison, provided
+`availableJobs()` leaves two free slots: one reserved for analysis and one for
+flat checks. Raw reserves one slot; baseline also reserves one at four or more
+jobs. Preprocessing batches use only the remaining slots. Two jobs retain the
+later analysis start alongside flat's build. With at least three jobs, flat's
+build and pruning analysis start while raw's build may still run. With two jobs, raw is joined before the flat
 build to leave a slot for analysis. With at least four jobs, baseline also stays
 unjoined through resolution, configuration selection, flat checks and pruning
 analysis/retention/rendering. Baseline, raw, flat and the pruning worker can then
@@ -395,7 +400,8 @@ joined before consuming flat's outcome, and flat is joined before launching
 the pruned build or publishing an analysis
 fallback. A baseline failure reaps all descendant builds, restores its snapshot
 and removes later work files. Its failure remains authoritative through later
-exception handlers. A raw failure first reaps flat, then removes all speculative
+exception handlers. Gate rollback awaits the analysis attempt before deleting
+files. A raw failure first reaps analysis and flat, then removes all speculative
 work files, so even the kept-work listing matches serial execution.
 
 After rendering the pruned bytes and passing flat's gate, launch the mandatory
@@ -420,10 +426,30 @@ Every child retains its timeout and output cap; batches share the enclosing
 phase deadline. Speculative baseline, raw and flat builds keep the deadline of
 their launching phase. Waiting for baseline/raw acceptance does not consume the
 waiting step's budget; later steps start with their own fresh budgets. Pruning
-analysis still starts after the flat preprocessing comparison, avoiding another
-worker-result rollback and deadline-accounting path before that comparison passes.
-Each speculative rendering instead records its own
-preparation (including worker processes) and build duration. At serial
+analysis receives a fresh step budget at its serial consumption point. Its
+early attempt buffers the prepared/extracted model, native-gate diagnostics,
+process records (all labelled `pruning analysis`) and any exception; only
+`prune()` publishes them, after the flat records and the usual step progress.
+The captured configuration is exactly the one installed as `flatConfiguration`
+on success. Raw and options are constant, and the authoritative satisfying
+candidate cannot republish resolution. Demotion publishes its replacement
+resolution before entering `checkFlat`, so it too captures the final inputs.
+Flat failure or an abandoned run awaits the attempt and discards all its
+effects; native/worker RAII directories disappear before work-directory cleanup.
+Only attempt 0 starts early; the rung without A16/A18/A19/D3j stays serial.
+
+As for rendering preparation, analysis charges its launch-to-completion work
+to the fresh budget, excluding predecessor waits, result idle time and slot
+waits. Capturing/launching analysis does not spend flat's budget. An expired
+analysis deadline (including millisecond clipping), or attempt that cannot fit
+the remaining fresh budget is discarded and repeated serially in that budget:
+an early absolute deadline cannot decide which native/worker processes serial execution
+would launch or which timeout diagnostic it would produce. This serial fallback
+also retains the native gate/worker shared deadline. No discarded attempt
+publishes a process record or diagnostic. Reported worker/native failures and
+timeouts that fit that budget are retained, including one-shot injected faults.
+
+Each speculative rendering records its own preparation (including worker processes) and build duration. At serial
 consumption, that work is charged to the fresh step budget together with the
 checks performed there, including preprocessing comparisons. Waiting for
 predecessors or free process slots consumes no part of that rendering's budget;
