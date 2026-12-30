@@ -797,7 +797,7 @@ public:
   void MacroUndefined(const clang::Token& name, const MacroDefinition&, const MacroDirective*) override {
     if (e.user(name.getLocation())) sourceBindings[name.getIdentifierInfo()->getName().str()] = {MacroState::undefined,{}, {}};
   }
-  void PragmaDebug(SourceLocation, llvm::StringRef) override { cacheRefuse("Clang debug pragma"); }
+  void PragmaDebug(clang::SourceLocation, llvm::StringRef) override { cacheRefuse("Clang debug pragma"); }
   void MacroExpands(const clang::Token& token, const MacroDefinition& definition, SourceRange range, const MacroArgs* args) override {
     if (const auto* id = token.getIdentifierInfo()) cacheMacro(id->getName());
     shortenNamesMacro(token,definition.getMacroInfo());
