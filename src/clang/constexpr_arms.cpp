@@ -22,11 +22,14 @@
 #include <algorithm>
 #include <compare>
 #include <cstdlib>
+#include <functional>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace distill {
 namespace {
@@ -276,21 +279,23 @@ struct Analysis {
   // order, so ties never depend on declaration pointer ordering.
   std::map<Node,Node> system;
   std::vector<Node> systemOrder;
-  std::set<const CXXRecordDecl*> records;
+  // Membership only; recordOrder/associatedOrder preserve discovery and trace order.
+  std::unordered_set<const CXXRecordDecl*> records;
   std::vector<const CXXRecordDecl*> recordOrder;
-  std::set<const Type*> recordTypes;
-  std::set<const CXXRecordDecl*> associatedRecords;
+  std::unordered_set<const Type*> recordTypes;
+  std::unordered_set<const CXXRecordDecl*> associatedRecords;
   std::vector<const CXXRecordDecl*> associatedOrder;
   std::vector<const FunctionDecl*> functions;
-  std::set<const DeclContext*> associatedNamespaces;
+  std::unordered_set<const DeclContext*> associatedNamespaces;
   const std::set<std::string,std::less<>> adlNames;
   std::set<std::string,std::less<>> opaqueTraitNames;
-  mutable std::map<const Decl*,bool> opaqueTraits;
+  // Lookup-only memo tables; neither is iterated to select proofs or emit output.
+  mutable std::unordered_map<const Decl*,bool> opaqueTraits;
   // The builtin integer type each standard integer typedef's predefine
   // (__UINT32_TYPE__ for uint32_t, ...) spells in this parse (§4.7
   // target-equal facts). A library typedef resolves only to this type.
   std::map<std::string,QualType,std::less<>> predefinedIntegers;
-  mutable std::map<const Decl*,bool> standardLibraryDecls;
+  mutable std::unordered_map<const Decl*,bool> standardLibraryDecls;
   // Standard-library provenance inputs (§4.7, Codex reviews of bfd8c31 and
   // ec1db66): the compiler's own system directories as spelled in parseArgv,
   // their real paths, and the real paths of every command include root.
@@ -918,19 +923,19 @@ bool opaqueTrait(const Analysis& a, const Decl* d) {
 // requested them. Build their use graph before collecting R, so a helper used
 // only by opaque traits is excluded too. Keep concrete specializations separate
 // and consider every use: a shared helper can also evaluate a non-opaque trait.
-class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
-  Analysis& a;
-  // Alias templates have no specialization declarations. Keep their substituted
-  // Types as distinct nodes rather than merging every use of the alias primary.
+// Only the two closed membership sets survive graph construction. Queries use
+// the caller's Analysis, so no reference or mutable analysis state is shared.
+struct SystemEvaluationGraph {
   using Key = std::pair<const Decl*,const Type*>;
-  Key current{};
-  std::map<Key,std::set<Key>> edges;
-  std::set<Key> opaque, exposed;
-  std::set<const Type*> aliases;
-  struct Written { unsigned end; Key owner; };
-  std::map<FileID,std::map<unsigned,Written>> written;
-  std::vector<std::pair<clang::SourceLocation,Key>> instantiations;
-  const Decl* owner(const Decl* d) const {
+  struct Hash {
+    std::size_t operator()(Key key) const {
+      const auto h = std::hash<const Decl*>{}(key.first);
+      return h ^ (std::hash<const Type*>{}(key.second) + 0x9e3779b9u + (h << 6) + (h >> 2));
+    }
+  };
+  using Nodes = std::unordered_set<Key,Hash>;
+  Nodes opaque, exposed;
+  static const Decl* owner(const Analysis& a, const Decl* d) {
     const Decl* result = nullptr;
     for (; d; d = dyn_cast_or_null<Decl>(d->getDeclContext())) {
       if (isa<NamespaceDecl,TranslationUnitDecl>(d)) break;
@@ -943,11 +948,32 @@ class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
     if (const auto* t = dyn_cast<TypeAliasDecl>(result); t && t->getDescribedAliasTemplate()) result = t->getDescribedAliasTemplate();
     return result->getCanonicalDecl();
   }
+  bool onlyOpaque(const Analysis& a, const Decl* d) const {
+    const Key key{owner(a,d),nullptr};
+    return key.first && (opaqueTrait(a,key.first) || (opaque.contains(key) && !exposed.contains(key)));
+  }
+};
+class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
+  Analysis& a;
+  // Alias templates have no specialization declarations. Keep their substituted
+  // Types as distinct nodes rather than merging every use of the alias primary.
+  using Key = SystemEvaluationGraph::Key;
+  Key current{};
+  // Closure computes membership only: no parents, reasons, discovery order or
+  // diagnostics escape it. Hash iteration changes the worklist order but not
+  // the least fixed point, including when propagation stops at opaque traits.
+  std::unordered_map<Key,SystemEvaluationGraph::Nodes,SystemEvaluationGraph::Hash> edges;
+  SystemEvaluationGraph graph;
+  std::unordered_set<const Type*> aliases; // Insertion test only, never iterated.
+  struct Written { unsigned end; Key owner; };
+  std::map<FileID,std::map<unsigned,Written>> written;
+  std::vector<std::pair<clang::SourceLocation,Key>> instantiations;
+  const Decl* owner(const Decl* d) const { return SystemEvaluationGraph::owner(a,d); }
   void use(Key target) {
     if (!target.first) return;
-    if (opaqueTrait(a,target.first)) opaque.insert(target);
+    if (opaqueTrait(a,target.first)) graph.opaque.insert(target);
     if (current.first) edges[current].insert(target);
-    else if (!opaqueTrait(a,target.first)) exposed.insert(target);
+    else if (!opaqueTrait(a,target.first)) graph.exposed.insert(target);
   }
   void use(const Decl* d) { use({owner(d),nullptr}); }
   void type(QualType t) {
@@ -970,7 +996,7 @@ class SystemEvaluations final : public RecursiveASTVisitor<SystemEvaluations> {
       }
     } else if (const auto* r = t->getAsCXXRecordDecl()) use(r);
   }
-  void close(std::set<Key>& nodes, bool stopAtOpaque = false) const {
+  void close(SystemEvaluationGraph::Nodes& nodes, bool stopAtOpaque = false) const {
     std::vector<Key> pending(nodes.begin(),nodes.end());
     for (std::size_t i = 0; i < pending.size(); ++i) {
       if (stopAtOpaque && opaqueTrait(a,pending[i].first)) continue;
@@ -990,7 +1016,7 @@ public:
     if (!d) return true;
     const auto saved = current;
     current = {owner(d),nullptr};
-    if (current.first && opaqueTrait(a,current.first)) opaque.insert(current);
+    if (current.first && opaqueTrait(a,current.first)) graph.opaque.insert(current);
     clang::SourceLocation poi;
     if (const auto* c = dyn_cast<ClassTemplateSpecializationDecl>(d)) poi = c->getPointOfInstantiation();
     if (const auto* v = dyn_cast<VarTemplateSpecializationDecl>(d)) poi = v->getPointOfInstantiation();
@@ -1015,7 +1041,7 @@ public:
     use(r->getNamedConcept());
     return RecursiveASTVisitor::TraverseConceptReference(r);
   }
-  void finish() {
+  SystemEvaluationGraph finish() {
     // Successful concept satisfaction need not retain its evaluated expression.
     // Only concepts need POI edges: using a class/function/alias primary's source
     // range would mix helpers belonging to distinct concrete specializations.
@@ -1029,21 +1055,44 @@ public:
         if (point.second <= it->second.end) { edges[it->second.owner].insert(target); break; }
       }
     }
-    close(opaque); close(exposed,true);
+    close(graph.opaque); close(graph.exposed,true);
+    return std::move(graph);
   }
-  bool onlyOpaque(const Decl* d) const {
-    const Key key{owner(d),nullptr};
-    return key.first && (opaqueTrait(a,key.first) || (opaque.contains(key) && !exposed.contains(key)));
+};
+// This cache is local to the adjacent, read-only D3g/D3i and D3j analyses.
+// SystemEvaluations reads only the AST, SourceManager and opaqueTraitNames
+// (derived from the unchanged dialect/embedded registry); its sole Analysis
+// mutation is opaqueTraits memoization. Pruning decisions, target-equal
+// flags, macros, tracing and constrainedAnalysis are not graph inputs. These
+// passes use no Sema and leave TU declarations, bodies, referenced types and
+// locations unchanged. Portable may intern substitution types/guide names,
+// and lookup may populate DeclContext caches, but neither attaches new nodes
+// to the TU; this graph never reads the type/name/lookup allocation inventories.
+// Thus intervening model writes/cache warming cannot affect the graph. Every
+// Analysis still owns its own mutable discovery, proof, memo and diagnostics.
+// Do not extend this cache across constructor constraint probes or extractPass:
+// probes can instantiate nodes, and each extraction pass owns a different AST.
+class SystemEvaluationCache {
+  std::optional<SystemEvaluationGraph> graph;
+public:
+  const SystemEvaluationGraph& get(Analysis& analysis) {
+    if (!graph) {
+      SystemEvaluations evaluations(analysis);
+      evaluations.TraverseDecl(analysis.ast.getTranslationUnitDecl());
+      graph.emplace(evaluations.finish());
+    }
+    return *graph;
   }
 };
 // Walk the entire TU, including instantiated system bodies. POIs alone miss a
 // specialization first instantiated by user code and subsequently used by a library.
 class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
   Analysis& a;
-  const SystemEvaluations& evaluations;
+  const SystemEvaluationGraph& evaluations;
   std::vector<const Decl*> contexts;
-  std::set<const IfStmt*> seen;
-  std::set<const Expr*> callCallees;
+  // Insertion/membership tests only; traversal order still comes from the AST.
+  std::unordered_set<const IfStmt*> seen;
+  std::unordered_set<const Expr*> callCallees;
   std::map<DeclarationName,std::vector<const NamedDecl*>> names;
   struct DependentReference {
     DeclarationName name;
@@ -1166,7 +1215,7 @@ class ConstexprArms final : public RecursiveASTVisitor<ConstexprArms> {
     a.sites[f->getCanonicalDecl()].push_back(std::move(s));
   }
 public:
-  ConstexprArms(Analysis& x, const SystemEvaluations& uses) : a(x), evaluations(uses) {}
+  ConstexprArms(Analysis& x, const SystemEvaluationGraph& uses) : a(x), evaluations(uses) {}
   void resolveDependentReferences() {
     // Rule 5's name-wide fallback applies to dormant user template references.
     // Resolve after the whole TU, so later declarations and ADL candidates count.
@@ -1185,7 +1234,7 @@ public:
   bool TraverseDecl(Decl* d) {
     if (!d) return true;
     const bool savedOpaque = a.opaqueSystemUse;
-    a.opaqueSystemUse = evaluations.onlyOpaque(d);
+    a.opaqueSystemUse = evaluations.onlyOpaque(a,d);
     // Default arguments, default member initializers, template parameters and
     // alias templates: no closure there is a stable deduction source.
     std::optional<Excluded> lambdaContext;
@@ -4315,10 +4364,11 @@ public:
 // specializations and callback bodies.)
 struct GuideReach {
   Analysis& a;
-  std::set<const CXXRecordDecl*> templates, classes;
-  std::set<const Decl*> seen;
+  // Membership guards only; work and AST traversal retain scheduling order.
+  std::unordered_set<const CXXRecordDecl*> templates, classes;
+  std::unordered_set<const Decl*> seen;
   std::vector<const Decl*> work;
-  std::set<const Type*> types;
+  std::unordered_set<const Type*> types;
   std::map<std::string,std::vector<const NamedDecl*>> names;
   std::set<std::string> namesSeen;
   std::string unresolved;
@@ -4368,7 +4418,7 @@ struct GuideReach {
     if (seen.insert(d).second) work.push_back(d);
     expand(d);
   }
-  std::set<const Decl*> expanded;
+  std::unordered_set<const Decl*> expanded; // Recursion guard, never iterated.
   void expand(const Decl* d) {
     if (!d || !expanded.insert(d).second) return;
     for (const auto* redecl : d->redecls()) if (redecl != d) schedule(redecl);
@@ -4416,7 +4466,7 @@ struct GuideReach {
     schedule(p ? p : r);
     if (p != r) schedule(r);
   }
-  std::set<const Decl*> templatesExpanded;
+  std::unordered_set<const Decl*> templatesExpanded; // Membership only.
   // traversed: the template is being traversed inline as a member.
   void templateDecl(const TemplateDecl* t, bool traversed = false) {
     if (!t) return;
@@ -4872,7 +4922,7 @@ void decideGuides(Analysis& a, const Constructors& found, const GuideReach& reac
 }
 
 } // namespace
-void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+static void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
   model.uninstantiatedBodies.clear();
   if (!model.assumeUninstantiatedBodies) return;
   Analysis analysis(model,compiler,macros);
@@ -4880,10 +4930,7 @@ void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& c
   Bodies bodies(analysis);
   bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   if (bodies.candidates.empty()) return;
-  SystemEvaluations evaluations(analysis);
-  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  evaluations.finish();
-  ConstexprArms visitor(analysis,evaluations);
+  ConstexprArms visitor(analysis,cache.get(analysis));
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords(); closeSystem(analysis);
@@ -4902,15 +4949,15 @@ void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
   SystemEvaluations evaluations(analysis);
   evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  evaluations.finish();
-  ConstexprArms visitor(analysis,evaluations);
+  const auto graph = evaluations.finish();
+  ConstexprArms visitor(analysis,graph);
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords(); closeSystem(analysis);
   decideConstructors(analysis,sema,constructors);
   model.discardedArmsTargetEqual = targetEqual;
 }
-void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+static void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
   model.arityDeadGuides.clear();
   if (!model.assumeArityDeadGuides) return;
   Analysis analysis(model,compiler,macros);
@@ -4926,10 +4973,7 @@ void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compil
   found.finishDeductionTargets();
   // R, its ADL-associated classes and the direct system seeds (S3), before
   // closeSystem extends the seeds along user reference edges.
-  SystemEvaluations evaluations(analysis);
-  evaluations.TraverseDecl(tu);
-  evaluations.finish();
-  ConstexprArms visitor(analysis,evaluations);
+  ConstexprArms visitor(analysis,cache.get(analysis));
   visitor.TraverseDecl(tu);
   visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords();
@@ -4954,7 +4998,7 @@ void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compil
   reach.run();
   decideGuides(analysis,found,reach,guides.written);
 }
-void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+static void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
   // HandleTranslationUnit runs after Sema::ActOnEndOfTranslationUnit has
   // drained pending instantiations. Inspect that final AST without creating
   // instantiations as a side effect of certification.
@@ -4962,14 +5006,11 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
   model.discardedArmsTrace.clear();
   model.uninstantiatedBodies.clear();
   if (!model.assumeDiscardedArms) {
-    analyzeUninstantiatedBodies(model,compiler,macros); return;
+    analyzeUninstantiatedBodies(model,compiler,macros,cache); return;
   }
   Analysis analysis{model,compiler,macros};
   model.discardedArmsTargetEqual = discardedArmsTargetEqual(model,compiler.getPreprocessor().getPredefines());
-  SystemEvaluations evaluations(analysis);
-  evaluations.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
-  evaluations.finish();
-  ConstexprArms visitor(analysis,evaluations);
+  ConstexprArms visitor(analysis,cache.get(analysis));
   visitor.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
   visitor.resolveDependentReferences(); visitor.finishCtad();
   analysis.closeRecords();
@@ -4980,5 +5021,10 @@ void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler
     bodies.TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
     decideBodies(analysis,bodies);
   }
+}
+void analyzeConstexprArmsAndGuides(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros) {
+  SystemEvaluationCache cache;
+  analyzeConstexprArms(model,compiler,macros,cache);
+  analyzeArityDeadGuides(model,compiler,macros,cache);
 }
 } // namespace distill
