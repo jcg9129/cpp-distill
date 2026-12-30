@@ -2948,7 +2948,7 @@ performance threshold.
 Validation: the requested LLVM-free Release/Ninja configure and `-j3` build
 passed. `tests/unit/distill_unit_tests` completed with **441 passed, 1 failed,
 3 platform/applicability skips**: the existing
-`pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget` test exceeded
+`pipeline_jobs_deadline_rendering_slot_waits_do_not_spend_step_budget` test exceeded
 its 3000 ms step budget once (13 assertions in that one test). Its isolated
 retry passed **1/1**, and the subsequent complete `ctest --timeout 600 -j2`
 passed **13/13** entries in **155.61 seconds**, including `unit_jobs` and both

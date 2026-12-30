@@ -977,7 +977,7 @@ void sameRenderingOutcome(const PipelineResult& parallel, const PipelineResult& 
   }
 }
 }
-TEST(pipeline_jobs_rendering_preprocessing_and_build_share_deadline) {
+TEST(pipeline_jobs_deadline_rendering_preprocessing_and_build_share_deadline) {
   using namespace std::chrono_literals;
   for (const auto* stage : {"unmarked", "compact"}) {
     Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
@@ -999,7 +999,7 @@ TEST(pipeline_jobs_rendering_preprocessing_and_build_share_deadline) {
     }
   }
 }
-TEST(pipeline_jobs_prepared_shortening_has_fresh_deadline_after_predecessors) {
+TEST(pipeline_jobs_deadline_prepared_shortening_has_fresh_deadline_after_predecessors) {
   using namespace std::chrono_literals;
   Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
   f.options.samples.clear(); f.options.shortenNames = true; f.options.stepTimeout = 3000ms;
@@ -1018,7 +1018,7 @@ TEST(pipeline_jobs_prepared_shortening_has_fresh_deadline_after_predecessors) {
   }
 }
 
-TEST(pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget) {
+TEST(pipeline_jobs_deadline_rendering_slot_waits_do_not_spend_step_budget) {
   using namespace std::chrono_literals;
   for (const bool verifyFinal : {false,true}) {
     Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
@@ -1034,7 +1034,7 @@ TEST(pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget) {
     }
   }
 }
-TEST(pipeline_jobs_shortening_worker_and_build_share_deadline) {
+TEST(pipeline_jobs_deadline_shortening_worker_and_build_share_deadline) {
   using namespace std::chrono_literals;
   for (const bool verifyFinal : {false,true}) {
     Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
@@ -1169,7 +1169,7 @@ TEST(pipeline_jobs_global_bound_and_baseline_raw_overlap) {
   }
 }
 
-TEST(pipeline_jobs_baseline_overlaps_later_stages_and_faults_match_serial) {
+TEST(pipeline_jobs_matrix_baseline_overlaps_later_stages_and_faults_match_serial) {
   for (const auto* fault : equivalenceCases(
       {"", "baseline-build", "baseline-build-timeout", "baseline-build-cap", "baseline-build-throw", "baseline-build-no-output"},
       {"baseline-throw-error", "baseline-throw-standard", "baseline-throw-unknown"}))
@@ -1245,7 +1245,7 @@ TEST(pipeline_jobs_global_bound_and_baseline_raw_flat_analysis_overlap) {
   }
 }
 
-TEST(pipeline_jobs_baseline_later_steps_keep_fresh_deadlines) {
+TEST(pipeline_jobs_deadline_baseline_later_steps_keep_fresh_deadlines) {
   using namespace std::chrono_literals;
   Fixture f("#if 1\nint unused(){return 7;}\nint main(){return 0;}\n#endif\n");
   f.options.samples.clear(); f.options.stepTimeout = 3000ms;
@@ -1280,7 +1280,7 @@ TEST(pipeline_jobs_baseline_later_steps_keep_fresh_deadlines) {
   }
 }
 
-TEST(pipeline_jobs_baseline_flat_preprocessing_and_build_share_deadline) {
+TEST(pipeline_jobs_deadline_baseline_flat_preprocessing_and_build_share_deadline) {
   using namespace std::chrono_literals;
   Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
   f.options.samples.clear(); f.options.stepTimeout = 3000ms;
@@ -1346,7 +1346,7 @@ TEST(pipeline_jobs_baseline_failure_survives_non_speculative_flat_fallback) {
   }
 }
 
-TEST(pipeline_jobs_baseline_wait_does_not_spend_flat_step_budget) {
+TEST(pipeline_jobs_deadline_baseline_wait_does_not_spend_flat_step_budget) {
   using namespace std::chrono_literals;
   Fixture f("int main(){return 0;}\n"); f.options.samples.clear(); f.options.noPrune = true;
   f.options.stepTimeout = 3000ms;
