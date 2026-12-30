@@ -310,6 +310,70 @@ The default is now the hardware thread count, clamped to 2–4 (2 if unknown).
 Without runtime samples, raw and flat verification builds overlap later analysis; every build still has to pass before its
 successor can be accepted.
 
+### `--timings <file>`
+
+Write an opt-in JSON-lines timing trace. A nonempty `DISTILL_TIMINGS=FILE`
+selects the file when the flag is absent; the flag wins. Relative paths use the
+CLI working directory. The file must differ from the input, output and report;
+existing hard links, symlinks and normalized path aliases are checked too.
+
+The trace is written last, after output, report and diagnostics, including when
+pipeline checks fail. Writing is best effort: an unwritable path warns on stderr
+and preserves the run's exit status. Timing does not alter artifact bytes or
+checking policy. With timing disabled there are no timing files or extra worker
+arguments, and events skip clock reads, allocations and locks.
+
+Each line is one JSON object. `start` and `end` are fractional **milliseconds**
+from the parent run's steady-clock origin, independent of wall-clock changes.
+Lines are sorted by start time; equal starts retain insertion order. Intervals
+may overlap and phases may nest; their durations must not simply be summed.
+
+| `kind` | Other fields |
+| --- | --- |
+| `step` | `name`, `start`, `end`: every pipeline step/current-step change, including speculative rendering preparation and restoration of the previous step. |
+| `process` | `step`, `role`, `argv0`, `start`, `end`, `exit`, `timedOut`, `speculative`, `discarded`: every actual runner invocation, including condition workers, native checks and abandoned attempts. Reused probes are omitted because no child ran. |
+| `phase` | `name`, `start`, `end`, `thread`: main-process inline, raw/flat preprocessed-output comparisons, resolution, configuration selection, rendering and retention computation. |
+| `worker-phase` | `name`, `start`, `end`, `thread`: worker setup, Clang setup/ParseAST, extraction analyses (including constexpr arms, bodies, constructors, guides and system evaluations), second extraction pass when needed, cache lookup/store and serialization. |
+
+`role` is a short label such as `baseline build`, `raw preprocess`, `flat build`,
+`pruned build`, `worker`, `native`, `probe` or `sample`. `exit` is the runner's
+exit code (`-1` when unavailable, including runner errors/exceptions), and
+`timedOut` records its timeout flag. `speculative` marks execution before its
+serial consumption point or while predecessor acceptance is pending.
+`discarded` means its record was never consumed or was rolled back; a failed
+process whose record survives is not discarded. These are execution timestamps,
+never the later publication times. Thread ids are opaque strings local to each
+process, so a worker id need not be distinct from a parent id.
+
+With timing on, pruning workers receive `--timings <input>.timings` **after**
+their existing arguments. This private sidecar is read before the worker's
+temporary directory is removed, also on worker failure. Missing, truncated or
+malformed sidecars are ignored. Worker offsets are added to the parent-recorded
+process invocation start; process startup is not measured separately. The
+sidecar never enters the serialized model or cache key. The only permitted
+report/process-record difference is this extra worker argument pair, which can
+appear in recorded argv. Condition-worker argv stays unchanged.
+
+```sh
+distill --timings run.jsonl -o submission.cpp --shorten-names --judge cses g++ main.cpp
+python3 docs/timings.py run.jsonl
+```
+
+Example lines (one run can contain all four kinds):
+
+```jsonl
+{"kind":"step","name":"baseline build","start":12.1,"end":12.3}
+{"kind":"process","step":"baseline build","role":"baseline build","argv0":"/usr/bin/g++","start":12.2,"end":120.8,"exit":0,"timedOut":false,"speculative":true,"discarded":false}
+{"kind":"phase","name":"inline","start":12.4,"end":14.6,"thread":"main-thread"}
+{"kind":"worker-phase","name":"ParseAST","start":84.2,"end":110.5,"thread":"worker-thread"}
+```
+
+The [timeline script](timings.py) groups main-thread intervals and children by
+step name, including discarded work. It prints start, end, wall-span duration
+and overlap with other steps' wall spans, in milliseconds. Repeated names
+(including retries) are grouped, so spans can contain gaps; overlap is a union,
+not a sum of child durations. Use individual trace events for detailed analysis.
+
 ### `--cache-dir <dir>` and `--no-cache`
 
 Opt into a persistent cache of the pruning worker's exact serialized analysis.

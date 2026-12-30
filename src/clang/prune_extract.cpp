@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "clang/prune_extract.h"
+#include "core/timings.h"
 #include "clang/cache_vfs.h"
 #include "clang/constexpr_arms.h"
 #include "clang/Sema/SemaConsumer.h"
@@ -1782,19 +1783,26 @@ public:
   void InitializeSema(Sema& s) override { sema = &s; }
   void ForgetSema() override { sema = nullptr; }
   void HandleTranslationUnit(ASTContext& context) override {
+    TimingPhase inventory(workerTimings,"library member names");
     macros.collectLibraryMemberNames();
+    inventory.stop();
+    TimingPhase discovery(workerTimings,"declaration discovery");
     if (e.compiler.getDiagnostics().hasErrorOccurred()) { e.disable("Clang parse error"); return; }
     for (auto* d : context.getTranslationUnitDecl()->decls()) e.discover(d);
+    discovery.stop();
+    TimingPhase members(workerTimings,"member units");
     if (e.memberUnitsEnabled()) {
       MemberUnits(e).TraverseDecl(context.getTranslationUnitDecl());
       e.partitionMembers();
     }
     e.normalizeRanges();
+    members.stop();
     // D3j needs no constraint probes and adds no text: decide before
     // dependency extraction, which then skips the removed guide text.
     analyzeConstexprArmsAndGuides(e.model,e.compiler,e.macroInvocations);
     subsumeEdits(e.model);
     // Namespaces, redeclarations, overloads and template identities share retention.
+    TimingPhase ownershipTiming(workerTimings,"ownership");
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
     for (auto [d,id] : e.declarations) {
       if (const auto* t = dyn_cast<TemplateDecl>(d); t && t->getTemplatedDecl()) d = t->getTemplatedDecl();
@@ -1805,6 +1813,8 @@ public:
     }
     Ownership ownership(e);
     for (auto [d,id] : e.declarations) { (void)id; ownership.TraverseDecl(const_cast<Decl*>(d)); }
+    ownershipTiming.stop();
+    TimingPhase dependenciesTiming(workerTimings,"dependencies");
     // Dependency extraction can affect roots, effect sources and system edges,
     // so preserve the entire pre-dependency state for the one restoration pass.
     const bool restore = std::any_of(e.model.constexprArms.begin(),e.model.constexprArms.end(),[&](const auto& arm) {
@@ -1821,7 +1831,9 @@ public:
         if (arm.wouldRemove && armTripwire(e.model,arm).size() >= arm.arm.end-arm.arm.begin) arm.wouldRemove = false;
       for (auto i : constructors) e.model.constrainedConstructors[i].wouldRemove = false;
       for (auto i : bodies) e.model.uninstantiatedBodies[i].wouldStub = false;
+      TimingPhase restorationTiming(workerTimings,"restored dependencies");
       Dependencies restored(e); restored.run();
+      restorationTiming.stop();
       ArmRestoration alternative{std::move(e.model.families),std::move(e.model.unions),std::move(e.model.systemEntities),
                                  std::move(e.model.systemUses),std::move(e.model.disabledReasons)};
       e.model = std::move(filtered);
@@ -1829,9 +1841,15 @@ public:
     } else {
       Dependencies dependencies(e); dependencies.run();
     }
+    dependenciesTiming.stop();
+    TimingPhase positionsTiming(workerTimings,"position observations");
     Positions positions(e); // Whole user TU, independent of family discovery.
     for (auto* d : context.getTranslationUnitDecl()->decls()) if (e.user(d->getLocation())) positions.TraverseDecl(d);
+    positionsTiming.stop();
+    TimingPhase namesTiming(workerTimings,"name expressions");
     NameExpressions(e).TraverseDecl(context.getTranslationUnitDecl()); // Whole TU, no filtering.
+    namesTiming.stop();
+    TimingPhase annotationsTiming(workerTimings,"annotations and boundaries");
     for (auto [d,id] : e.declarations) {
       for (auto r : e.model.families[id].ranges) for (auto m : e.macroInvocations)
         if ((m.begin < r.begin && r.begin < m.end) || (m.begin < r.end && r.end < m.end))
@@ -1848,6 +1866,7 @@ public:
     }
     // D3h may substitute constraints. Run only after all retention inputs have
     // been extracted, so its additional instantiations cannot change output.
+    annotationsTiming.stop();
     if (sema && !certifiedConstructors) {
       analyzeConstrainedConstructors(e.model,e.compiler,*sema,e.macroInvocations);
       subsumeEdits(e.model);
@@ -1866,6 +1885,7 @@ public:
 };
 } // namespace
 static Result<PruningModel> extractPass(PruningModel model, bool certifiedConstructors) {
+  TimingPhase setupTiming(workerTimings,"Clang setup");
   auto invocation = std::make_shared<CompilerInvocation>();
   auto overlay = pruningFileSystem();
   auto diagnostics = CompilerInstance::createDiagnostics(*overlay,invocation->getDiagnosticOpts(),new CacheDiagnosticPrinter(llvm::errs(),invocation->getDiagnosticOpts()),true);
@@ -1894,7 +1914,11 @@ static Result<PruningModel> extractPass(PruningModel model, bool certifiedConstr
   compiler.getPreprocessor().addPPCallbacks(std::move(callbacks));
   Consumer consumer(extraction,*watcher,certifiedConstructors);
   diagnostics->getClient()->BeginSourceFile(compiler.getLangOpts(),&compiler.getPreprocessor());
+  setupTiming.stop();
+  TimingPhase parseTiming(workerTimings,"ParseAST");
   ParseAST(compiler.getPreprocessor(),&consumer,compiler.getASTContext());
+  parseTiming.stop();
+  TimingPhase finalizeTiming(workerTimings,"extraction finalization");
   diagnostics->getClient()->EndSourceFile();
   if (diagnostics->hasErrorOccurred()) extraction.disable("Clang parse error");
   if (diagnostics->hasErrorOccurred() || diagnostics->getNumWarnings()) cacheRefuse("Clang diagnostics");
@@ -1943,6 +1967,7 @@ Result<PruningModel> extractPruningInWorker(PruningModel model) {
   // Constraint probes may instantiate AST nodes. Dependency extraction must
   // use a fresh, unprobed AST, with certificates in immutable input coordinates.
   model.constrainedConstructors = std::move(first.value().constrainedConstructors);
+  TimingPhase secondPass(workerTimings,"second extraction pass");
   return extractPass(std::move(model),true);
 }
 } // namespace distill

@@ -44,6 +44,7 @@ add_library(distill_core STATIC
   src/core/validate/configuration.cpp
   src/core/render/shorten_names.cpp
   src/core/render/render.cpp
+  src/core/timings.cpp
   src/core/pipeline/pipeline.cpp
   src/core/report/report.cpp
   src/core/report/prune.cpp

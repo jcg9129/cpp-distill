@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/timings.h"
 #include "clang/cache_vfs.h"
 #include "clang/constexpr_arms.h"
 #include "core/prune/extract.h"
@@ -1078,6 +1079,7 @@ class SystemEvaluationCache {
 public:
   const SystemEvaluationGraph& get(Analysis& analysis) {
     if (!graph) {
+      TimingPhase timing(workerTimings,"system evaluations");
       SystemEvaluations evaluations(analysis);
       evaluations.TraverseDecl(analysis.ast.getTranslationUnitDecl());
       graph.emplace(evaluations.finish());
@@ -4924,6 +4926,7 @@ void decideGuides(Analysis& a, const Constructors& found, const GuideReach& reac
 
 } // namespace
 static void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
+  TimingPhase timing(workerTimings,"uninstantiated bodies");
   model.uninstantiatedBodies.clear();
   if (!model.assumeUninstantiatedBodies) return;
   Analysis analysis(model,compiler,macros);
@@ -4938,6 +4941,7 @@ static void analyzeUninstantiatedBodies(PruningModel& model, clang::CompilerInst
   decideBodies(analysis,bodies);
 }
 void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance& compiler, clang::Sema& sema, const std::vector<EditRange>& macros) {
+  TimingPhase timing(workerTimings,"constrained constructors");
   model.constrainedConstructors.clear();
   if (!model.assumeConstrainedOutMembers) return;
   Analysis analysis(model,compiler,macros);
@@ -4959,6 +4963,7 @@ void analyzeConstrainedConstructors(PruningModel& model, clang::CompilerInstance
   model.discardedArmsTargetEqual = targetEqual;
 }
 static void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
+  TimingPhase timing(workerTimings,"arity-dead guides");
   model.arityDeadGuides.clear();
   if (!model.assumeArityDeadGuides) return;
   Analysis analysis(model,compiler,macros);
@@ -5000,6 +5005,7 @@ static void analyzeArityDeadGuides(PruningModel& model, clang::CompilerInstance&
   decideGuides(analysis,found,reach,guides.written);
 }
 static void analyzeConstexprArms(PruningModel& model, clang::CompilerInstance& compiler, const std::vector<EditRange>& macros, SystemEvaluationCache& cache) {
+  TimingPhase timing(workerTimings,"constexpr arms");
   // HandleTranslationUnit runs after Sema::ActOnEndOfTranslationUnit has
   // drained pending instantiations. Inspect that final AST without creating
   // instantiations as a side effect of certification.

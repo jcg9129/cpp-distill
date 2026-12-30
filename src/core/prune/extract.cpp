@@ -321,6 +321,10 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
       spec.argv.push_back("--cache-dir");
       spec.argv.push_back(pathToUtf8(std::filesystem::absolute(*o.cacheDirectory)));
     }
+    if (o.timings) {
+      spec.argv.push_back("--timings");
+      spec.argv.push_back(pathToUtf8(input) + ".timings");
+    }
     if (o.deadline) spec.timeout = std::min(spec.timeout,std::chrono::duration_cast<std::chrono::milliseconds>(*o.deadline-std::chrono::steady_clock::now()));
     if (spec.timeout.count() <= 0) return disabled("pruning worker deadline exceeded");
     auto context = [&](const ProcessResult* r) {

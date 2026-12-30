@@ -4,7 +4,7 @@ target_link_libraries(distill_test_helper PRIVATE distill_core)
 if(WIN32)
   target_compile_definitions(distill_test_helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
-add_executable(distill_unit_tests main.cpp prune_cache_test.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp preprocess_test.cpp option_model_test.cpp native_gate_test.cpp prune_test.cpp portable_traits_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
+add_executable(distill_unit_tests main.cpp timings_test.cpp prune_cache_test.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp preprocess_test.cpp option_model_test.cpp native_gate_test.cpp prune_test.cpp portable_traits_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
 target_link_libraries(distill_unit_tests PRIVATE distill_core distill_test_evaluate)
 add_executable(distill_preprocess_bench EXCLUDE_FROM_ALL preprocess_bench.cpp)
 target_include_directories(distill_preprocess_bench PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
@@ -30,7 +30,13 @@ target_compile_definitions(distill_unit_tests PRIVATE
   DISTILL_EXPECTED_COMMIT="${DISTILL_COMMIT}"
   DISTILL_EXPECTED_LLVM_REVISION="${DISTILL_LLVM_REVISION}")
 target_compile_definitions(distill_unit_tests PRIVATE DISTILL_PIPELINE_CASES="${PROJECT_SOURCE_DIR}/tests/cases/pipeline" DISTILL_EXTENSION_DATA="${PROJECT_SOURCE_DIR}/data/extensions" DISTILL_PROFILE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/profile" DISTILL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/probe")
-add_dependencies(distill_unit_tests distill_test_helper)
+# The production CLI, with unreachable Clang entry points stubbed for these
+# merge-only tests. This also compiles main.cpp in the LLVM-free configuration.
+add_executable(distill_timings_test_cli
+  "${PROJECT_SOURCE_DIR}/src/cli/main.cpp"
+  "${PROJECT_SOURCE_DIR}/src/cli/judge.cpp" timings_cli_stubs.cpp)
+target_link_libraries(distill_timings_test_cli PRIVATE distill_core)
+add_dependencies(distill_unit_tests distill_test_helper distill_timings_test_cli)
 # Keep separate budgets for the real compiler equivalence tests. Running the
 # binary without filters runs the complete selection for the current platform.
 add_test(NAME unit COMMAND distill_unit_tests

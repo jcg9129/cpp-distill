@@ -35,6 +35,52 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   - CI artifacts downloaded to the session scratchpad, and temporary remote
     branches such as `sweep/*` after their run.
 
+## 2026-12-30: opt-in timing trace (PR K)
+
+Uncommitted changes add `--timings FILE` and the `DISTILL_TIMINGS` default
+(the flag wins). A thread-safe, run-owned tracer captures steady-clock intervals
+for every step/current-step change, actual process invocation and main-process
+inline/comparison/resolution/configuration/render/retention phase. Timing ids
+follow process records through buffered attempts and rollback snapshots; final
+consumption marks retained records, leaving abandoned attempts discarded.
+Condition-worker children also follow their caller's snapshot despite having no
+report process record. Reused probes produce no execution event.
+
+Pruning workers receive an extra trailing `--timings <input>.timings` pair only
+when enabled. Worker scopes cover setup, ParseAST, extraction/constexpr analyses,
+the second pass, cache lookup/store and serialization. The parent reads the
+private sidecar before temporary cleanup, adding worker offsets to the actual
+parent-recorded invocation start. Timing data is outside serialized models,
+cache identities and reports; reports may show the additional worker argv.
+The CLI reuses its alias check for input/output/report protection and writes
+JSONL after all publication and diagnostics, including failures. Trace I/O is
+best effort and preserves the exit status. `docs/options.md` documents the
+format and `python3 docs/timings.py FILE` prints grouped step wall spans and
+overlap (including discarded children).
+
+Verification: seven focused timing tests passed with the fake runner and the
+real CLI linked to test-only Clang stubs. Coverage includes disabled argv,
+records/report/progress/artifact equivalence, cache/no-cache worker argv,
+accepted/discarded speculative analysis and rendering, actual execution times,
+timeouts/exceptions, malformed/missing sidecars, concurrent phases, escaping,
+failed/successful CLI publication, environment precedence, unwritable paths and
+normalized/hard-link/symlink aliases. The requested LLVM-free Release configure
+and `cmake --build /home/agent/.cache/distill-build/prk -j3` succeeded;
+`ctest --timeout 600 -j2` passed all 16 entries (205.15 seconds, zero failures).
+A separate JSON parser/timeline smoke check passed with the real CLI and Clang
+stubs in merge-only and no-prune modes: artifacts/statuses matched untimed
+runs, condition-worker events were retained, and the timeline printed correctly.
+`git diff --check` passed. The build directory
+`/home/agent/.cache/distill-build/prk`, its smoke fixtures, and generated
+`ci/library/__pycache__` and `ci/extensions/__pycache__` bytecode were deleted
+by exact path. Only the new timing sources, tests and documentation are
+untracked; no local verification or cleanup remains pending.
+
+The `src/clang` changes are unbuilt here: LLVM is unavailable and was neither
+built nor downloaded. Next maintainer step: review the uncommitted diff and let
+CI build the worker and run the real Clang/worker suites, including timed cache
+hits and second-pass extraction. No commit was made.
+
 ## 2026-12-30: faster pruning-worker analyses (PR G)
 
 Uncommitted changes in `src/clang/constexpr_arms.cpp`, its header and

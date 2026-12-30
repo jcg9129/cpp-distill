@@ -21,6 +21,7 @@ bool standardProvenanceCommand(const CompileCommand&, const std::vector<std::str
 // True when an environment variable could change GCC's include search.
 bool standardProvenanceEnvironment();
 struct PruneWorkerOptions {
+  bool timings = false;
   std::filesystem::path executable, temporaryRoot;
   std::optional<std::filesystem::path> cacheDirectory;
   std::function<void(std::string)> cacheStatus;

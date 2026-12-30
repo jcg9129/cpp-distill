@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -28,9 +29,10 @@ template<class T> T take(Result<T> r) { if (!r.ok()) throw r.error(); return std
 // and Windows alike, with no fork of a process that has initialized LLVM.
 class WorkerEvaluator final : public ConditionEvaluator {
   std::filesystem::path executable_;
+  Timings* timings_;
   TemporaryDirectory work_{".distill-worker-"};
 public:
-  explicit WorkerEvaluator(std::filesystem::path executable) : executable_(std::move(executable)) {}
+  explicit WorkerEvaluator(std::filesystem::path executable, Timings* timings) : executable_(std::move(executable)), timings_(timings) {}
   Result<bool> evaluate(const ConditionInput& in) override {
     static std::atomic<unsigned> sequence{0};
     struct Input {
@@ -52,7 +54,14 @@ public:
       spec.timeout = std::min(spec.timeout, std::chrono::duration_cast<std::chrono::milliseconds>(*in.deadline - std::chrono::steady_clock::now()));
       if (spec.timeout.count() <= 0) return Error{"condition deadline exceeded"};
     }
+    TimingProcess event(timings_,spec,timings_ ? timings_->currentStep() : std::string{},conditionTimingSpeculative);
+    if (timings_) {
+      if (conditionTimingRecords) {
+        try { conditionTimingRecords->push_back(event.id()); } catch (...) {}
+      } else timings_->retain(event.id());
+    }
     auto r = runProcess(spec);
+    event.finish(r);
     if (!r.ok()) return r.error();
     if (r.value().timedOut || r.value().exitCode || r.value().signal || r.value().stdoutTruncated || r.value().stderrTruncated)
       return Error{"Clang worker failed or reached a limit"};
@@ -89,16 +98,59 @@ void publish(const std::filesystem::path& file, std::string_view bytes) {
   std::filesystem::rename(temp,absolute);
 #endif
 }
-int run(const std::vector<std::string>& args) {
-  if ((args.size() == 3 || (args.size() == 5 && args[3] == "--cache-dir")) && args[1] == "--internal-prune") {
-    const auto directory = args.size() == 5 ? std::optional{pathFromUtf8(args[4])} : std::nullopt;
-    return take(runPruningWorker(pathFromUtf8(args[2]),directory)) ? 0 : 1;
+struct TraceFile {
+  Timings::Clock::time_point origin = Timings::Clock::now();
+  std::optional<std::filesystem::path> file;
+  std::unique_ptr<Timings> trace;
+  ~TraceFile() {
+    if (file && (!trace || !trace->write(*file))) std::cerr << "distill: warning: cannot write timings file\n";
+  }
+};
+int run(const std::vector<std::string>& args, TraceFile& traceFile) {
+  if (args.size() >= 3 && args[1] == "--internal-prune") {
+    std::optional<std::filesystem::path> directory, timings;
+    std::size_t next = 3;
+    if (next + 1 < args.size() && args[next] == "--cache-dir") { directory = pathFromUtf8(args[next+1]); next += 2; }
+    if (next + 1 < args.size() && args[next] == "--timings") { timings = pathFromUtf8(args[next+1]); next += 2; }
+    if (next != args.size()) throw Error{"invalid worker arguments"};
+    return take(runPruningWorker(pathFromUtf8(args[2]),directory,false,timings)) ? 0 : 1;
   }
   if (args.size() == 3 && args[1] == "--internal-condition") return worker(args[2]);
   auto parsed = take(parseDistillOptions({args.begin() + 1, args.end()}));
   if (parsed.help) { std::cout << distillHelp(); return 0; }
   if (parsed.version) { std::cout << distillVersion(); return 0; }
   if (parsed.judgeProbe || parsed.judgeCheck) return runJudgeDiagnostic(parsed);
+  const auto cwd = std::filesystem::current_path();
+  // Prevent output/report aliases from overwriting input or one another.
+  auto same = [&](const std::string& a, const std::filesystem::path& b) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(cwd / pathFromUtf8(a), cwd / b, ec) && !ec) return true;
+    return std::filesystem::weakly_canonical(cwd / pathFromUtf8(a)) == std::filesystem::weakly_canonical(cwd / b);
+  };
+  if (parsed.timings) {
+    auto alias = [&](const std::filesystem::path& path) {
+      try { return same(*parsed.timings,path); }
+      catch (const std::filesystem::filesystem_error&) {
+        // An inaccessible/non-directory trace parent is a best-effort write
+        // failure, not a reason to change the distillation's exit status.
+        return (cwd / pathFromUtf8(*parsed.timings)).lexically_normal() == (cwd / path).lexically_normal();
+      }
+    };
+    bool inputAlias = false;
+    auto commandForAlias = parseCompileCommand(parsed.compile,cwd);
+    if (commandForAlias.ok()) inputAlias = alias(commandForAlias.value().source);
+    else for (const auto& word : parsed.compile) {
+      const auto path = pathFromUtf8(word);
+      const auto ext = pathToUtf8(path.extension());
+      if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c++" || ext == ".C")
+        inputAlias = inputAlias || alias(path);
+    }
+    if (inputAlias || (parsed.output && alias(pathFromUtf8(*parsed.output))) ||
+        (parsed.report && alias(pathFromUtf8(*parsed.report))))
+      throw Error{"timings must differ from the input, output and report"};
+    traceFile.file = pathFromUtf8(*parsed.timings);
+    try { traceFile.trace = std::make_unique<Timings>(traceFile.origin); } catch (...) {}
+  }
   std::optional<Profile> profile;
   if (parsed.judge) {
     ProfileLookup lookup;
@@ -114,17 +166,11 @@ int run(const std::vector<std::string>& args) {
     std::cerr << profileSelectionLine(*profile);
     std::cerr << profileStalenessNote(*profile);
   }
-  const auto cwd = std::filesystem::current_path();
   const auto command = take(parseCompileCommand(parsed.compile, cwd));
-  // Prevent output/report aliases from overwriting input or one another.
-  auto same = [&](const std::string& a, const std::filesystem::path& b) {
-    std::error_code ec;
-    if (std::filesystem::equivalent(cwd / pathFromUtf8(a), cwd / b, ec) && !ec) return true;
-    return std::filesystem::weakly_canonical(cwd / pathFromUtf8(a)) == std::filesystem::weakly_canonical(cwd / b);
-  };
   if ((parsed.output && same(*parsed.output, command.source)) || (parsed.report && same(*parsed.report, command.source)) ||
       (parsed.output && parsed.report && same(*parsed.output, pathFromUtf8(*parsed.report)))) throw Error{"output/report must differ from the input and one another"};
   DistillOptions options; options.profile = profile ? &*profile : nullptr;
+  options.timings = traceFile.trace.get();
   options.compilerExplicit = parsed.compilerExplicit; options.strict = parsed.strict;
   options.noPrune = parsed.noPrune; options.stripComments = parsed.stripComments; options.keep = parsed.keep;
   options.mergeOnly = parsed.mergeOnly;
@@ -150,7 +196,7 @@ int run(const std::vector<std::string>& args) {
   auto executable = runningExecutable();
   if (!executable.ok()) executable = resolveExecutable(pathFromUtf8(args[0]), cwd);
   options.pruningWorker = take(std::move(executable));
-  WorkerEvaluator evaluator(options.pruningWorker);
+  WorkerEvaluator evaluator(options.pruningWorker,options.timings);
   auto result = take(distillProgram(command, options, evaluator));
   if (parsed.report) publish(pathFromUtf8(*parsed.report), result.report);
   std::cerr << result.diagnostic;
@@ -161,7 +207,8 @@ int run(const std::vector<std::string>& args) {
   std::cerr << result.resultLine << '\n'; return result.exitCode;
 }
 int entry(const std::vector<std::string>& args) {
-  try { return run(args); }
+  TraceFile traceFile;
+  try { return run(args,traceFile); }
   catch (const Error& e) { std::cerr << "distill: " << e.message << '\n'; return 1; }
   catch (const std::exception& e) { std::cerr << "distill: " << e.what() << '\n'; return 1; }
 }

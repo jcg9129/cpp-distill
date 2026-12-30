@@ -14,10 +14,13 @@ int fail(const std::string& message) {
   return 1;
 }
 int run(const std::vector<std::string>& args) try {
-  if ((args.size() != 3 && args.size() != 5) || args[1] != "--internal-prune" ||
-      (args.size() == 5 && args[3] != "--cache-dir")) return fail("expected --internal-prune <input> [--cache-dir <dir>]");
-  const auto directory = args.size() == 5 ? std::optional{distill::pathFromUtf8(args[4])} : std::nullopt;
-  auto result = distill::runPruningWorker(distill::pathFromUtf8(args[2]),directory,true);
+  if (args.size() < 3 || args[1] != "--internal-prune") return fail("expected --internal-prune <input> [--cache-dir <dir>] [--timings <file>]");
+  std::optional<std::filesystem::path> directory, timings;
+  std::size_t next = 3;
+  if (next + 1 < args.size() && args[next] == "--cache-dir") { directory = distill::pathFromUtf8(args[next+1]); next += 2; }
+  if (next + 1 < args.size() && args[next] == "--timings") { timings = distill::pathFromUtf8(args[next+1]); next += 2; }
+  if (next != args.size()) return fail("invalid worker arguments");
+  auto result = distill::runPruningWorker(distill::pathFromUtf8(args[2]),directory,true,timings);
   return result.ok() ? 0 : fail(result.error().message);
 } catch (const distill::Error& e) { return fail(e.message); }
 catch (const std::exception& e) { return fail(e.what()); }
