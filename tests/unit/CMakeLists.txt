@@ -32,12 +32,15 @@ add_dependencies(distill_unit_tests distill_test_helper)
 # binary without filters runs the complete selection for the current platform.
 add_test(NAME unit COMMAND distill_unit_tests
   --exclude-filter pipeline_jobs_ --exclude-filter pipeline_verify_final_)
-add_test(NAME unit_jobs COMMAND distill_unit_tests --filter pipeline_jobs_)
+add_test(NAME unit_jobs COMMAND distill_unit_tests --filter pipeline_jobs_ --exclude-filter pipeline_jobs_matrix_)
+add_test(NAME unit_jobs_matrix_raw_flat COMMAND distill_unit_tests --filter pipeline_jobs_matrix_raw_flat_)
+add_test(NAME unit_jobs_matrix_rendering COMMAND distill_unit_tests --filter pipeline_jobs_matrix_rendering_)
 add_test(NAME unit_verify_final COMMAND distill_unit_tests --filter pipeline_verify_final_)
 set_tests_properties(unit unit_jobs unit_verify_final PROPERTIES TIMEOUT 240)
 # The raw/flat/rendering fault matrix covers four job counts and both rendering
-# options with all/final verification, using real compiler builds.
-set_tests_properties(unit_jobs PROPERTIES TIMEOUT 600)
+# options with all/final verification, using real compiler builds. It is split
+# in two entries so ctest -j runs the halves concurrently.
+set_tests_properties(unit_jobs_matrix_raw_flat unit_jobs_matrix_rendering PROPERTIES TIMEOUT 300)
 # Replace the baseline object in these test binaries with a synthetic baseline
 # emitted by the real merger/embedder. The committed matrix data stays untouched.
 set(member_fixture "${CMAKE_CURRENT_BINARY_DIR}/embedded_members.cpp")

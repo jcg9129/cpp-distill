@@ -2865,7 +2865,10 @@ overlap selection also passed (3 tests). Complete `ctest --timeout 600 -j2`
 passed **11/11** entries: `unit`, `unit_jobs`, `unit_verify_final`,
 `embedded_members`, `library_macros`, `portable_traits_generator`, `inline_cases`,
 `resolve_cases`, `pipeline_cases`, `checker_models`, `caide_assertion_tokens`.
-The enlarged real-compiler `unit_jobs` matrix has a 600-second CTest budget.
+The enlarged real-compiler fault matrix (640 pipeline runs) is split into the
+`unit_jobs_matrix_raw_flat` and `unit_jobs_matrix_rendering` entries, 300 seconds
+each, so `ctest -j2` runs them concurrently; the CI unit job limit is 15 minutes,
+since a cold compiler cache build alone took 6.5 of the previous 10.
 LLVM SDK tests were not run; no SDK was downloaded.
 
 The temporary build directory `$HOME/.cache/distill-build/prc-2423195` and

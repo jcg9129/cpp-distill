@@ -1103,16 +1103,11 @@ TEST(pipeline_jobs_global_bound_and_baseline_raw_overlap) {
 }
 
 // These runs have no samples, so raw/flat builds can overlap successor work.
-TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
-  for (const auto* fault : {"", "raw-build", "flat-build", "disabled", "render",
-       "raw-build-and-flat-preprocess", "raw-build-timeout", "flat-build-timeout",
-       "raw-build-cap", "flat-build-cap", "raw-build-throw", "flat-build-throw",
-       "raw-build-no-output", "flat-build-no-output", "pruned-build", "pruned-build-timeout", "pruned-build-cap",
-       "unmarked-build", "compact-build", "shortened-build",
-       "unmarked-build-timeout", "compact-build-timeout", "shortened-build-timeout",
-       "unmarked-build-cap", "compact-build-cap", "shortened-build-cap",
-       "unmarked-preprocess", "compact-preprocess", "rendering-builds", "compact-and-shortened-build",
-       "rendering-timeouts", "rendering-caps"})
+// The serial-equivalence fault matrix: every fault x rendering option x
+// verification mode, compared against --jobs 1 at 2, 3, 4 and 8 jobs. Split in
+// two tests (raw/flat and rendering faults) that ctest runs in parallel.
+static void checkGatesMatchSerial(std::initializer_list<const char*> faults) {
+  for (const auto* fault : faults)
     for (const bool shorten : {false,true}) for (const bool verifyFinal : {false,true}) {
     Fixture f("// comment\nint unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
     f.options.samples.clear(); f.options.shortenNames = shorten; f.options.compactWhitespace = !shorten;
@@ -1178,6 +1173,23 @@ TEST(pipeline_jobs_raw_and_flat_gates_match_serial) {
       }
     }
   }
+}
+
+
+TEST(pipeline_jobs_matrix_raw_flat_gates_match_serial) {
+  checkGatesMatchSerial({"", "raw-build", "flat-build", "disabled", "render",
+       "raw-build-and-flat-preprocess", "raw-build-timeout", "flat-build-timeout",
+       "raw-build-cap", "flat-build-cap", "raw-build-throw", "flat-build-throw",
+       "raw-build-no-output", "flat-build-no-output"});
+}
+
+TEST(pipeline_jobs_matrix_rendering_gates_match_serial) {
+  checkGatesMatchSerial({"pruned-build", "pruned-build-timeout", "pruned-build-cap",
+       "unmarked-build", "compact-build", "shortened-build",
+       "unmarked-build-timeout", "compact-build-timeout", "shortened-build-timeout",
+       "unmarked-build-cap", "compact-build-cap", "shortened-build-cap",
+       "unmarked-preprocess", "compact-preprocess", "rendering-builds", "compact-and-shortened-build",
+       "rendering-timeouts", "rendering-caps"});
 }
 
 TEST(pipeline_jobs_flat_failure_precedes_pruning_keep_error) {
