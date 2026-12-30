@@ -685,7 +685,10 @@ public:
               const auto& words = line.directive->tokens;
               bool safe = false;
               if (!words.empty()) {
-                safe = words[0].text == "once" || words[0].text == "pack" || words[0].text == "message";
+                // push_macro/pop_macro only save and restore macro-table entries; Clang's
+                // predefines use them (e.g. around __GCC_DESTRUCTIVE_SIZE).
+                safe = words[0].text == "once" || words[0].text == "pack" || words[0].text == "message" ||
+                    words[0].text == "push_macro" || words[0].text == "pop_macro";
                 if (words.size() >= 2 && (words[0].text == "GCC" || words[0].text == "clang")) {
                   const auto& name = words[1].text;
                   safe = name == "diagnostic" || name == "system_header" || name == "dependency" || name == "poison";
