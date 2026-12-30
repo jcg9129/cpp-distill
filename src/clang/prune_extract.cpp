@@ -704,7 +704,17 @@ public:
         }
         const auto offset = e.sm.getFileOffset(loc);
         if (std::none_of(it->second.begin(),it->second.end(),[&](auto r) { return r.begin <= offset && offset < r.end; }))
-          cacheRefuse("unaudited pragma at " + loc.printToString(e.sm));
+        {
+          // Quote the directive: predefines and generated buffers have no file to inspect.
+          bool invalid = false;
+          const auto text = e.sm.getBufferData(file,&invalid);
+          std::string line;
+          if (!invalid && offset < text.size()) {
+            const auto stop = text.find('\n',offset);
+            line = std::string(text.substr(offset,std::min<std::size_t>(stop == llvm::StringRef::npos ? text.size() - offset : stop - offset,160)));
+          }
+          cacheRefuse("unaudited pragma at " + loc.printToString(e.sm) + ": " + line);
+        }
       }
     }
     // The core audits literal #pragma directives. An operator-generated pragma
