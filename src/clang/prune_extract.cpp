@@ -23,6 +23,7 @@
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/MacroArgs.h"
 #include "clang/Lex/PPCallbacks.h"
+#include "llvm/ADT/DenseSet.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Parse/ParseAST.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -714,6 +715,9 @@ public:
     if (!(e.model.assumeLibrarySpelledMembers || (e.model.shortenNames && e.model.assumeLibrarySpelledNames))) return;
     e.model.libraryMemberNames = expandedLibraryMemberNames;
     for (auto name : embeddedLibraryData().memberNames) e.model.libraryMemberNames.emplace(name);
+    // IdentifierInfo is unique per spelling: insert each distinct name once
+    // instead of allocating a string for every token of every system header.
+    llvm::DenseSet<const IdentifierInfo*> seen;
     for (const auto& [key,file] : headerFiles) {
       (void)key;
       bool invalid = false; const auto buffer = e.sm.getBufferData(file,&invalid);
@@ -730,7 +734,7 @@ public:
         if (token.is(tok::raw_identifier)) {
           // Decode escaped identifiers and line splices just as the parser does.
           const auto* info = e.compiler.getPreprocessor().LookUpIdentifierInfo(token);
-          if (info) e.model.libraryMemberNames.insert(info->getName().str());
+          if (info) { if (seen.insert(info).second) e.model.libraryMemberNames.insert(info->getName().str()); }
           else e.model.memberDisabledReasons.push_back("unreadable identifier in system header: " + e.sm.getFilename(loc).str());
         }
         if (token.is(tok::unknown)) e.model.memberDisabledReasons.push_back("unrecognized token in system header: " + e.sm.getFilename(loc).str());
