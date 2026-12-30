@@ -4,8 +4,11 @@ target_link_libraries(distill_test_helper PRIVATE distill_core)
 if(WIN32)
   target_compile_definitions(distill_test_helper PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
-add_executable(distill_unit_tests main.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp option_model_test.cpp native_gate_test.cpp prune_test.cpp portable_traits_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
+add_executable(distill_unit_tests main.cpp command_test.cpp process_test.cpp probe_test.cpp lex_test.cpp names_test.cpp inline_test.cpp profile_test.cpp judge_probe_test.cpp resolve_test.cpp validate_test.cpp preprocess_test.cpp option_model_test.cpp native_gate_test.cpp prune_test.cpp portable_traits_test.cpp render_test.cpp shorten_names_test.cpp pipeline_test.cpp)
 target_link_libraries(distill_unit_tests PRIVATE distill_core distill_test_evaluate)
+add_executable(distill_preprocess_bench EXCLUDE_FROM_ALL preprocess_bench.cpp)
+target_include_directories(distill_preprocess_bench PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")
+target_link_libraries(distill_preprocess_bench PRIVATE distill_core)
 # Both Linux entries in ci.yml (posix_spawn and fork) run the full equivalence
 # matrices. Other platforms keep representative success, failure and fallback
 # cases. The override also lets Linux developers measure that smaller selection.
