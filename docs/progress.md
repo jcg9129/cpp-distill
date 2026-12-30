@@ -35,6 +35,42 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   - CI artifacts downloaded to the session scratchpad, and temporary remote
     branches such as `sweep/*` after their run.
 
+## 2026-12-30: faster pruning-worker analyses (PR G)
+
+Uncommitted changes in `src/clang/constexpr_arms.cpp`, its header and
+`src/clang/prune_extract.cpp` share the closed system-evaluation membership
+sets between the consecutive D3g/D3i and D3j analyses. The graph reads only
+existing AST nodes, SourceManager locations and dialect-derived opaque trait
+names. Intervening pruning decisions and target-equal flags are not graph
+inputs. Its builder's opaque-trait memo is private to the originating Analysis;
+consumers retain separate visitors, discovery/proof caches and diagnostics.
+The cache is lazy and local to the combined call, ending before dependency
+extraction and constructor probes. D3h builds independently; the second
+extraction pass starts with a new AST and cache. No new Clang APIs are used.
+
+Pointer membership guards and lookup-only trait/provenance memo tables now
+use hash containers. The system-evaluation graph's unordered closure still
+computes the same least fixed point and exports only membership. Ordered
+source-range lookups, proof/trace containers and explicit discovery/work
+vectors retain their previous ordering. No pruning classifiers or decisions
+were removed or weakened; compiler teardown is unchanged.
+
+Verified on 2026-12-30: LLVM-free CMake/Ninja Release configuration/build
+(`-j3`), the complete absolute-path `distill_unit_tests` run (450 passed, zero
+failed, three platform skips), and `git diff --check`. The initial relative
+`./tests/unit/distill_unit_tests` invocation produced one unchanged helper-path
+assertion because argv[0] retained `/./`; the absolute-path rerun passed.
+`ctest --timeout 600 -j2` passed all 13 entries (229.80 seconds). The build
+folder `/home/agent/.cache/distill-build/prg`, test logs and generated Python
+bytecode were deleted by exact path after verification. No untracked files
+remain and no commit was made.
+
+The maintainer must compile all Clang sources, run `pipeline_pruning`,
+`pipeline_clang` and the caide suites, and compare old/new release-worker model
+bytes across all atl examples. LLVM is unavailable on this VM and must not be
+built or downloaded. Next step: review the uncommitted diff, then run those
+maintainer checks; no local checks are pending. Keep the changes uncommitted.
+
 ## 2026-12-30: reuse identical compiler probes within one run (PR D)
 
 Uncommitted changes add a Pipeline-owned, success-only parsed probe cache keyed

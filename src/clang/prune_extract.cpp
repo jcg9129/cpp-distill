@@ -1730,10 +1730,9 @@ public:
       e.partitionMembers();
     }
     e.normalizeRanges();
-    analyzeConstexprArms(e.model,e.compiler,e.macroInvocations);
     // D3j needs no constraint probes and adds no text: decide before
     // dependency extraction, which then skips the removed guide text.
-    analyzeArityDeadGuides(e.model,e.compiler,e.macroInvocations);
+    analyzeConstexprArmsAndGuides(e.model,e.compiler,e.macroInvocations);
     subsumeEdits(e.model);
     // Namespaces, redeclarations, overloads and template identities share retention.
     std::map<std::pair<const DeclContext*,std::string>,FamilyId> overloads;
