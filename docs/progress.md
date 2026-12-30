@@ -71,6 +71,67 @@ bytes across all atl examples. LLVM is unavailable on this VM and must not be
 built or downloaded. Next step: review the uncommitted diff, then run those
 maintainer checks; no local checks are pending. Keep the changes uncommitted.
 
+## 2026-12-30: start pruning analysis alongside flat comparison (PR I)
+
+Uncommitted changes start attempt 0 at entry to `checkFlat` when speculation is
+allowed, at least three jobs are configured, and two process slots remain.
+Analysis reserves one slot; flat comparison/build uses the other slots after
+baseline/raw reservations. Two jobs retain the previous start alongside flat's
+build; one job retains serial execution. `analyzePruning` shares all preparation,
+option flags, native-gate policy and extraction with the serial/retry paths.
+Its captured configuration, raw source, published resolution, profile and keep
+names cannot change before pruning after successful flat checks. Demotion
+publishes its replacement resolution before analysis starts.
+
+The attempt owns its model, process records, diagnostic and exception. Only
+`prune()` consumes them, at the serial analysis step after flat records; progress
+also remains in serial order. Flat rejection or any abandoned run awaits the
+attempt and discards its effects. Native/worker RAII directories disappear
+before gate cleanup, preserving baseline > raw > flat failure precedence and
+kept-work contents. Non-standard worker exceptions also respect flat failure.
+The retry without A16/A18/A19/D3j is serial.
+
+Consumption charges only analysis work against the fresh step budget, excluding
+predecessor/slot waits and idle result time. Expired or millisecond-clipped
+attempts, and attempts that cannot fit the fresh remaining budget, are discarded
+and repeated serially there. A reported timeout that fits that budget is retained,
+including a one-shot fault. Native preprocessing and the worker still share one
+analysis deadline. The pruning model and `--jobs 1` path are unchanged.
+
+New matrix/deadline tests cover early overlap and the global process bound,
+flat preprocessing/comparison/build failures, raw/baseline precedence, worker
+failure/error/exception/timeout/caps (including one-shot timeouts), native gate
+failures and deadlines, unknown exceptions and cleanup, option/keep propagation,
+demotion and both retry outcomes. Native tests use a synthetic audited x86 GCC
+probe identity so the native process path runs on ARM too. Comparisons normalize
+temporary directory names and the actual launch-time `timeout_ms` echoed in
+worker failure context, as process launch timeouts already vary by scheduling;
+records retain their effective launch specs and deadline tests check fresh/shared
+budgets explicitly. Long tests have matrix/deadline names and a separate CTest
+analysis matrix entry, keeping `unit_jobs` fast.
+
+Verified on 2026-12-30 with the LLVM-free configuration
+`cmake -S . -B /home/agent/.cache/distill-build/pri -G Ninja -DCMAKE_BUILD_TYPE=Release`
+and `cmake --build /home/agent/.cache/distill-build/pri -j3`. The final
+`ctest --output-on-failure --timeout 600 -j2` passed 16/16 entries in 230.89 s:
+468 unit tests passed, zero failed, and three expected platform skips (Windows
+pipe cancellation, macOS close-on-exec, and the shipped x86-64 QOJ identity).
+The first full run also passed 16/16 before the final one-shot/unknown-exception
+additions. All ten new tests passed three additional focused runs each
+(`--filter pipeline_jobs_matrix_analysis_` and
+`--filter pipeline_jobs_deadline_analysis_`): 30/30 results, zero failed checks,
+zero skips. `git diff --check` passed.
+
+No LLVM was built or downloaded; LLVM-backed worker/CLI extraction, real-worker
+performance, and other-platform builds remain unverified. The requested build
+directory `/home/agent/.cache/distill-build/pri` and eight generated Python
+bytecode files under `ci/library/__pycache__` and `ci/extensions/__pycache__`
+were removed by exact path after verification. No commit was made and no
+untracked files remain. The next step is reviewing the uncommitted changes in
+`src/core/pipeline/pipeline.cpp`, `tests/unit/pipeline_test.cpp`,
+`tests/unit/CMakeLists.txt`, and the three updated docs; no local checks are
+pending.
+
 ## 2026-12-30: reuse identical compiler probes within one run (PR D)
 
 Uncommitted changes add a Pipeline-owned, success-only parsed probe cache keyed

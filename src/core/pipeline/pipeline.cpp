@@ -103,13 +103,23 @@ struct Pipeline {
     Clock::duration work{};
   };
   std::optional<PreparedShortening> preparedShortening;
+  struct PreparedAnalysis {
+    std::optional<PruningModel> model;
+    std::exception_ptr error;
+    std::vector<ProcessRecord> processes;
+    std::string diagnostic;
+    Clock::duration work{};
+    bool deadlineSensitive = false;
+  };
+  std::future<PreparedAnalysis> analysisTask;
+  std::optional<PreparedAnalysis> preparedAnalysis;
   unsigned renderingJobs() const {
     return unsigned(std::count_if(renderingBuilds.begin(),renderingBuilds.end(),
         [](const auto& b) { return b.build.valid(); }));
   }
   std::optional<Error> baselineFailure, rawFailure;
   unsigned availableJobs() const {
-    return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid()) - renderingJobs();
+    return options.jobs - unsigned(baselineGate.build.valid()) - unsigned(rawGate.build.valid()) - unsigned(flatGate.build.valid()) - renderingJobs() - unsigned(analysisTask.valid());
   }
   bool speculate(const Configuration& c) const {
     return options.jobs > 1 && options.samples.empty() && independentCompilerCommand(command) && independentCompilerCommand(c.command);
@@ -265,10 +275,17 @@ struct Pipeline {
     if (!std::filesystem::is_regular_file(program)) throw Error{"compiler did not produce an executable for " + pathToUtf8(file)};
     return program;
   }
-  // Joining a speculative rendering frees a slot without publishing its
-  // outcome. Only build(), reached in serial check order, consumes the record.
+  // Joining speculative work frees a slot without publishing its outcome.
+  // Only its serial consumption point publishes the buffered records.
   Clock::duration renderingSlot() {
     if (availableJobs()) return {};
+    if (analysisTask.valid()) {
+      const auto wait = Clock::now();
+      preparedAnalysis = analysisTask.get();
+      const auto elapsed = Clock::now() - wait;
+      deadline += elapsed;
+      return elapsed;
+    }
     for (auto& pending : renderingBuilds) if (pending.build.valid()) {
       const auto wait = Clock::now();
       pending.finished = pending.build.get();
@@ -428,8 +445,9 @@ struct Pipeline {
     }
     auto built = finishBuild(baselineGate);
     if (built.ok()) return;
+    discardAnalysis();
     // Reap every descendant before cleanup, without restoring a newer snapshot
-    // over the baseline failure. Analysis workers have returned before a join.
+    // over the baseline failure. Analysis has been awaited above.
     if (rawGate.build.valid()) rawGate.build.get();
     if (flatGate.build.valid()) flatGate.build.get();
     discardRenderings();
@@ -452,6 +470,7 @@ struct Pipeline {
     finishBaseline();
     auto built = finishBuild(rawGate);
     if (!built.ok()) {
+      discardAnalysis();
       // Reap successors before cleanup: a compiler may still be writing files.
       if (flatGate.build.valid()) flatGate.build.get();
       flatGate.before.reset(); flatGate.progress.clear();
@@ -475,6 +494,7 @@ struct Pipeline {
     deadline += Clock::now() - wait;
     auto built = finishBuild(flatGate);
     if (built.ok()) return true;
+    discardAnalysis();
     result.checks.push_back({"flat",built.error().message,flatGate.configuration,flatGate.satisfied});
     result.diagnostic += "flat rejected: " + built.error().message + "; using raw\n";
     flatConfiguration.reset();
@@ -515,6 +535,110 @@ struct Pipeline {
     take(renderingInvariant(m,nullptr,rendered.provenance.text));
     return std::move(rendered.provenance);
   }
+  // Shared by the speculative first attempt and both serial rungs. No model
+  // inputs, native-gate policy or worker protocol depend on the scheduling mode.
+  PruningModel analyzePruning(const Configuration& c, const InlineResult& raw, const ResolveResult& resolution,
+                              bool withoutA16A18A19, Clock::time_point& phaseDeadline,
+                              const std::function<void()>& slot, const ProcessRunner& runWorker,
+                              const ProcessRunner& runNative, std::string& diagnostic) {
+    auto m = take(preparePruning(c,raw,resolution,options.profile,options.keep));
+    m.shortenNames = options.shortenNames;
+    m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
+    m.assumeInstantiationEffects = options.assumeInstantiationEffects;
+    m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
+    m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16A18A19;
+    // The second rung also disables D3j, which has no tripwire.
+    m.assumeArityDeadGuides = options.assumeArityDeadGuides && !withoutA16A18A19;
+    m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16A18A19;
+    m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16A18A19;
+    m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
+    m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
+    m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
+    slot();
+    PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.timeout = options.stepTimeout; worker.deadline = phaseDeadline;
+    worker.runner = runWorker;
+    auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
+    nativeOptions.runner = runNative;
+    const auto nativeStatus = applyNativeGate(m,c,options.profile,nativeOptions);
+    if (!nativeStatus.empty()) diagnostic += nativeStatus + '\n';
+    if (worker.executable.empty()) m.disabledReasons.push_back("pruning worker executable unavailable");
+    else m = take(extractPruning(m,worker));
+    return m;
+  }
+  bool startAnalysis(const Configuration& c, const InlineResult& raw) {
+    // At least three jobs: raw may still own one (baseline owns another at
+    // jobs >= 4). Reserve one for analysis only when availableJobs() leaves a
+    // second slot for flat comparison/build. Preprocessing batches then use
+    // only the remaining slots, just like rendering builds.
+    if (!speculate(c) || options.jobs < 3 || availableJobs() < 2 ||
+        (options.noPrune && options.keep.empty())) return false;
+    // These are exactly prune()'s attempt-0 inputs: a passing checkFlat assigns
+    // flatConfiguration = c; raw is immutable; the first satisfying candidate
+    // is authoritative and no later publish() can change resolution. On the
+    // demotion path publish() replaces resolution BEFORE checkFlat is called.
+    // Profile, keep and all option-derived m.* flags are constant for this run.
+    // Capture the data, never mutable result/currentStep/deadline. Native and
+    // worker files live in their own RAII temporary directories under work.
+    analysisTask = std::async(std::launch::async,[this,c,raw,resolution = result.resolution] {
+      PreparedAnalysis prepared;
+      const auto started = Clock::now();
+      auto phaseDeadline = started + options.stepTimeout;
+      auto runWorker = [&](const ProcessSpec& spec) -> Result<ProcessResult> {
+        prepared.processes.push_back({"pruning analysis",spec});
+        // Preserve reported failures/timeouts, including one-shot injected
+        // faults. Only an exhausted budget requires a serial repetition below.
+        return runner(spec);
+      };
+      auto runNative = [&](const ProcessSpec& input) -> Result<ProcessResult> {
+        auto spec = input;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(phaseDeadline - Clock::now());
+        if (left.count() <= 0) return Error{"pruning analysis: step deadline exceeded in " + pathToUtf8(spec.cwd)};
+        spec.timeout = std::min(spec.timeout,left);
+        spec.maxOutputBytes = std::min(spec.maxOutputBytes,options.maxPreprocessOutput);
+        return checkedProcess(processTask([&] { return runWorker(spec); }),spec,phaseDeadline,"pruning analysis");
+      };
+      try {
+        prepared.model = analyzePruning(c,raw,resolution,false,phaseDeadline,[] {},runWorker,runNative,prepared.diagnostic);
+      } catch (...) { prepared.error = std::current_exception(); }
+      prepared.work = Clock::now() - started;
+      prepared.deadlineSensitive = std::chrono::duration_cast<std::chrono::milliseconds>(phaseDeadline - Clock::now()).count() <= 0;
+      return prepared;
+    });
+    return true;
+  }
+  void discardAnalysis() {
+    // Await before gate rollback, work-directory cleanup, or unwinding run().
+    // The attempt has no published effects and RAII removes all its files.
+    if (analysisTask.valid()) analysisTask.get();
+    preparedAnalysis.reset();
+  }
+  PruningModel pruningAnalysis(const InlineResult& raw, bool withoutA16A18A19) {
+    if (analysisTask.valid()) {
+      const auto wait = Clock::now();
+      preparedAnalysis = analysisTask.get();
+      deadline += Clock::now() - wait;
+    }
+    if (auto prepared = std::exchange(preparedAnalysis,{})) {
+      // Like speculative renderings, charge launch-to-completion work to the
+      // fresh serial step, excluding predecessor/slot waits and idle result
+      // time. A deadline-sensitive attempt cannot reproduce which native or
+      // worker launch a fresh serial budget permits: discard it and run this
+      // rung serially instead, with the budget step() just established.
+      if (!prepared->deadlineSensitive && prepared->work + std::chrono::milliseconds(1) < deadline - Clock::now()) {
+        deadline -= prepared->work;
+        result.processes.insert(result.processes.end(),prepared->processes.begin(),prepared->processes.end());
+        result.diagnostic += prepared->diagnostic;
+        if (prepared->error) std::rethrow_exception(prepared->error);
+        return std::move(*prepared->model);
+      }
+    }
+    return analyzePruning(*flatConfiguration,raw,result.resolution,withoutA16A18A19,deadline,
+        [this] { renderingSlot(); },
+        [this](const ProcessSpec& spec) -> Result<ProcessResult> {
+          result.processes.push_back({currentStep,spec}); return runner(spec);
+        },[this](const ProcessSpec& spec) { return limited(spec,true,true); },result.diagnostic);
+  }
   void prune(const InlineResult& raw) {
     if (options.noPrune && options.keep.empty()) {
       result.diagnostic += "pruning disabled: --no-prune\n"; return;
@@ -525,31 +649,7 @@ struct Pipeline {
       std::string check = "analysis";
       step("pruning analysis");
       try {
-        auto m = take(preparePruning(*flatConfiguration,raw,result.resolution,options.profile,options.keep));
-        m.shortenNames = options.shortenNames;
-        m.assumeLibrarySpelledNames = options.assumeLibrarySpelledNames;
-        m.assumeInstantiationEffects = options.assumeInstantiationEffects;
-        m.assumeLibrarySpelledMembers = options.assumeLibrarySpelledMembers;
-        m.assumeUninstantiatedBodies = options.assumeUninstantiatedBodies && !withoutA16A18A19;
-        // The second rung also disables D3j, which has no tripwire.
-        m.assumeArityDeadGuides = options.assumeArityDeadGuides && !withoutA16A18A19;
-        m.assumeConstrainedOutMembers = options.assumeConstrainedOutMembers && !withoutA16A18A19;
-        m.assumeDiscardedArms = options.assumeDiscardedArms && !withoutA16A18A19;
-        m.assumeUnspelledFunctions = options.assumeUnspelledFunctions;
-        m.assumeIdempotentStandardHeaders = options.assumeIdempotentStandardHeaders;
-        m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
-        renderingSlot();
-        PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
-        worker.timeout = options.stepTimeout; worker.deadline = deadline;
-        worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
-          result.processes.push_back({currentStep,spec}); return runner(spec);
-        };
-        auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
-        nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
-        const auto nativeStatus = applyNativeGate(m,*flatConfiguration,options.profile,nativeOptions);
-        if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
-        if (worker.executable.empty()) m.disabledReasons.push_back("pruning worker executable unavailable");
-        else m = take(extractPruning(m,worker));
+        auto m = pruningAnalysis(raw,withoutA16A18A19);
         result.pruningModel = std::move(m);
         result.retention = take(computeRetention(*result.pruningModel));
         for (const auto& name : options.keep) {
@@ -592,14 +692,7 @@ struct Pipeline {
         if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
         discardRenderings();
         return;
-      } catch (const std::exception&) {
-        discardRenderings();
-        // Only Error is handled below; a failed flat build still wins, as serially
-        // this analysis would never have run.
-        if (!finishFlat()) return;
-        throw;
-      }
-      catch (const Error& e) {
+      } catch (const Error& e) {
         discardRenderings();
         if (!finishFlat()) return;
         if (e.message.starts_with("--keep ")) throw;
@@ -616,6 +709,12 @@ struct Pipeline {
         }
         result.diagnostic += "pruned rejected: " + e.message + "; using flat\n";
         return;
+      } catch (...) {
+        discardRenderings();
+        // Even a non-standard runner exception cannot hide a failed flat
+        // build: serial execution would never have reached analysis.
+        if (!finishFlat()) return;
+        throw;
       }
     }
   }
@@ -935,6 +1034,9 @@ struct Pipeline {
         auto checkFlat = [&](const Configuration& c, const ResolveResult& observed) {
           step("flat checks");
           try {
+            const auto preparation = Clock::now();
+            // Speculative launch/capture overhead is not flat-check work.
+            if (startAnalysis(c,raw)) deadline += Clock::now() - preparation;
             compare(c, rawPath, false, flatPath, raw);
             if (!options.samples.empty()) runs["original flat configuration"] = execute(c,build(c,command.source,false,"original-flat"));
             // Keep raw authoritative even if flat preprocessing failed first.
@@ -976,8 +1078,12 @@ struct Pipeline {
             }
             result.verification = targetEquivalent(c, options.profile, hostDependent(command)) ? "target" : "local";
           } catch (const Error& e) {
+            discardAnalysis();
             result.checks.push_back({"flat", e.message, c, observed.decisions});
             result.diagnostic += "flat rejected: " + e.message + "; using raw\n";
+          } catch (...) {
+            discardAnalysis();
+            throw;
           }
         };
         bool selected = false;
@@ -1061,9 +1167,10 @@ struct Pipeline {
         finishBaseline();
         if (!finishRaw()) gate = *rawFailure;
       } catch (const Error& baselineError) { gate = baselineError; }
-      if (!gate) { if (flatGate.build.valid()) flatGate.build.wait(); throw; }
+      if (!gate) { discardAnalysis(); if (flatGate.build.valid()) flatGate.build.wait(); throw; }
       fail(*gate);
     }
+    discardAnalysis();
     if (!options.assumeInstantiationEffects && (!result.pruningModel || !result.retention))
       result.diagnostic += "pruning assumption disabled: A11 instantiation-effects (--no-assume=instantiation-effects)\n";
     if (!options.assumeLibrarySpelledMembers && (!result.pruningModel || !result.retention))
