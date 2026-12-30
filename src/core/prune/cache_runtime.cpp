@@ -5,6 +5,7 @@
 #include "core/profile/sha256.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <utility>
@@ -196,8 +197,11 @@ Result<std::string> RuntimeCodeObjects::fileIdentity(const std::string& path) {
   if (!elfSystemPath(name)) return Error{"non-system loaded code object: " + path + " (target: " + name + ")"};
 #endif
   const auto metadata = [&] {
-    return pack({std::to_string(std::filesystem::file_size(file)),
-                 std::to_string(std::filesystem::last_write_time(file).time_since_epoch().count())});
+    // libc++'s file_time_type counts in __int128: convert to nanoseconds explicitly.
+    const auto written = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::filesystem::last_write_time(file).time_since_epoch());
+    return pack({std::to_string(static_cast<unsigned long long>(std::filesystem::file_size(file))),
+                 std::to_string(static_cast<long long>(written.count()))});
   };
   const auto before = metadata();
   if (const auto found = files_.find(name); found != files_.end()) {

@@ -689,6 +689,8 @@ public:
                 if (words.size() >= 2 && (words[0].text == "GCC" || words[0].text == "clang")) {
                   const auto& name = words[1].text;
                   safe = name == "diagnostic" || name == "system_header" || name == "dependency" || name == "poison";
+                  // Loop hints (libstdc++ uses GCC unroll) only annotate statements for code generation.
+                  if (words[0].text == "GCC") safe |= name == "unroll" || name == "ivdep" || name == "novector";
                   if (words[0].text == "GCC") safe |= name == "warning" || name == "error" || name == "optimize" ||
                       name == "target" || name == "visibility" || name == "push_options" || name == "pop_options" || name == "reset_options";
                 }
