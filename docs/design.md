@@ -386,10 +386,17 @@ the raw build with resolution, configuration selection and flat preprocessing
 checks, and the flat build with pruning analysis, retention, rendering and
 invariants. With at least three jobs, flat's build and pruning analysis start
 while raw's build may still run. With two jobs, raw is joined before the flat
-build to leave a slot for analysis. Raw is joined before consuming flat's outcome;
-flat is joined before launching the pruned build or publishing an analysis
-fallback. A raw failure first reaps flat, then removes all speculative work files,
-so even the kept-work listing matches serial execution.
+build to leave a slot for analysis. With at least four jobs, baseline also stays
+unjoined through resolution, configuration selection, flat checks and pruning
+analysis/retention/rendering. Baseline, raw, flat and the pruning worker can then
+occupy four slots together; two or three jobs keep the earlier baseline join
+before resolution. Baseline is joined before consuming raw's outcome, raw is
+joined before consuming flat's outcome, and flat is joined before launching
+the pruned build or publishing an analysis
+fallback. A baseline failure reaps all descendant builds, restores its snapshot
+and removes later work files. Its failure remains authoritative through later
+exception handlers. A raw failure first reaps flat, then removes all speculative
+work files, so even the kept-work listing matches serial execution.
 
 After rendering the pruned bytes and passing flat's gate, launch the mandatory
 pruned build and prepare the requested marker-free, compact and shortened
@@ -411,7 +418,11 @@ default affects scheduling only; reports omit it and remain deterministic.
 
 Every child retains its timeout and output cap; batches share the enclosing
 phase deadline. Speculative baseline, raw and flat builds keep the deadline of
-their launching phase. Each speculative rendering instead records its own
+their launching phase. Waiting for baseline/raw acceptance does not consume the
+waiting step's budget; later steps start with their own fresh budgets. Pruning
+analysis still starts after the flat preprocessing comparison, avoiding another
+worker-result rollback and deadline-accounting path before that comparison passes.
+Each speculative rendering instead records its own
 preparation (including worker processes) and build duration. At serial
 consumption, that work is charged to the fresh step budget together with the
 checks performed there, including preprocessing comparisons. Waiting for
