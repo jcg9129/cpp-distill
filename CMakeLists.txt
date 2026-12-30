@@ -56,6 +56,7 @@ add_library(distill_core STATIC
   src/core/prune/protocol.cpp
   src/core/prune/native_gate.cpp
   src/core/prune/cache.cpp
+  src/core/prune/cache_runtime.cpp
   src/core/prune/extract.cpp
   src/core/names/names.cpp
   src/core/inline/search.cpp
@@ -73,7 +74,10 @@ if(MSVC)
 endif()
 target_include_directories(distill_core PUBLIC src)
 target_include_directories(distill_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(distill_core PUBLIC Threads::Threads)
+target_link_libraries(distill_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(WIN32)
+  target_link_libraries(distill_core PRIVATE psapi)
+endif()
 if(DISTILL_HAVE_ADDCHDIR_NP AND NOT DISTILL_FORCE_FORK_SPAWN)
   target_compile_definitions(distill_core PRIVATE DISTILL_HAVE_ADDCHDIR_NP=1)
 endif()

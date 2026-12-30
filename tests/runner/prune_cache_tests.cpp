@@ -61,8 +61,24 @@ int main(int argc, char** argv) try {
   auto status = [&] { auto p = input; p += ".cache-status"; return prune_cache::readFile(p).value_or("missing status"); };
   const auto uncached = run(false); require(uncached.exitCode == 0,"uncached failed: " + uncached.stderrText);
   const auto first = run(); require(first.exitCode == 0,"first failed: " + first.stderrText);
-  require(status() == "stored","first not stored: " + status());
   require(first.stdoutText == uncached.stdoutText && first.stderrText == uncached.stderrText,"cache miss changed protocol");
+  // Developer/SDK builds can use a shared C++ runtime even though release
+  // workers link it statically. Those builds must exercise the refusal path.
+  const auto refusal = status();
+  if (refusal.starts_with("not stored: non-system loaded code object: ")) {
+    const auto repeated = run();
+    require(repeated.exitCode == 0 && status() == refusal,"dynamic dependency refusal changed");
+    require(repeated.stdoutText == uncached.stdoutText && repeated.stderrText == uncached.stderrText,
+            "dynamic dependency refusal changed protocol");
+    verify.set("1"); const auto checked = run(); verify.set(nullptr);
+    require(checked.exitCode == 0 && status() == refusal,"VERIFY bypassed dynamic dependency refusal");
+    require(checked.stdoutText == uncached.stdoutText && checked.stderrText == uncached.stderrText,
+            "VERIFY with dynamic dependencies changed protocol");
+    require(!std::filesystem::exists(cache),"refused dynamic dependency wrote a cache entry");
+    std::cout << "Checked uncached protocol and repeated/VERIFY refusal: " << refusal << '\n';
+    return 0;
+  }
+  require(status() == "stored","first not stored: " + status());
   const auto second = run(); require(second.exitCode == 0 && status() == "hit","second did not hit: " + status());
   require(first.stdoutText == second.stdoutText && first.stderrText == second.stderrText,"hit changed protocol");
   verify.set("1"); const auto checked = run();

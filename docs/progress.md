@@ -132,6 +132,73 @@ untracked files remain. The next step is reviewing the uncommitted changes in
 `tests/unit/CMakeLists.txt`, and the three updated docs; no local checks are
 pending.
 
+## 2026-12-30: loaded-code identity for pruning worker cache (PR J follow-up)
+
+Uncommitted changes in
+`/home/agent/.cache/codex-worktrees/cpp-distill-20261230-175359-646918`
+close the executable-only cache identity gap. New LLVM-free
+`src/core/prune/cache_runtime.{h,cpp}` enumerates actual loaded code using
+`dl_iterate_phdr` on ELF, dyld image APIs on macOS, and
+`EnumProcessModules`/`GetModuleFileNameW` on Windows. Positive platform
+allowlists refuse shared LLVM/Clang, libstdc++ and other non-system objects
+with an explicit status reason. Allowed files contribute their paths and
+SHA-256 digests in loader order. Digests are memoized per worker across
+checks, with canonical-path alias sharing and size/mtime change detection.
+ELF also requires loader paths and resolved targets in standard OS library
+directories; renaming an arbitrary preload to an allowed SONAME is insufficient.
+The vDSO contributes `uname` kernel identity; macOS contributes the OS build
+and optional dyld shared-cache UUID. Actual mapped-header membership in the
+dyld cache distinguishes cache images from on-disk overrides. Missing identity
+information fails closed. Runtime files must be quiescent from process load
+through worker completion, as described in design §4.7.1.
+
+`src/clang/cache_worker.cpp` includes that identity before lookup, checks it
+again after hit revalidation and before storage (after VFS revalidation), and
+checks it during VERIFY recomputation. Changed/new/forbidden objects prevent
+reuse or storage. The key also includes `LD_PRELOAD`, `LD_LIBRARY_PATH`,
+`DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, and `DYLD_FRAMEWORK_PATH` with
+unset/empty distinctions. `src/core/prune/cache.{h,cpp}` requires the loaded-code
+identity and uses schema `cpp-distill-prune-cache-2`; old entries are ignored.
+`CMakeLists.txt` builds the LLVM-free runtime component and supplies platform
+loader libraries. Unit tests cover every platform allowlist, path/hash/order,
+kernel/OS-build/cache-UUID changes, loader environment and old-schema refusal.
+The SDK worker harness in `tests/runner/prune_cache_tests.cpp` retains its
+miss/hit tests for eligible workers and checks protocol-preserving refusal
+(including VERIFY and no writes) for dynamically linked developer workers.
+
+Verified locally on 2026-12-30:
+
+- Requested Release configure:
+  `cmake -S . -B /home/agent/.cache/distill-build/prj2 -G Ninja -DCMAKE_BUILD_TYPE=Release`.
+- LLVM-free Ninja build with `-j3`, including the SDK-independent worker
+  harness compilation; the new runtime component compiled on Linux/AArch64.
+- All 12 focused `prune_cache_` unit tests passed.
+- `ctest --test-dir /home/agent/.cache/distill-build/prj2 --timeout 600 -j2 --output-on-failure`:
+  **15/15 suites passed**, 317.40 seconds on the final code (the earlier run
+  also passed 15/15 in 213.41 seconds).
+- Temporary Linux runtime smoke programs confirmed stable identity with
+  statically linked C++/GCC runtimes, rejection of a real `dlopen` library,
+  restoration after `dlclose`, rejection of dynamic libstdc++, and rejection
+  of an actual `LD_PRELOAD` library. A library deliberately named `libm.so.6`
+  outside OS directories was also rejected after `dlopen`. These exercised
+  enumeration and file hashing, without LLVM.
+
+Unverified: all `src/clang` compilation and real worker/CLI cache execution,
+macOS/Windows/other-ELF compilation and runtime behavior. No LLVM was built or
+downloaded. Next: review the diff and run SDK-enabled CI, including
+`ctest --test-dir build-resolver -R '^pruning_cache$' --output-on-failure`;
+eligible Linux hit/store coverage requires a worker with statically linked
+libstdc++ (dynamic builds intentionally test refusal). Do not build/download
+LLVM on this VM.
+
+Final incremental builds, the 12 focused tests, the runtime smoke checks and
+the full CTest rerun passed after strengthening the ELF directory rule.
+`git diff --check` and whitespace checks of the new files passed. The exact
+directory `/home/agent/.cache/distill-build/prj2`, including every temporary
+smoke source/library/executable, and the worktree's generated
+`ci/extensions/__pycache__` and `ci/library/__pycache__` directories were
+removed. No jobs remain running and no commit was made.
+
 ## 2026-12-30: opt-in exact pruning worker cache (PR J)
 
 Uncommitted work adds `--cache-dir <dir>`, the `DISTILL_CACHE_DIR` default,

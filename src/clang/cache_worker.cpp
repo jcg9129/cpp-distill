@@ -2,6 +2,7 @@
 #include "clang/cache_worker.h"
 #include "clang/cache_vfs.h"
 #include "clang/prune_extract.h"
+#include "core/prune/cache_runtime.h"
 #include "core/path.h"
 #include "core/process/process.h"
 #include "core/profile/sha256.h"
@@ -51,6 +52,10 @@ std::map<std::string,std::optional<std::string>> environment() {
     if (const char* value = std::getenv(name)) result[name] = value;
     else result[name] = std::nullopt;
   }
+  for (const auto name : prune_cache::loaderEnvironmentVariables) {
+    if (const char* value = std::getenv(name.data())) result[std::string(name)] = value;
+    else result[std::string(name)] = std::nullopt;
+  }
   return result;
 }
 void reportStatus(const std::filesystem::path& input, const std::string& status) noexcept {
@@ -72,6 +77,8 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
   auto input = parsePruningModel(bytes);
   if (!input.ok()) return Error{(standalone ? "decode input: " : "") + input.error().message};
   prune_cache::Recording log;
+  prune_cache::RuntimeCodeObjects loadedCode;
+  std::string loadedCodeIdentity;
   std::string cacheKey;
   std::optional<prune_cache::Entry> hit;
   // Optional cache failures must not change extraction or its exit status.
@@ -85,10 +92,21 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
     auto executable = runningExecutable();
     auto executableBytes = executable.ok() ? prune_cache::readFile(executable.value()) : std::nullopt;
 #endif
+    auto runtime = loadedCode.identify();
+    if (!runtime.ok()) log.refuse(runtime.error().message);
+    else loadedCodeIdentity = std::move(runtime.value());
     if (!executableBytes) log.refuse("executable identity unavailable");
-    else cacheKey = prune_cache::key(detail::sha256(*executableBytes),bytes,environment());
+    else cacheKey = prune_cache::key(detail::sha256(*executableBytes),bytes,environment(),loadedCodeIdentity);
     if (log.refusal.empty()) hit = prune_cache::lookup(*directory,cacheKey,pruningObservationEvaluator());
-  } catch (...) { log.refuse("cache unavailable"); }
+    // Revalidation can itself initialize lazy runtime facilities. A changed
+    // image list must not allow an earlier candidate to escape as a hit.
+    if (hit) {
+      auto afterLookup = loadedCode.identify();
+      if (!afterLookup.ok()) log.refuse(afterLookup.error().message);
+      else if (afterLookup.value() != loadedCodeIdentity) log.refuse("loaded code objects changed during lookup");
+      if (!log.refusal.empty()) hit.reset();
+    }
+  } catch (...) { hit.reset(); log.refuse("cache unavailable"); }
   std::string output;
   const char* verify = std::getenv("DISTILL_CACHE_VERIFY");
   if (!hit || (verify && std::string_view(verify) == "1")) {
@@ -98,6 +116,11 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
     auto encoded = serializePruningModel(extracted.value());
     if (!encoded.ok()) return Error{(standalone ? "encode result: " : "") + encoded.error().message};
     output = std::move(encoded.value());
+    if (hit) try {
+      auto runtime = loadedCode.identify();
+      if (!runtime.ok()) log.refuse(runtime.error().message);
+      else if (runtime.value() != loadedCodeIdentity) log.refuse("loaded code objects changed during verification");
+    } catch (...) { log.refuse("loaded code identity unavailable during verification"); }
     if (hit && output != hit->output) return Error{"pruning analysis cache VERIFY MISMATCH: recomputed stdout differs from cached stdout"};
     if (hit && !log.refusal.empty()) return Error{"pruning analysis cache VERIFY FAILED: recomputation uncacheable: " + log.refusal};
   } else output = hit->output;
@@ -108,6 +131,11 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
     if (hit) status = "hit";
     else {
       if (log.refusal.empty() && !prune_cache::revalidate(log.observations,pruningObservationEvaluator())) log.refuse("filesystem changed during analysis");
+      if (log.refusal.empty()) {
+        auto runtime = loadedCode.identify();
+        if (!runtime.ok()) log.refuse(runtime.error().message);
+        else if (runtime.value() != loadedCodeIdentity) log.refuse("loaded code objects changed during analysis");
+      }
       if (!log.refusal.empty()) status = "not stored: " + log.refusal;
       else status = prune_cache::store(*directory,{cacheKey,output,std::move(log.observations)}) ? "stored" : "not stored: cache write failed";
     }

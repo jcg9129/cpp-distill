@@ -3331,8 +3331,9 @@ reports `disabled`. This applies to shortening's analysis requests as well;
 the report records the last consumed worker request's status.
 
 **Identity and environment.** The key is SHA-256 of length-framed schema
-`cpp-distill-prune-cache-1`, SHA-256 of the executing worker file's exact bytes,
-the complete input bytes, and sorted environment name/presence/value triples.
+`cpp-distill-prune-cache-2`, SHA-256 of the executing worker file's exact bytes,
+the loaded-code identity described below, the complete input bytes, and sorted
+environment name/presence/value triples. Version 1 entries are not reused.
 Linux hashes `/proc/self/exe`, retaining the executing inode even if its pathname
 was unlinked/replaced; other hosts use the OS-reported executable path. The file
 is hashed once per worker invocation. Embedded Clang resource headers, name,
@@ -3361,7 +3362,9 @@ settings: `DISTILL_D3G_TRACE`, `SOURCE_DATE_EPOCH`, `TMPDIR`, `TMP`, `TEMP`, `TE
 `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `LC_TIME`, `TZ`, `TZDIR`,
 `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
 `OBJCPLUS_INCLUDE_PATH`, `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET`, and
-`CLANG_MODULE_CACHE_PATH`. Unset differs from set-to-empty. Raw environment
+`CLANG_MODULE_CACHE_PATH`. Loader selection is also keyed: `LD_PRELOAD`,
+`LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, and
+`DYLD_FRAMEWORK_PATH`. Unset differs from set-to-empty. Raw environment
 values are neither persisted nor reported. The standalone worker consults no
 environment default for its cache directory; the CLI always selects explicitly.
 
@@ -3462,8 +3465,60 @@ while observed: this is not a filesystem snapshot or a defense against an
 adversary mutating files between individual queries. It does support concurrent
 cache writers; they do not mutate analysis inputs.
 
-For a fixed executable/input/environment, a deterministic parse can first
-diverge from its earlier execution only at an external observation. The recorded
+`src/core/prune/cache_runtime.{h,cpp}` enumerates the worker's loaded code
+objects before lookup and again before storage. ELF uses `dl_iterate_phdr`,
+macOS uses `_dyld_image_count`/`_dyld_get_image_name`, and Windows uses
+`EnumProcessModules`/`GetModuleFileNameW`. The main executable is covered by its
+separate digest. Every other object must pass an explicit platform allowlist:
+
+- ELF: exact SONAMEs `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`,
+  `librt.so.1`, `libgcc_s.so.1`, `ld-linux.so.2`, `ld64.so.1`, `ld64.so.2`,
+  or a versioned `ld-linux-*.so.*` loader; the kernel objects
+  `linux-vdso.so.1`/`linux-gate.so.1` are handled separately. Both loader paths
+  and resolved file paths must be under `/lib/` or `/usr/lib/` (also their
+  `32`, `64`, and `x32` variants, including multiarch subdirectories). A familiar
+  basename in an arbitrary preload directory is insufficient. Unfamiliar ELF
+  runtimes or nonstandard installations conservatively refuse caching.
+- macOS: direct `lib*.dylib` children of `/usr/lib/system/`, the OS
+  `/usr/lib/libSystem{,.B}.dylib`, `/usr/lib/libc++.1.dylib`,
+  `/usr/lib/libc++abi{,.1}.dylib`, `/usr/lib/libobjc.A.dylib` (the OS exception
+  runtime used by libc++abi), and `/usr/lib/dyld`.
+- Windows: DLLs whose canonical paths are under the canonical Windows system
+  directory, with a directory-boundary check and case-insensitive comparison.
+
+Shared LLVM/Clang, non-OS C++ runtimes (including `libstdc++.so.6`), plugins,
+and other preloaded/inserted libraries refuse caching with the object's path
+in the status reason. Failure to enumerate or identify any object also refuses
+caching. This keeps statically linked release builds eligible while making
+unexpected dynamic dependencies visible.
+
+The loaded-code identity length-frames each object's path and SHA-256 of its
+file bytes in loader order (order can affect symbol interposition). Each file
+is hashed at most once per worker process; the second enumeration reuses its
+digest and checks size/mtime for changes. Aliases share a canonical-path digest.
+Linux's fileless vDSO is identified by `uname` kernel release/version/machine.
+macOS always keys `sysctlbyname("kern.osversion")` and the dyld shared-cache
+UUID when `_dyld_get_shared_cache_uuid` is available. Images whose actual
+mapped headers lie in `_dyld_get_shared_cache_range` use that build/cache
+identity instead of hashing unrelated or nonexistent filesystem stubs. If cache
+membership cannot be determined, file hashing is required; absent files refuse caching. Checking
+mapped addresses avoids mistaking an on-disk override for a cached image.
+Other macOS images are file-hashed too. The UUID's unavailability is explicitly
+keyed. OS updates and shared-cache changes therefore invalidate reuse.
+
+A changed image list/identity prevents storage. A candidate hit is checked
+again after observation revalidation, which could initialize lazy runtime
+facilities; changed or forbidden objects discard that candidate and run
+extraction without caching. VERIFY recomputation also rechecks loaded code
+before accepting its comparison. Runtime library files, including their symlinks,
+must remain quiescent from process loading through worker completion, just
+like the executable and other parse inputs. Metadata checks are an additional
+change detector, not a snapshot of executable mappings or a defense against
+concurrent replacement with restored metadata. Neither dlopen plugins nor
+transient arbitrary code loading are audited cacheable extraction paths.
+
+For a fixed executable/loaded-code/input/environment, a deterministic parse can
+first diverge from its earlier execution only at an external observation. The recorded
 result of that query must differ, invalidating the hit. This includes negative
 searches before a later successful header: creating a shadowing header changes
 an earlier observation. There is no unobserved clock expansion or allowed
@@ -3473,7 +3528,7 @@ returning the earlier stdout; all parent protocol/model validation, retention,
 rendering invariants, artifact selection, deadlines and verification builds
 still execute unchanged. No pruning assumption is added by this cache.
 
-The layout is `<dir>/cpp-distill-prune-cache-1/<key>/<entry-sha256>.entry`.
+The layout is `<dir>/cpp-distill-prune-cache-2/<key>/<entry-sha256>.entry`.
 Files are published by writing a private `.tmp-*` directory's `entry` file under
 the key directory, closing it, then renaming it to the content-derived final
 name on the same filesystem. Concurrent identical writers either replace the
@@ -3489,13 +3544,17 @@ not a malicious writer with access to source-derived models and paths.
 compares exact stdout before writing it, and exits nonzero with
 `pruning analysis cache VERIFY MISMATCH` on a difference (or `VERIFY FAILED`
 if recomputation becomes uncacheable). It does not create another cache key.
-LLVM-free tests cover framing/key identity, binary output, schema/integrity,
+LLVM-free tests cover all platform allowlists, loaded object paths/digests/order,
+kernel/OS-build/shared-cache identity and loader environment presence, as well
+as framing/key identity, binary output, schema/integrity,
 corrupt/truncated entries, restored-size/mtime content changes, negative lookups,
 unknown/failed evaluators, multiple states and concurrent publication. The
 Clang CI harness compares uncached/miss/hit protocol bytes, tests changed and
 shadowing headers, all three time macros in system headers, successful and
 forced-failing cross-checks, corrupt entries, parent worker integration, and
-the real CLI's `--no-cache` precedence.
+the real CLI's `--no-cache` precedence. With non-system dynamic dependencies,
+that harness instead checks repeated refusal, VERIFY refusal, protocol
+equivalence to an uncached run, and absence of cache writes.
 
 ### 4.8 Rendering
 

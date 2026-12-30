@@ -30,7 +30,8 @@ struct Entry {
 std::string pack(const std::vector<std::string>&);
 std::optional<std::vector<std::string>> unpack(std::string_view);
 std::string key(std::string_view executableDigest, std::string_view input,
-                const std::map<std::string,std::optional<std::string>>& environment);
+                const std::map<std::string,std::optional<std::string>>& environment,
+                std::string_view loadedCodeIdentity);
 std::string encode(Entry);
 std::optional<Entry> decode(std::string_view);
 bool revalidate(const std::vector<Observation>&, const Evaluator&) noexcept;

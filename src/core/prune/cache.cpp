@@ -9,7 +9,7 @@
 
 namespace distill::prune_cache {
 namespace {
-constexpr std::string_view schema = "cpp-distill-prune-cache-1";
+constexpr std::string_view schema = "cpp-distill-prune-cache-2";
 constexpr std::size_t limit = 512 * 1024 * 1024;
 bool digest(std::string_view s) {
   return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos;
@@ -34,8 +34,9 @@ std::optional<std::vector<std::string>> unpack(std::string_view s) {
   return out;
 }
 std::string key(std::string_view executable, std::string_view input,
-                const std::map<std::string,std::optional<std::string>>& environment) {
-  std::vector<std::string> fields{std::string(schema),std::string(executable),std::string(input)};
+                const std::map<std::string,std::optional<std::string>>& environment,
+                std::string_view loadedCodeIdentity) {
+  std::vector<std::string> fields{std::string(schema),std::string(executable),std::string(input),std::string(loadedCodeIdentity)};
   for (const auto& [name,value] : environment) {
     fields.push_back(name); fields.push_back(value ? "set" : "unset"); fields.push_back(value.value_or(""));
   }
