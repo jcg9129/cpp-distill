@@ -2867,7 +2867,9 @@ passed **11/11** entries: `unit`, `unit_jobs`, `unit_verify_final`,
 `resolve_cases`, `pipeline_cases`, `checker_models`, `caide_assertion_tokens`.
 The enlarged real-compiler fault matrix (640 pipeline runs) is split into the
 `unit_jobs_matrix_raw_flat` and `unit_jobs_matrix_rendering` entries, 300 seconds
-each, so `ctest -j2` runs them concurrently; the CI unit job limit is 15 minutes,
+each, so `ctest -j2` runs them concurrently. Like the other equivalence matrices,
+macOS and Windows run representative faults (5 per half) at 2, 3 and 8 jobs;
+both Linux CI entries run every fault at 2, 3, 4 and 8 jobs; the CI unit job limit is 15 minutes,
 since a cold compiler cache build alone took 6.5 of the previous 10.
 LLVM SDK tests were not run; no SDK was downloaded.
 
