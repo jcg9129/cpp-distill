@@ -10,6 +10,7 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+extern char** environ;
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -78,6 +79,22 @@ Result<std::filesystem::path> resolve(const std::filesystem::path& executable,
   return Error{"executable not found on PATH: " + name};
 }
 } // namespace
+Result<std::vector<std::filesystem::path::string_type>> processEnvironment() {
+  std::vector<std::filesystem::path::string_type> result;
+#ifdef _WIN32
+  auto block = GetEnvironmentStringsW();
+  if (!block) return Error{"cannot snapshot process environment"};
+  struct EnvironmentBlock {
+    wchar_t* block;
+    ~EnvironmentBlock() { FreeEnvironmentStringsW(block); }
+  } guard{block};
+  for (auto entry = block; *entry; entry += std::char_traits<wchar_t>::length(entry) + 1)
+    result.emplace_back(entry);
+#else
+  for (auto entry = environ; entry && *entry; ++entry) result.emplace_back(*entry);
+#endif
+  return result;
+}
 Result<std::filesystem::path> runningExecutable() {
   try {
 #ifdef _WIN32

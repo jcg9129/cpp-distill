@@ -807,9 +807,12 @@ TEST(pipeline_jobs_records_retain_effective_launch_specs) {
     std::lock_guard lock(mutex); launched.push_back(spec);
   };
   const auto result = f.run(); CHECK_EQ(result.exitCode,0);
-  CHECK_EQ(result.processes.size(),launched.size());
+  CHECK_EQ(std::count_if(result.processes.begin(),result.processes.end(),[](const auto& p) {
+    return !p.reusedProbe;
+  }),std::ptrdiff_t(launched.size()));
   unsigned preprocesses = 0, probes = 0, baselines = 0, rawBuilds = 0, flatBuilds = 0;
   for (const auto& record : result.processes) {
+    if (record.reusedProbe) continue;
     const auto actual = std::find_if(launched.begin(),launched.end(),[&](const auto& spec) {
       return record.spec.argv == spec.argv && record.spec.cwd == spec.cwd;
     });
@@ -837,6 +840,48 @@ TEST(pipeline_jobs_records_retain_effective_launch_specs) {
   CHECK_EQ(rawBuilds,1u); CHECK_EQ(flatBuilds,1u);
 }
 
+TEST(pipeline_probe_memo_records_reuse_and_is_scoped_to_one_run) {
+  for (const unsigned jobs : {1u,4u}) {
+    Fixture f("int main(){return 0;}\n");
+    f.options.jobs = jobs; f.options.noPrune = true; f.options.samples.clear();
+    unsigned probes = 0;
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      if (entering && std::find(spec.argv.begin(),spec.argv.end(),"-v") != spec.argv.end()) ++probes;
+    };
+    for (unsigned run = 1; run <= 2; ++run) {
+      const auto result = f.run(); CHECK_EQ(result.exitCode,0);
+      CHECK_EQ(probes,run); // A new Pipeline must probe again.
+      unsigned original = 0, reused = 0;
+      for (const auto& record : result.processes) {
+        if (record.step == "probe local compiler") { ++original; CHECK(!record.reusedProbe); }
+        if (!record.reusedProbe) continue;
+        ++reused;
+        CHECK(record.step == "raw checks" || record.step == "select configuration");
+        CHECK(record.spec.timeout > std::chrono::milliseconds(0));
+        CHECK(record.spec.timeout < f.options.stepTimeout);
+        CHECK_EQ(record.spec.maxOutputBytes,f.options.maxProcessOutput);
+      }
+      CHECK_EQ(original,5u); CHECK_EQ(reused,10u);
+      CHECK(result.report.find("process raw checks reused probe cwd=") != result.report.npos);
+      CHECK(result.report.find("process select configuration reused probe cwd=") != result.report.npos);
+    }
+  }
+}
+
+TEST(pipeline_probe_memo_respects_expired_requesting_step) {
+  Fixture f("int main(){return 0;}\n");
+  f.options.jobs = 1; f.options.noPrune = true;
+  f.options.samples.clear(); f.options.stepTimeout = std::chrono::milliseconds(1000);
+  f.options.progress = [&](std::string_view step) {
+    if (step == "raw checks") std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  };
+  const auto result = f.run(); CHECK_EQ(result.exitCode,1);
+  CHECK(result.diagnostic.find("raw checks: step deadline exceeded") != result.diagnostic.npos);
+  CHECK(std::none_of(result.processes.begin(),result.processes.end(),[](const auto& p) {
+    return p.step == "raw checks";
+  }));
+}
+
 TEST(pipeline_jobs_rendering_records_retain_launch_specs) {
   for (const unsigned jobs : {2u,3u,4u,8u}) for (const bool verifyFinal : {false,true}) {
     Fixture f("int main(){int longLocalName=0;return longLocalName;}\n");
@@ -847,8 +892,11 @@ TEST(pipeline_jobs_rendering_records_retain_launch_specs) {
       if (entering) { std::lock_guard lock(mutex); launched.push_back(spec); }
     };
     const auto result = f.run(); CHECK_EQ(result.exitCode,0);
-    CHECK_EQ(result.processes.size(),launched.size());
+    CHECK_EQ(std::count_if(result.processes.begin(),result.processes.end(),[](const auto& p) {
+      return !p.reusedProbe;
+    }),std::ptrdiff_t(launched.size()));
     for (const auto& record : result.processes) {
+      if (record.reusedProbe) continue;
       const auto actual = std::find_if(launched.begin(),launched.end(),[&](const auto& spec) {
         return record.spec.argv == spec.argv && record.spec.cwd == spec.cwd;
       });
@@ -903,6 +951,7 @@ void sameRenderingOutcome(const PipelineResult& parallel, const PipelineResult& 
   // omit. Compare the rest of each published launch spec exactly.
   for (std::size_t i = 0; i < std::min(parallel.processes.size(),serial.processes.size()); ++i) {
     const auto& a = parallel.processes[i]; const auto& b = serial.processes[i];
+    CHECK_EQ(a.reusedProbe,b.reusedProbe);
     CHECK_EQ(a.step,b.step); CHECK_EQ(a.spec.argv.size(),b.spec.argv.size());
     for (std::size_t j = 0; j < std::min(a.spec.argv.size(),b.spec.argv.size()); ++j)
       CHECK_EQ(stableReport(a.spec.argv[j]),stableReport(b.spec.argv[j]));

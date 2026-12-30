@@ -31,6 +31,8 @@ Result<std::filesystem::path> resolveExecutable(const std::filesystem::path& exe
                                               const std::filesystem::path& cwd);
 // OS-reported path of this process, independent of argv[0] and PATH.
 Result<std::filesystem::path> runningExecutable();
+// Exact inherited environment, for in-memory probe identity only. Never report it.
+Result<std::vector<std::filesystem::path::string_type>> processEnvironment();
 Result<ProcessResult> runProcess(const ProcessSpec& spec);
 // Independent jobs only; return slots retain input order. The runner must be
 // safe to call concurrently. Each process keeps its own timeout/output limits.

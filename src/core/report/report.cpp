@@ -115,7 +115,9 @@ std::string renderReport(const PipelineResult& r, const CompileCommand& command,
     }
   }
   for (const auto& record : r.processes) {
-    out << "process " << record.step << " cwd=" << std::quoted(pathToUtf8(record.spec.cwd)) << " argv:";
+    out << "process " << record.step;
+    if (record.reusedProbe) out << " reused probe";
+    out << " cwd=" << std::quoted(pathToUtf8(record.spec.cwd)) << " argv:";
     for (const auto& word : record.spec.argv) out << ' ' << std::quoted(word);
     out << '\n';
   }
