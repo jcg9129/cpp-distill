@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/lex/scan.h"
 #include <algorithm>
-#include <cctype>
+#include <array>
+#include <string_view>
 #include <type_traits>
 
 namespace distill {
 namespace {
-bool idStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
-bool idRest(unsigned char c) { return idStart(c) || std::isdigit(c); }
+// ASCII classes. distill never calls setlocale, so these equal the C-locale
+// <cctype> functions they replace, without a library call per byte.
+constexpr bool asciiDigit(unsigned char c) { return c >= '0' && c <= '9'; }
+constexpr bool asciiAlpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+constexpr bool asciiSpace(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+bool idStart(unsigned char c) { return asciiAlpha(c) || c == '_' || c >= 128; }
+bool idRest(unsigned char c) { return idStart(c) || asciiDigit(c); }
+// Longest first where prefixes overlap; built once instead of per punctuator.
+using namespace std::string_view_literals;
+constexpr std::array punctuators{"%:%:"sv, "<=>"sv, ">>="sv, "<<="sv, "->*"sv, "..."sv, "##"sv, "::"sv, ".*"sv, "->"sv,
+  "++"sv, "--"sv, "<<"sv, ">>"sv, "<="sv, ">="sv, "=="sv, "!="sv, "&&"sv, "||"sv, "*="sv, "/="sv, "%="sv, "+="sv,
+  "-="sv, "&="sv, "^="sv, "|="sv, "<:"sv, ":>"sv, "<%"sv, "%>"sv, "%:"sv};
 std::size_t spliceEnd(std::string_view bytes, std::size_t i) {
   if (bytes[i] != '\\') return i;
   auto n = i + 1;
@@ -111,15 +122,15 @@ Result<Scanned<Views>> scan(std::string_view bytes) {
     occupied[owner] = true;
   };
   for (std::size_t i = 0; i < s.size();) {
-    if (i == 0 && s.starts_with("\xef\xbb\xbf")) { i += 3; continue; }
-    if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
-    if (s.compare(i, 2, "//") == 0) {
+    if (i == 0 && s.starts_with("\xef\xbb\xbf"sv)) { i += 3; continue; }
+    if (asciiSpace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
+    if (s.compare(i, 2, "//"sv) == 0) {
       const auto a = i;
       const auto end = s.find('\n', i + 2); i = end == s.npos ? s.size() : end;
       if constexpr (!Views) result.comments.push_back({offsetAt(a), i < offsets.size() ? offsetAt(i) : bytes.size()});
       continue;
     }
-    if (s.compare(i, 2, "/*") == 0) {
+    if (s.compare(i, 2, "/*"sv) == 0) {
       const auto a = i;
       const auto end = s.find("*/", i + 2); i = end == s.npos ? s.size() : end + 2;
       if constexpr (!Views) result.comments.push_back({offsetAt(a), offsetAt(i - 1) + 1});
@@ -128,7 +139,7 @@ Result<Scanned<Views>> scan(std::string_view bytes) {
     const auto a = i;
     const auto owner = joined[ownerAt(i)];
     auto&& tokens = tokensFor(result.lines[owner]);
-    if (!occupied[owner] && s.compare(i, 2, "%:") == 0)
+    if (!occupied[owner] && s.compare(i, 2, "%:"sv) == 0)
       return Error{std::to_string(physicalAt(i)) + ": digraph %: directive introducer is unsupported"};
     // Header names are single pp-tokens: comment/escape syntax has no meaning inside.
     const bool includeOperand = tokens.size() == 2 && tokens[0].text == "#" && tokens[1].text == "include";
@@ -199,7 +210,7 @@ Result<Scanned<Views>> scan(std::string_view bytes) {
       while (++i < s.size() && idRest(static_cast<unsigned char>(s[i]))) {}
       emit(TokenKind::identifier, a, i); continue;
     }
-    if (std::isdigit(static_cast<unsigned char>(s[i])) || (s[i] == '.' && i + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[i + 1])))) {
+    if (asciiDigit(static_cast<unsigned char>(s[i])) || (s[i] == '.' && i + 1 < s.size() && asciiDigit(static_cast<unsigned char>(s[i + 1])))) {
       ++i;
       while (i < s.size()) {
         if (idRest(static_cast<unsigned char>(s[i])) || s[i] == '.') { ++i; continue; }
@@ -210,11 +221,11 @@ Result<Scanned<Views>> scan(std::string_view bytes) {
       emit(TokenKind::number, a, i); continue;
     }
     std::size_t width = 1;
-    for (std::string_view p : {"%:%:", "<=>", ">>=", "<<=", "->*", "...", "##", "::", ".*", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "<:", ":>", "<%", "%>", "%:"}) {
+    for (const std::string_view p : punctuators) {
       if (s[i] == p.front() && s.compare(i, p.size(), p) == 0) { width = p.size(); break; }
     }
     // [lex.pptoken]'s <:: exception (e.g. vector<::X>).
-    if (s.compare(i, 3, "<::") == 0 && (i + 3 == s.size() || (s[i + 3] != ':' && s[i + 3] != '>'))) width = 1;
+    if (s.compare(i, 3, "<::"sv) == 0 && (i + 3 == s.size() || (s[i + 3] != ':' && s[i + 3] != '>'))) width = 1;
     i += width;
     emit(TokenKind::punctuation, a, i);
   }
