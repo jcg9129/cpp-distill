@@ -873,6 +873,8 @@ TEST(pipeline_jobs_rendering_records_retain_launch_specs) {
 }
 
 namespace {
+// Each delay alone fits in a 3000 ms step with >1 s left for real compiler
+// work on slow runners; any two delays together exceed it.
 // Delay the runner's completion, so the pipeline measures a controlled amount
 // of work even when the real compiler finishes immediately. Only one member
 // of each preprocessing pair is delayed; batching cannot hide that work.
@@ -916,9 +918,9 @@ TEST(pipeline_jobs_rendering_preprocessing_and_build_share_deadline) {
     Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
     f.options.samples.clear(); f.options.noLineMarkers = true;
     f.options.compactWhitespace = std::string_view(stage) == "compact";
-    f.options.stepTimeout = 1000ms;
+    f.options.stepTimeout = 3000ms;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
-      renderingDelay(spec,entering,stage,650ms,650ms);
+      renderingDelay(spec,entering,stage,1700ms,1700ms);
     };
     std::vector<std::string> progress;
     f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
@@ -935,10 +937,10 @@ TEST(pipeline_jobs_rendering_preprocessing_and_build_share_deadline) {
 TEST(pipeline_jobs_prepared_shortening_has_fresh_deadline_after_predecessors) {
   using namespace std::chrono_literals;
   Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
-  f.options.samples.clear(); f.options.shortenNames = true; f.options.stepTimeout = 1000ms;
+  f.options.samples.clear(); f.options.shortenNames = true; f.options.stepTimeout = 3000ms;
   f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
-    renderingDelay(spec,entering,"pruned",650ms,0ms);
-    renderingDelay(spec,entering,"compact",650ms,0ms);
+    renderingDelay(spec,entering,"pruned",1700ms,0ms);
+    renderingDelay(spec,entering,"compact",1700ms,0ms);
   };
   std::vector<std::string> progress;
   f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
@@ -956,10 +958,10 @@ TEST(pipeline_jobs_rendering_slot_waits_do_not_spend_step_budget) {
   for (const bool verifyFinal : {false,true}) {
     Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
     f.options.samples.clear(); f.options.shortenNames = true;
-    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 1000ms;
+    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 3000ms;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
       for (const auto* stage : {"pruned", "unmarked", "compact", "shortened"})
-        renderingDelay(spec,entering,stage,0ms,650ms);
+        renderingDelay(spec,entering,stage,0ms,1700ms);
     };
     f.options.jobs = 1; const auto serial = f.run(); CHECK(serial.shortenNames.starts_with("renamed="));
     for (const unsigned jobs : {2u,4u}) {
@@ -972,12 +974,12 @@ TEST(pipeline_jobs_shortening_worker_and_build_share_deadline) {
   for (const bool verifyFinal : {false,true}) {
     Fixture f("int unused(){return 7;}\nint main(){int longLocalName=0;return longLocalName;}\n");
     f.options.samples.clear(); f.options.shortenNames = true;
-    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 1000ms;
+    f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 3000ms;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
-      renderingDelay(spec,entering,"shortened",0ms,650ms);
+      renderingDelay(spec,entering,"shortened",0ms,1700ms);
       if (!entering && spec.argv.size() == 3 && spec.argv[1] == "--internal-prune" &&
           take(parsePruningModel(test::read(pathFromUtf8(spec.argv[2])))).shortenNames)
-        std::this_thread::sleep_for(650ms);
+        std::this_thread::sleep_for(1700ms);
     };
     f.options.jobs = 1; const auto serial = f.run();
     CHECK(serial.shortenNames.find("shorten-names checks: step deadline exceeded in ") != serial.shortenNames.npos);
