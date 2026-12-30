@@ -81,6 +81,112 @@ built nor downloaded. Next maintainer step: review the uncommitted diff and let
 CI build the worker and run the real Clang/worker suites, including timed cache
 hits and second-pass extraction. No commit was made.
 
+## 2026-12-30: cheaper condition resolution and configuration selection (PR L)
+
+Uncommitted implementation changes are confined to `src/core/resolve/resolve.cpp`
+and the new internal `src/core/resolve/facts.h`. `InitialFacts` memoizes the
+unchanged `Profile::initialState(name)` for one resolver invocation and returns
+references during header transitions. `NamePolicies` memoizes standard-name,
+identity-name, selected-library identity and protected-user-name classifications
+for that invocation's name lists and selected libraries. It also removes a
+conditional-expression copy of the libraries vector on every name/header pair.
+Both tables are lookup-only: state maps, traversal and report order stay ordered.
+They die before another candidate or demotion rerun starts; no cache is stored
+on the mutable public `Profile` or shared between calls. Source-derived facts,
+external-provenance checks, header facts and branch joins still read current
+path state. Invalidation clears the definition and assigns exactly one origin,
+retaining the provenance vector's allocation.
+
+The LLVM-free Release benchmark `tests/unit/resolve_bench.cpp` is an optional
+`distill_resolve_bench` target. It inlines ATL's `delaunay/quick.cpp`, loads a
+snapshot profile, probes one local flat configuration and exercises the same
+`satisfies` rerun used by configuration selection. The existing GCC test oracle
+records real answers before timing. Timed runs replay those answers in memory
+and check every input (source, requirements, result tokens and deadline) in
+order. The 484,047-byte inline has 74 judge + 67 satisfaction calls, 141 total,
+and selects the local configuration. Worker/probe/inlining time is excluded.
+No workers are removed, combined or cached in production.
+
+Before implementation edits, Callgrind with `--toggle-collect` at the benchmark
+functions reproduced the supplied hotspots: regex DFS 25.7% self, allocation
+and free about 44%, `isStandardMacroName` 3.3%, plus repeated profile and name-list
+lookups. For comparable per-stage totals, the benchmark also supplies client
+collection boundaries (when Valgrind headers are available) and dumps around
+just the two timed calls. Run those
+with `--instr-atstart=no --collect-atstart=no`, without function toggles; the
+`.1` dump is resolution and `.2` is selection. These totals include the
+in-memory evaluator's input checks. They are a new benchmark baseline, not a
+claim to reproduce the original release binary's absolute instruction count.
+
+Cumulative measurements on this AArch64 VM, GCC 15.2, Release `-O3`:
+
+| Cumulative change | Resolve instructions | Select instructions | Resolve median ms | Select median ms |
+|---|---:|---:|---:|---:|
+| Baseline | 9,308,300,432 | 1,904,872,237 | 843.458 | 258.366 |
+| Profile initial-fact memo | 1,638,767,187 | 1,589,428,896 | 217.811 | 232.012 |
+| Name-policy memo and library-vector copy removal | 424,900,971 | 375,178,065 | 56.441 | 53.418 |
+| Provenance storage reuse | 410,908,006 | 366,474,960 | 61.315 | 57.586 |
+
+Wall medians are nine timed replays after the oracle pass; the four variants
+were measured sequentially. The last change reduces instructions another 2.8%;
+its wall-time difference is small/noisy and is not a demonstrated standalone
+wall-time improvement. Final combined instructions are 93.1% below baseline;
+combined wall time is 89.2% below baseline in this run. An alternating-order
+repeat (five processes per variant, nine timed replays each) gave medians of
+66.318/63.286 ms for the name-policy version and 62.395/60.697 ms with provenance
+reuse: 129.604 versus 123.092 ms combined. The small final change is sensitive
+to VM noise; the large improvement from the two memos is consistent.
+Raw scanning, snapshot-replacement tokenization and closure-body rescanning
+still run per resolver invocation. No scan or derived-state sharing between
+configuration candidates was introduced.
+
+Every variant's 2,741,806-byte behavior artifact compared byte-identically:
+full resolved text, offsets, line maps, decisions, reasons, ordered external
+facts and origins, requirements, counts, library provenance, disabled reasons,
+rendered reports, selected/not-selected result, and all ordered evaluator inputs
+and answers. Artifact SHA-256:
+`cdd4ef3799b81fd2e064071d7c958f96b20a18e245b57cea28fe9252970c5374`.
+Unit tests compare both memos to the original functions on every Linux and
+MinGW fixture snapshot name and edge names. Fresh contexts cover reproduction,
+compiler identity, triple, flags, snapshot and ordered command-operation
+changes, every library policy, missing/empty lists and modified extension lists.
+The existing profile-related subset passed (69 passed, one platform skip).
+
+Reproduce the final benchmark (external inputs are read only):
+
+```sh
+cmake -S . -B ~/.cache/distill-build/prl -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build ~/.cache/distill-build/prl -j3
+cmake --build ~/.cache/distill-build/prl -j3 --target distill_resolve_bench
+~/.cache/distill-build/prl/tests/unit/distill_resolve_bench \
+  /tmp/claude-1000/s/522323704575/scratchpad/perf/atl \
+  /tmp/claude-1000/s/522323704575/scratchpad/perf/prof/local-gcc15-cpp23.toml \
+  ~/.cache/distill-build/prl/bench-tmp ~/.cache/distill-build/prl/result g++-15 9
+valgrind --tool=callgrind --instr-atstart=no --collect-atstart=no \
+  --callgrind-out-file=$HOME/.cache/distill-build/prl/callgrind \
+  ~/.cache/distill-build/prl/tests/unit/distill_resolve_bench \
+  /tmp/claude-1000/s/522323704575/scratchpad/perf/atl \
+  /tmp/claude-1000/s/522323704575/scratchpad/perf/prof/local-gcc15-cpp23.toml \
+  ~/.cache/distill-build/prl/bench-tmp ~/.cache/distill-build/prl/result-cg g++-15 1
+ctest --test-dir ~/.cache/distill-build/prl --timeout 600 -j2
+```
+
+Verified on 2026-12-30: LLVM-free Release configure/build (`-j3`), both new
+memo tests, `ctest --timeout 600 -j2` (all 16 entries passed, 216.58 seconds),
+all four behavior-artifact comparisons, the alternating wall-time repeat and
+`git diff --check`. No LLVM was built or downloaded. Real Clang worker process records,
+end-to-end production reports/diagnostics, multiple real check compilers and
+all ATL examples remain unverified here; LLVM is unavailable. The production
+worker API, evaluator call sites, configuration-selection loop, checks and gates
+are unchanged. The maintainer can run that release-binary comparison on an
+LLVM-enabled build. No commit was made. The exact build directory
+`/home/agent/.cache/distill-build/prl` (including saved benchmark binaries,
+Callgrind dumps, behavior artifacts and oracle temporary roots), local
+measurement/build logs, the temporary resolver source copy and generated Python
+bytecode were removed by exact path after verification. Only the six intended
+source/test/documentation files remain changed; no jobs are running. The next
+step is review and the LLVM-enabled release comparison above.
+
 ## 2026-12-30: faster pruning-worker analyses (PR G)
 
 Uncommitted changes in `src/clang/constexpr_arms.cpp`, its header and

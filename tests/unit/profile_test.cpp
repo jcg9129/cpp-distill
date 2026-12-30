@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "support.h"
 #include "core/profile/profile.h"
+#include "core/resolve/facts.h"
 #include "core/profile/toml.h"
 #include "core/profile/sha256.h"
 #include "core/report/report.h"
@@ -1435,4 +1436,64 @@ TEST(profile_link_audit_loading_validation_and_digest) {
   auto placeholder = synthetic(text, "# PLACEHOLDER-NEEDS-FIRST-CI-ARTIFACT\n");
   CHECK(placeholder.ok()); CHECK(placeholder.value().auditedLinkLibraries.empty());
   CHECK(lookupProfile("codeforces").value().linkAudit.has_value());
+}
+
+TEST(profile_initial_facts_memo_snapshot_and_context) {
+  auto compare = [](const Profile& p) {
+    detail::InitialFacts memo(p);
+    std::vector<std::string> names{
+      "", "user_name", "_lower", "_UPPER", "x__y", "__unlisted_reserved", "__cplusplus",
+      "__SSE_MATH__", "__SSE2_MATH__", "__INT8_C", "__UINT64_C", "__UINTMAX_C",
+      "__INT999_C", "__clang__", "_MSC_VER", "__CHAR_UNSIGNED__", "ONLINE_JUDGE", "VALUE"};
+    for (const auto& [name, fact] : p.snapshotFacts) { (void)fact; names.push_back(name); }
+    for (int pass = 0; pass < 2; ++pass) for (const auto& name : names) {
+      const auto expected = p.initialState(name);
+      const auto& actual = memo.get(name);
+      CHECK_EQ(actual.state, expected.state);
+      CHECK_EQ(actual.definition, expected.definition);
+      CHECK_EQ(actual.provenance, expected.provenance);
+      CHECK(&actual == &memo.get(name));
+    }
+  };
+  for (const auto* file : {"mingw-gcc14-cpp23.toml", "linux-gcc15-gnupp23.toml"}) {
+    auto loaded = loadProfile(profileFixture(file)); CHECK(loaded.ok()); if (!loaded.ok()) continue;
+    auto p = loaded.value(); compare(p);
+    p.reproduced = !p.reproduced; compare(p);
+    p.triple = "x86_64-linux-gnu"; compare(p);
+    p.flags.push_back("-mfpmath=387"); compare(p);
+    p.snapshotFacts["VALUE"] = {MacroState::known, Macro{false, {}, false, "99"}, {FactOrigin::commandOperation}};
+    compare(p);
+    p.compiler.major = 10; compare(p);
+    p.snapshotFacts.clear(); p.snapshot.reset();
+    p.macroOperations = {{"-D", "VALUE=7"}, {"-U", "VALUE"}, {"-D", "VALUE=9"}};
+    p.judgeMacros["VALUE"] = Macro{false, {}, false, "9"}; compare(p);
+    p.macroOperations.push_back({"-U", "VALUE"}); compare(p);
+  }
+}
+
+TEST(profile_name_policy_memo_snapshot_and_context) {
+  NameLists lists;
+  std::vector<std::string> names{"", "user", "_lower", "_UPPER", "x__y", "__GNUC__", "__clang__",
+      "_MSC_VER", "__cpp_lib_ranges", "INT0_MAX", "UINT999_WIDTH", "INT_LEAST000_MIN", "INT_FAST64_C",
+      "INTMAX_C", "PRIuFAST099", "SCNdLEAST000", "PRIq64", "INT64_MAX_suffix", "assert", "EOF", "linux"};
+  for (const auto* file : {"mingw-gcc14-cpp23.toml", "linux-gcc15-gnupp23.toml"}) {
+    const auto loaded = loadProfile(profileFixture(file)); CHECK(loaded.ok()); if (!loaded.ok()) continue;
+    for (const auto& [name, fact] : loaded.value().snapshotFacts) { (void)fact; names.push_back(name); }
+  }
+  auto compare = [&](const std::vector<std::string>& libraries) {
+    detail::NamePolicies memo(lists, libraries);
+    for (int pass = 0; pass < 2; ++pass) for (const auto& name : names) {
+      const auto& actual = memo.get(name);
+      CHECK_EQ(actual.standard, isStandardMacroName(name));
+      CHECK_EQ(actual.identityName, isIdentityMacroName(name));
+      CHECK_EQ(actual.identity, isIdentityMacro(name, libraries));
+      CHECK_EQ(actual.protectedUser, lists.protectedUserMacro(name, libraries));
+      CHECK(&actual == &memo.get(name));
+    }
+  };
+  compare({}); compare({"glibc", "libstdc++"}); compare({"mingw-w64"}); compare({"macos-libc"});
+  compare({"missing"}); compare({"glibc", "missing"});
+  lists.extensions["glibc"].insert("user"); compare({"glibc"}); compare({});
+  lists.extensions["glibc"].clear(); compare({"glibc"}); compare({});
+  lists.extensions.clear(); compare({});
 }
