@@ -10,7 +10,8 @@
 namespace distill {
 struct CliOptions {
   bool help = false, version = false, strict = false, verbose = false, compilerExplicit = true;
-  std::optional<std::string> output, judge, report;
+  std::optional<std::string> output, judge, report, cacheDirectory;
+  bool noCache = false;
   std::optional<std::string> judgeProbe, judgeCheck, part, record;
   std::vector<std::string> judgeOutputs;
   bool noPrune = false, mergeOnly = false, stripComments = false, noLineMarkers = false, compactWhitespace = false;

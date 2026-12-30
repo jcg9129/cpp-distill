@@ -7,6 +7,7 @@
 #include "profile.h"
 #include <algorithm>
 #include <atomic>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -92,8 +93,11 @@ struct Fixture {
         ProcessResult r; r.exitCode = 1; r.timedOut = fault != "native-failure";
         r.stderrText = "test-only native failure"; return r;
       }
-      if (spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") {
+      const bool cached = spec.argv.size() == 5 && spec.argv[1] == "--internal-prune" && spec.argv[3] == "--cache-dir";
+      if ((spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") || cached) {
         auto m = take(parsePruningModel(test::read(pathFromUtf8(spec.argv[2]))));
+        // A cached worker reports its status in the sidecar next to its input.
+        if (cached) { std::ofstream sidecar(pathFromUtf8(spec.argv[2] + ".cache-status")); sidecar << "hit"; }
         ++workerCalls;
         retryRung = !m.assumeDiscardedArms;
         if (fault == "worker-throw-unknown" || fault == "flat-build-worker-unknown" ||
@@ -1543,7 +1547,7 @@ TEST(pipeline_jobs_matrix_rendering_gates_match_serial) {
 
 namespace {
 bool pruningWorker(const ProcessSpec& spec) {
-  return spec.argv.size() == 3 && spec.argv[1] == "--internal-prune";
+  return (spec.argv.size() == 3 || spec.argv.size() == 5) && spec.argv[1] == "--internal-prune";
 }
 bool flatPreprocessing(const ProcessSpec& spec) {
   return std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
@@ -1558,6 +1562,7 @@ void sameAnalysisOutcome(const PipelineResult& parallel, const PipelineResult& s
   CHECK_EQ(parallel.pruningModel.has_value(),serial.pruningModel.has_value());
   CHECK_EQ(parallel.retention.has_value(),serial.retention.has_value());
   CHECK_EQ(parallel.keptWork.has_value(),serial.keptWork.has_value());
+  CHECK_EQ(parallel.pruningCache,serial.pruningCache);
   const auto files = [](const std::optional<std::filesystem::path>& directory) {
     std::map<std::string,std::string> listing;
     if (directory) for (const auto& entry : std::filesystem::recursive_directory_iterator(*directory)) {
@@ -1631,6 +1636,20 @@ TEST(pipeline_jobs_matrix_analysis_faults_match_serial) {
        "baseline-build+flat-preprocess-throw", "baseline-build+worker-throw-unknown",
        "raw-build-worker-unknown", "flat-build-worker-unknown", "worker-error", "worker-cap", "worker-timeout-once", "disabled", "render"})) {
     Fixture f("int unused(){return 7;}\nint main(){return 0;}\n"); f.options.samples.clear();
+    analysisMatrix(f,fault);
+  }
+}
+
+TEST(pipeline_jobs_matrix_analysis_cache_status_matches_serial) {
+  // The speculative attempt buffers the worker's cache status with its other
+  // effects: published when consumed, dropped when the attempt is discarded.
+  for (const auto* fault : equivalenceCases({"", "flat-compare", "worker-failure"},
+                                            {"flat-build", "worker-timeout-once", "baseline-build"})) {
+    Fixture f("int unused(){return 7;}\nint main(){return 0;}\n"); f.options.samples.clear();
+    f.options.cacheDirectory = f.temp.path / "cache";
+    f.options.jobs = 1; const auto serial = f.run(fault);
+    if (std::string_view(fault).empty()) CHECK_EQ(serial.pruningCache,"hit");
+    if (std::string_view(fault) == "flat-compare") CHECK_EQ(serial.pruningCache,"not stored: analysis not run");
     analysisMatrix(f,fault);
   }
 }

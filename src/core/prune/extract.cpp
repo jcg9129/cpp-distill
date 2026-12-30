@@ -305,6 +305,7 @@ Result<PruningModel> preparePruning(const Configuration& c, const InlineResult&,
   return m;
 }
 Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOptions& o) {
+  if (o.cacheStatus) o.cacheStatus(o.cacheDirectory ? "miss" : "disabled");
   auto disabled = [&](std::string reason) -> Result<PruningModel> {
     auto m = in; m.disabledReasons.push_back(std::move(reason)); return m;
   };
@@ -316,6 +317,10 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
     { std::ofstream f(input,std::ios::binary); f << encoded.value(); f.close(); if (!f) return Error{"cannot write pruning worker input"}; }
     ProcessSpec spec; spec.cwd = work.path; spec.timeout = o.timeout; spec.maxOutputBytes = o.maxOutputBytes;
     spec.argv = {pathToUtf8(o.executable),"--internal-prune",pathToUtf8(input)};
+    if (o.cacheDirectory) {
+      spec.argv.push_back("--cache-dir");
+      spec.argv.push_back(pathToUtf8(std::filesystem::absolute(*o.cacheDirectory)));
+    }
     if (o.deadline) spec.timeout = std::min(spec.timeout,std::chrono::duration_cast<std::chrono::milliseconds>(*o.deadline-std::chrono::steady_clock::now()));
     if (spec.timeout.count() <= 0) return disabled("pruning worker deadline exceeded");
     auto context = [&](const ProcessResult* r) {
@@ -344,6 +349,14 @@ Result<PruningModel> extractPruning(const PruningModel& in, const PruneWorkerOpt
     const auto& r = run.value();
     if (r.timedOut || r.exitCode || r.signal || r.stdoutTruncated || r.stderrTruncated)
       return disabled("pruning worker failed or reached a limit" + context(&r));
+    if (o.cacheDirectory && o.cacheStatus) {
+      auto statusFile = input; statusFile += ".cache-status";
+      std::ifstream statusInput(statusFile,std::ios::binary);
+      std::string status;
+      std::getline(statusInput,status);
+      if (status == "hit" || status == "miss" || status == "stored" ||
+          (status.starts_with("not stored: ") && status.size() <= 1024)) o.cacheStatus(status);
+    }
     auto model = parsePruningModel(r.stdoutText);
     if (!model.ok()) return disabled("invalid pruning worker result: " + model.error().message + context(&r));
     if (model.value().text != in.text || model.value().parseArgv != in.parseArgv || model.value().compilerSystemDirectories != in.compilerSystemDirectories ||

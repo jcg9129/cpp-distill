@@ -166,3 +166,13 @@ if(TARGET distill_prune_worker)
   add_test(NAME uninstantiated_bodies_pipeline COMMAND distill_uninstantiated_bodies_pipeline $<TARGET_FILE:distill_prune_worker>)
   set_tests_properties(uninstantiated_bodies_pipeline PROPERTIES TIMEOUT 240)
 endif()
+
+# Compile the harness without LLVM locally; execution requires both Clang entry points.
+add_executable(distill_prune_cache_tests prune_cache_tests.cpp)
+target_link_libraries(distill_prune_cache_tests PRIVATE distill_core)
+if(TARGET distill_prune_worker AND TARGET distill)
+  add_dependencies(distill_prune_cache_tests distill_prune_worker distill)
+  add_test(NAME pruning_cache COMMAND distill_prune_cache_tests
+    $<TARGET_FILE:distill_prune_worker> $<TARGET_FILE:distill>)
+  set_tests_properties(pruning_cache PROPERTIES TIMEOUT 240)
+endif()

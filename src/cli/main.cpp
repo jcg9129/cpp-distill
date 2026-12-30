@@ -5,7 +5,7 @@
 #include "core/path.h"
 #include "core/temporary.h"
 #include "clang/evaluate.h"
-#include "clang/prune_extract.h"
+#include "clang/cache_worker.h"
 #include <atomic>
 #include <algorithm>
 #include <cstdlib>
@@ -61,20 +61,6 @@ public:
     return Error{"invalid Clang worker result"};
   }
 };
-int pruneWorker(const std::string& file) {
-  std::ifstream f(pathFromUtf8(file),std::ios::binary);
-  if (!f) throw Error{"cannot open pruning input: " + file};
-  std::string bytes; char buffer[16384];
-  while (f.read(buffer,sizeof(buffer)) || f.gcount()) {
-    if (bytes.size() + static_cast<std::size_t>(f.gcount()) > 256 * 1024 * 1024)
-      throw Error{"pruning input exceeds protocol limit: " + file};
-    bytes.append(buffer,static_cast<std::size_t>(f.gcount()));
-  }
-  if (!f.eof()) throw Error{"cannot read pruning input: " + file};
-  auto m = take(extractPruningInWorker(take(parsePruningModel(bytes))));
-  std::cout << take(serializePruningModel(m));
-  return std::cout ? 0 : 1;
-}
 int worker(const std::string& file) {
   std::ifstream f(pathFromUtf8(file), std::ios::binary);
   ConditionInput in; IntegerModel m; bool integers = false; std::string dialect;
@@ -104,7 +90,10 @@ void publish(const std::filesystem::path& file, std::string_view bytes) {
 #endif
 }
 int run(const std::vector<std::string>& args) {
-  if (args.size() == 3 && args[1] == "--internal-prune") return pruneWorker(args[2]);
+  if ((args.size() == 3 || (args.size() == 5 && args[3] == "--cache-dir")) && args[1] == "--internal-prune") {
+    const auto directory = args.size() == 5 ? std::optional{pathFromUtf8(args[4])} : std::nullopt;
+    return take(runPruningWorker(pathFromUtf8(args[2]),directory)) ? 0 : 1;
+  }
   if (args.size() == 3 && args[1] == "--internal-condition") return worker(args[2]);
   auto parsed = take(parseDistillOptions({args.begin() + 1, args.end()}));
   if (parsed.help) { std::cout << distillHelp(); return 0; }
@@ -141,6 +130,7 @@ int run(const std::vector<std::string>& args) {
   options.mergeOnly = parsed.mergeOnly;
   options.shortenNames = parsed.shortenNames;
   options.jobs = parsed.jobs;
+  if (parsed.cacheDirectory) options.cacheDirectory = std::filesystem::absolute(pathFromUtf8(*parsed.cacheDirectory));
   options.verifyFinal = parsed.verifyFinal;
   options.assumeLibrarySpelledNames = parsed.assumeLibrarySpelledNames;
   options.assumeInstantiationEffects = parsed.assumeInstantiationEffects;

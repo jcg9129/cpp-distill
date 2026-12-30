@@ -3197,8 +3197,8 @@ applicable, plus A12 when member pruning is enabled, but does not need A11. Repo
 `policy: D3e-1, without instantiation-effects`, explicitly record that the flag
 disabled `A11 instantiation-effects`, and omit it from relied-on assumptions.
 The setting is part of serialized worker protocol version 13 and checked as
-immutable input on return. There is no pruning-result cache; the serialized
-model and policy identity distinguish A11, A12, A14, A15, shorten-names,
+immutable input on return. The opt-in exact worker cache (§4.7.1) keys the
+complete serialized model; model and policy identity distinguish A11, A12, A14, A15, shorten-names,
 idempotent-standard-headers and D3f flag combinations.
 
 **Static invariant:** rule 2 on the final rendered text: no removed family's
@@ -3314,6 +3314,247 @@ Clarifications from D3c and D3d (implementation and first measurement, reviewed)
 - **Measurement** attributes unique family bytes to the immediate retaining
   rule, structural bytes apart, and records attempted candidate sizes even
   when the written artifact fell back.
+
+### 4.7.1 Exact worker analysis cache (opt-in, PR J)
+
+`--cache-dir <dir>` selects persistent analysis reuse; a nonempty
+`DISTILL_CACHE_DIR` is its default, and `--no-cache` overrides either selection
+in any order. Off by default. The parent resolves the directory to an absolute
+path and adds `--cache-dir <dir>` to `--internal-prune <input>`. Both executable
+entry points use the same implementation. Only the worker reads or writes the
+persistent cache. A sibling `input.cache-status` carries the report status back
+to the parent, outside stdout/stderr and the unchanged model protocol. A request
+that never reaches analysis reports `not stored: analysis not run`; an attempted
+worker without a usable status reports `miss`. A successful miss reports
+`stored`, or `not stored: <reason>`; a hit reports `hit`. Unselected caching
+reports `disabled`. This applies to shortening's analysis requests as well;
+the report records the last consumed worker request's status.
+
+**Identity and environment.** The key is SHA-256 of length-framed schema
+`cpp-distill-prune-cache-2`, SHA-256 of the executing worker file's exact bytes,
+the loaded-code identity described below, the complete input bytes, and sorted
+environment name/presence/value triples. Version 1 entries are not reused.
+Linux hashes `/proc/self/exe`, retaining the executing inode even if its pathname
+was unlinked/replaced; other hosts use the OS-reported executable path. The file
+is hashed once per worker invocation. Embedded Clang resource headers, name,
+profile and library registries, policy and protocol code are linked into that
+executable, so its digest identifies them too. On hosts without an executing-inode
+handle, executable replacement must be quiescent during the invocation, as must
+other filesystem inputs during an ordinary parse. Failure to identify the
+executable prevents lookup/storage. Cache and verification selection variables
+are excluded: they cannot change the extraction's result.
+
+The environment audit covers `src/clang` and the pinned cc1 construction path,
+not the compiler driver. `constexpr_arms.cpp` reads `DISTILL_D3G_TRACE`; value
+`1` prevents caching (trace output can contain process-local pointers). LLVM
+23.1.5 `CompilerInvocation.cpp` reads `NO_COLOR` when parsing diagnostic options.
+LLVM's Unix `current_path` may use `PWD` after comparing it with `.`; that
+initialization is represented by later VFS query results and `PWD` is keyed too.
+Diagnostic terminal helpers read `TERM` and `COLUMNS`.
+`InitPreprocessor.cpp` and `Preprocessor.cpp` add no environment search inputs;
+`PPMacroExpansion.cpp` reads the clock/local timezone for date/time expansion,
+and file modification time/timezone for timestamp expansion. `SOURCE_DATE_EPOCH`
+is a driver-to-cc1 *argument*, not an environment read by `CreateFromArgs`; cc1
+also does not import the driver's CPATH family. The key conservatively includes
+all of those values, temporary-directory candidates and locale/diagnostic
+settings: `DISTILL_D3G_TRACE`, `SOURCE_DATE_EPOCH`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`,
+`PWD`, `NO_COLOR`, `CLANG_FORCE_COLOR_DIAGNOSTICS`, `TERM`, `COLORTERM`, `COLUMNS`, `LANG`,
+`LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `LC_TIME`, `TZ`, `TZDIR`,
+`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
+`OBJCPLUS_INCLUDE_PATH`, `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET`, and
+`CLANG_MODULE_CACHE_PATH`. Loader selection is also keyed: `LD_PRELOAD`,
+`LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, and
+`DYLD_FRAMEWORK_PATH`. Unset differs from set-to-empty. Raw environment
+values are neither persisted nor reported. The standalone worker consults no
+environment default for its cache directory; the CLI always selects explicitly.
+
+A positive allowlist restricts cacheable cc1 arguments to the currently emitted
+C++ syntax-only configuration, explicit target triple, dialect, ordered macro
+operations, include/resource paths, optimization, character, exception, RTTI and
+pthread settings. The no-default-includes syntax-only skeleton and embedded
+resource directory are required, and include/resource roots must be absolute,
+so driver-style tilde/home and host-default search discovery are outside this
+boundary. A new/unknown option makes extraction uncacheable, without
+changing the actual invocation. PCH/modules, plugins, native CPU discovery,
+VFS remaps, code generation, diagnostic logs, statistics and profile inputs
+therefore cannot silently add dependencies. Native probing remains in its
+existing bounded parent path; its certified result is serialized input. The
+HeaderSearch direct `readlink` path is guarded by a known module-map header;
+module-map loading/building is outside this allowlist. Literal pragmas also
+use a positive cache allowlist (once, pack, message, GCC/Clang diagnostic,
+system_header, dependency and poison, plus GCC visibility/option-stack/target/optimization
+and warning/error pragmas). Unknown or operator-generated pragmas in any file
+refuse storage. This explicitly covers `#pragma clang module build/load`, which
+can invoke ModuleLoader even without `-fmodules`. CompilerInstance's
+module temporaries/cache, diagnostic-log and stats output paths are likewise
+unreachable here. No driver, FrontendAction or code generator is run. The audit
+must be renewed when changing that boundary or the LLVM pin (currently 23.1.5;
+the VFS interface was also checked in 22.1.0).
+
+**Filesystem recording.** `extractPass` wraps the existing resource-over-real
+OverlayFileSystem in a ProxyFileSystem, on *both* constructor-analysis passes.
+The recording is one order-independent set of operation/path/argument/result
+observations across both passes; repeated inconsistent results fail the later
+revalidation rather than choosing an ordering. Successful results and error
+category/code are recorded, including missing directories and missing candidate
+headers. The LLVM 22/23 virtual-method inventory is:
+
+| Method | Observation or fail-closed behavior |
+| --- | --- |
+| `status` | Error or full returned name, type, size, permissions, uid/gid, modification time, physical device/inode identity, external-VFS-name flag. |
+| `openFileForRead`, `openFileForReadBinary` | Text/binary mode and success/error; successful opens must name a regular file and record its status. The returned File is wrapped. |
+| `File::status`, `getName`, `getBuffer`, `close` | All results; buffers record SHA-256 of the **actual returned bytes**, identifier, requested name/size, null-terminator and volatility flags. Revalidation reopens and rehashes. `File::setPath` forwards but refuses storage. |
+| `dir_begin` and iterator increments | Full listing of returned path/type pairs, original enumeration order, initial and increment errors. A replay iterator gives Clang those same results. |
+| `getRealPath`, `exists`, `isLocal`, `makeAbsolute`, `getCurrentWorkingDirectory` | Inputs and exact returned results/errors, including output buffers. Working-directory queries are never normalized across different temporary directories. |
+| `setCurrentWorkingDirectory` | Forwarded, but makes the run uncacheable because it changes the context of other observations. |
+| `visitChildFileSystems`, `printImpl` | Forwarded, but makes the run uncacheable; visitation exposes an unwrapped filesystem. |
+| Destructor / RTTI anchor | Lifetime/type bookkeeping; no parse observation. |
+
+Nonvirtual `getBufferForFile`, `equivalent`, `visit`, and recursive directory
+iteration dispatch through the covered methods; they cannot bypass recording.
+Embedded-tree inode numbers are allocated afresh by InMemoryFileSystem. Only
+these IDs are compared modulo renaming to the immutable tree's path identity;
+its no-hard-link/no-symlink tree and contents are fixed by the executable key,
+so every equality relation Clang can observe is preserved. Physical file IDs
+remain exact, preserving hard-link/pragma-once identity. Resource observations
+are evaluated on the same freshly constructed overlay, not on the host's
+similarly named paths. All metadata and all content observations must match;
+restoring a header's size and mtime cannot hide changed contents.
+
+The `src/clang` direct-access audit found one parse-side OS filesystem call:
+`constexpr_arms.cpp`'s `llvm::sys::fs::real_path`. It now delegates through a
+recording helper, retaining its original *physical* real-path semantics rather
+than replacing it with resource-overlay canonicalization. The same native call,
+including negative results, is reevaluated at lookup. The environment trace
+read is covered above. Path separator/dot operations are lexical, resources
+are immutable memory, and the worker's input read is the already-keyed byte
+string. There are no other direct std::filesystem/fs reads, clock/random/pid,
+locale changes or analysis threads in the extraction sources. Worker entry
+path conversion and cache/input/status I/O are protocol plumbing, not hidden
+parse inputs. Any future direct observation must join this audit and recorder
+or explicitly refuse storage.
+
+**Refusals and protocol.** MacroExpands observes time-macro expansions before
+user/system filtering, including macro arguments and pasted/rescanned builtin
+names. Expansion of any `__DATE__`, `__TIME__` or `__TIMESTAMP__` refuses storage,
+even with a fixed date epoch or a command-line redefinition. Clang diagnostics
+of every emitted level, errors in invocation/target/parse, debug pragmas
+(which may print directly or include process-local pointers), active tracing,
+non-regular opened files, unaudited/generated pragmas, observation/listing limits
+and the unrecorded operations
+above also refuse. An extraction/serialization failure, process limit or failed
+stdout write never stores. Refusing caching does not change the pruning model
+or invoke different semantic checks. Only successful, silent analyses can be
+stored, so a hit has the exact stdout, empty stderr and zero worker exit status
+of its miss. Warnings are conservatively uncacheable to preserve stderr without
+serializing/replaying diagnostics. The diagnostic printer still forwards every
+message exactly as before. Cache status never enters the model or stderr.
+
+**Lookup, persistence and soundness.** A cache entry contains its key, abstract
+observations and exact stdout bytes, with SHA-256 integrity over the complete
+length-framed payload. The core component has no LLVM dependency: a worker-supplied
+evaluator supplies current observation results. Unknown operations, evaluation
+errors/exceptions, unreadable entries, wrong schema/key/filename, malformed
+framing and integrity failures are misses. Every matching candidate re-evaluates
+all recorded observations; read buffers are rehashed rather than trusting
+metadata. Several candidates may exist for one key. After a successful miss,
+the worker revalidates its own observations again before storage; inconsistent
+observations and filesystem changes detected during analysis prevent storage.
+As with parsing directly, correctness requires filesystem inputs to be stable
+while observed: this is not a filesystem snapshot or a defense against an
+adversary mutating files between individual queries. It does support concurrent
+cache writers; they do not mutate analysis inputs.
+
+`src/core/prune/cache_runtime.{h,cpp}` enumerates the worker's loaded code
+objects before lookup and again before storage. ELF uses `dl_iterate_phdr`,
+macOS uses `_dyld_image_count`/`_dyld_get_image_name`, and Windows uses
+`EnumProcessModules`/`GetModuleFileNameW`. The main executable is covered by its
+separate digest. Every other object must pass an explicit platform allowlist:
+
+- ELF: exact SONAMEs `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`,
+  `librt.so.1`, `libgcc_s.so.1`, `ld-linux.so.2`, `ld64.so.1`, `ld64.so.2`,
+  or a versioned `ld-linux-*.so.*` loader; the kernel objects
+  `linux-vdso.so.1`/`linux-gate.so.1` are handled separately. Both loader paths
+  and resolved file paths must be under `/lib/` or `/usr/lib/` (also their
+  `32`, `64`, and `x32` variants, including multiarch subdirectories). A familiar
+  basename in an arbitrary preload directory is insufficient. Unfamiliar ELF
+  runtimes or nonstandard installations conservatively refuse caching.
+- macOS: direct `lib*.dylib` children of `/usr/lib/system/`, the OS
+  `/usr/lib/libSystem{,.B}.dylib`, `/usr/lib/libc++.1.dylib`,
+  `/usr/lib/libc++abi{,.1}.dylib`, `/usr/lib/libobjc.A.dylib` (the OS exception
+  runtime used by libc++abi), and `/usr/lib/dyld`.
+- Windows: DLLs whose canonical paths are under the canonical Windows system
+  directory, with a directory-boundary check and case-insensitive comparison.
+
+Shared LLVM/Clang, non-OS C++ runtimes (including `libstdc++.so.6`), plugins,
+and other preloaded/inserted libraries refuse caching with the object's path
+in the status reason. Failure to enumerate or identify any object also refuses
+caching. This keeps statically linked release builds eligible while making
+unexpected dynamic dependencies visible.
+
+The loaded-code identity length-frames each object's path and SHA-256 of its
+file bytes in loader order (order can affect symbol interposition). Each file
+is hashed at most once per worker process; the second enumeration reuses its
+digest and checks size/mtime for changes. Aliases share a canonical-path digest.
+Linux's fileless vDSO is identified by `uname` kernel release/version/machine.
+macOS always keys `sysctlbyname("kern.osversion")` and the dyld shared-cache
+UUID when `_dyld_get_shared_cache_uuid` is available. Images whose actual
+mapped headers lie in `_dyld_get_shared_cache_range` use that build/cache
+identity instead of hashing unrelated or nonexistent filesystem stubs. If cache
+membership cannot be determined, file hashing is required; absent files refuse caching. Checking
+mapped addresses avoids mistaking an on-disk override for a cached image.
+Other macOS images are file-hashed too. The UUID's unavailability is explicitly
+keyed. OS updates and shared-cache changes therefore invalidate reuse.
+
+A changed image list/identity prevents storage. A candidate hit is checked
+again after observation revalidation, which could initialize lazy runtime
+facilities; changed or forbidden objects discard that candidate and run
+extraction without caching. VERIFY recomputation also rechecks loaded code
+before accepting its comparison. Runtime library files, including their symlinks,
+must remain quiescent from process loading through worker completion, just
+like the executable and other parse inputs. Metadata checks are an additional
+change detector, not a snapshot of executable mappings or a defense against
+concurrent replacement with restored metadata. Neither dlopen plugins nor
+transient arbitrary code loading are audited cacheable extraction paths.
+
+For a fixed executable/loaded-code/input/environment, a deterministic parse can
+first diverge from its earlier execution only at an external observation. The recorded
+result of that query must differ, invalidating the hit. This includes negative
+searches before a later successful header: creating a shadowing header changes
+an earlier observation. There is no unobserved clock expansion or allowed
+side-effecting/nondeterministic subsystem on a stored path. The induction
+therefore preserves the parse's control flow and all model bytes. A match permits
+returning the earlier stdout; all parent protocol/model validation, retention,
+rendering invariants, artifact selection, deadlines and verification builds
+still execute unchanged. No pruning assumption is added by this cache.
+
+The layout is `<dir>/cpp-distill-prune-cache-2/<key>/<entry-sha256>.entry`.
+Files are published by writing a private `.tmp-*` directory's `entry` file under
+the key directory, closing it, then renaming it to the content-derived final
+name on the same filesystem. Concurrent identical writers either replace the
+same identical bytes or observe that those bytes already exist (Windows);
+different header states have different filenames. Readers ignore staging
+names and incomplete/corrupt entries. Interrupted writers may leave ignored
+staging directories. There is no eviction; the entire directory is disposable
+and can be deleted at any time. Cache errors never reject an otherwise valid
+analysis. Use a private directory: integrity detects accidental corruption,
+not a malicious writer with access to source-derived models and paths.
+
+`DISTILL_CACHE_VERIFY=1` recomputes every hit within the same bounded worker,
+compares exact stdout before writing it, and exits nonzero with
+`pruning analysis cache VERIFY MISMATCH` on a difference (or `VERIFY FAILED`
+if recomputation becomes uncacheable). It does not create another cache key.
+LLVM-free tests cover all platform allowlists, loaded object paths/digests/order,
+kernel/OS-build/shared-cache identity and loader environment presence, as well
+as framing/key identity, binary output, schema/integrity,
+corrupt/truncated entries, restored-size/mtime content changes, negative lookups,
+unknown/failed evaluators, multiple states and concurrent publication. The
+Clang CI harness compares uncached/miss/hit protocol bytes, tests changed and
+shadowing headers, all three time macros in system headers, successful and
+forced-failing cross-checks, corrupt entries, parent worker integration, and
+the real CLI's `--no-cache` precedence. With non-system dynamic dependencies,
+that harness instead checks repeated refusal, VERIFY refusal, protocol
+equivalence to an uncached run, and absence of cache writes.
 
 ### 4.8 Rendering
 

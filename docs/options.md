@@ -310,6 +310,39 @@ The default is now the hardware thread count, clamped to 2–4 (2 if unknown).
 Without runtime samples, raw and flat verification builds overlap later analysis; every build still has to pass before its
 successor can be accepted.
 
+### `--cache-dir <dir>` and `--no-cache`
+
+Opt into a persistent cache of the pruning worker's exact serialized analysis.
+Without the flag, a nonempty `DISTILL_CACHE_DIR` selects the directory. The flag
+wins over the environment; `--no-cache` disables both, in either flag order.
+With neither, the cache is disabled. Relative directories are resolved against
+the CLI's working directory before starting a worker.
+
+A hit requires the same worker executable bytes, serialized input and audited
+environment values, and identical results for every recorded filesystem query.
+Read files are hashed again, including headers; mtimes alone never establish a
+hit. Missing-header lookups are checked too, so adding a header in an earlier
+include directory invalidates the entry. This caches analysis only: the model,
+pruning rules, artifact checks and verification builds keep their usual behavior.
+
+The report says `pruning analysis cache: hit`, `stored` (a miss successfully
+saved), `miss`, `not stored: <reason>`, or `disabled`. Errors, diagnostics, time
+macro expansions (`__DATE__`, `__TIME__`, `__TIMESTAMP__`), tracing, unaudited
+cc1 options and unrecorded observations prevent storage. Changes to a queried
+working directory can cause conservative misses. See the
+[cache contract](design.md#471-exact-worker-analysis-cache-opt-in-pr-j) for the
+filesystem and environment audit, layout and limits.
+
+The directory contains source-derived analysis and header paths; use a private
+local directory. Entries have integrity checks, tolerate interrupted/concurrent
+writers, and are disposable. There is no eviction; delete the directory at any
+time. An unreadable or corrupt entry is a miss. A write failure keeps the usual
+analysis result and reports that it was not stored.
+
+For CI, `DISTILL_CACHE_VERIFY=1` also recomputes a hit and compares stdout byte
+for byte. A mismatch fails the worker with a clear error. This setting is not
+part of the analysis key, so it can check entries created without verification.
+
 ### `--verify=all|final`
 
 With the default `all`, every rendering stage is built and checked. With

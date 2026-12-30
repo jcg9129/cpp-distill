@@ -3,16 +3,23 @@
 #include "core/path.h"
 #include "distill_build_version.h"
 #include <charconv>
+#include <cstdlib>
 
 namespace distill {
 Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   CliOptions o;
-  bool speedOptionSpecified = false;
+  bool speedOptionSpecified = false, cacheOptionSpecified = false;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto& a = args[i];
     if (a == "--help") { o.help = true; return o; }
     if (a == "--version") { o.version = true; return o; }
-    if (a == "--no-prune") o.noPrune = true;
+    if (a == "--no-cache") { o.noCache = true; cacheOptionSpecified = true; }
+    else if (a == "--cache-dir") {
+      cacheOptionSpecified = true;
+      if (++i == args.size() || args[i].empty()) return Error{"missing value for --cache-dir"};
+      o.cacheDirectory = args[i];
+    }
+    else if (a == "--no-prune") o.noPrune = true;
     else if (a == "--merge-only") o.mergeOnly = true;
     else if (a == "--no-assume" || a.starts_with("--no-assume=")) {
       std::string names;
@@ -86,12 +93,16 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   }
   if (o.judgeProbe || o.judgeCheck) {
     if ((o.judgeProbe && o.judgeCheck) || o.judge || !o.compile.empty() || o.output || o.report ||
-        speedOptionSpecified || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeArityDeadGuides || !o.assumeUninstantiatedBodies || !o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
+        speedOptionSpecified || cacheOptionSpecified || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeArityDeadGuides || !o.assumeUninstantiatedBodies || !o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
       return Error{"judge diagnostics cannot be combined with distillation options or a compile command"};
     if (o.part && !o.judgeProbe) return Error{"--part requires --judge-probe"};
     if (o.record && !o.judgeCheck) return Error{"--record requires --judge-check"};
     if (o.judgeCheck && o.judgeOutputs.empty()) return Error{"--judge-check requires output files"};
     return o;
+  }
+  if (o.noCache) o.cacheDirectory.reset();
+  else if (!o.cacheDirectory) {
+    if (const char* directory = std::getenv("DISTILL_CACHE_DIR"); directory && *directory) o.cacheDirectory = directory;
   }
   if (o.mergeOnly) {
     const char* conflict = nullptr;
@@ -121,6 +132,8 @@ std::string distillHelp() {
       "  --judge <selector>  profile name, alias or TOML path; list shows profiles\n"
       "  --judge-probe <selector> [--part N/M] print diagnostic source\n"
       "  --judge-check <selector> <output-file>... [--record <dir>] compare diagnostics\n"
+      "  --cache-dir <dir> persistent exact pruning analysis cache (or DISTILL_CACHE_DIR)\n"
+      "  --no-cache        disable the pruning cache, including its environment default\n"
       "  --report <file>    validation, conditional and pruning report\n"
       "  --no-prune         keep every declaration, but still resolve preprocessor conditionals\n"
       "                     for the judge and remove inactive #if branches (flat);\n"
