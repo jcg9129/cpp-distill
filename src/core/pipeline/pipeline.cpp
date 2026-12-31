@@ -64,12 +64,38 @@ struct Pipeline {
   };
   CompileCommand command;
   const DistillOptions& options;
-  ConditionEvaluator& evaluator;
+  struct Evaluator : ConditionEvaluator {
+    Pipeline& pipeline;
+    ConditionEvaluator& target;
+    Evaluator(Pipeline& p, ConditionEvaluator& e) : pipeline(p), target(e) {}
+    Result<bool> evaluate(const ConditionInput& input) override {
+      if (!pipeline.options.timings) return target.evaluate(input);
+      TimingEvaluationScope scope(pipeline.result.unreportedTimings,pipeline.speculative());
+      return target.evaluate(input);
+    }
+  } evaluator;
   ProcessRunner runner;
   PipelineResult result;
   TemporaryDirectory work;
   Clock::time_point deadline;
   std::string currentStep;
+  bool preparingRenderings = false;
+  void changeStep(std::string_view name) {
+    if (options.timings) options.timings->changeStep(name);
+    currentStep = name;
+  }
+  bool speculative() const {
+    return preparingRenderings || baselineGate.before || rawGate.before || flatGate.before;
+  }
+  Result<ProcessResult> invoke(const ProcessSpec& spec, const std::string& phase, bool speculative, ProcessRecord* record, const ProcessRunner* execution = nullptr) {
+    const auto& run = execution ? *execution : runner;
+    if (!options.timings) return run(spec);
+    TimingProcess event(options.timings,spec,phase,speculative);
+    if (record) record->timing = event.id();
+    auto outcome = run(spec);
+    event.finish(outcome);
+    return outcome;
+  }
   std::optional<Configuration> flatConfiguration;
   std::map<std::string,std::vector<ProcessResult>> runs;
   std::map<std::filesystem::path,ProcessAttempt> preprocessed;
@@ -126,7 +152,7 @@ struct Pipeline {
     return options.jobs > 1 && options.samples.empty() && independentCompilerCommand(command) && independentCompilerCommand(c.command);
   }
   Pipeline(const CompileCommand& c, const DistillOptions& o, ConditionEvaluator& e, ProcessRunner r)
-      : command(c), options(o), evaluator(e), runner(std::move(r)), work(".distill-work-", o.temporaryRoot) {}
+      : command(c), options(o), evaluator(*this,e), runner(std::move(r)), work(".distill-work-", o.temporaryRoot) {}
   void progress(std::string_view message) {
     if (!options.progress) return;
     for (auto* gate : {&flatGate,&rawGate,&baselineGate}) if (gate->before) {
@@ -136,7 +162,7 @@ struct Pipeline {
   }
   void step(std::string_view name) {
     deadline = Clock::now() + options.stepTimeout;
-    currentStep = name;
+    changeStep(name);
     progress(name);
   }
   Result<ProcessSpec> prepareProcess(const ProcessSpec& input, Clock::time_point processDeadline,
@@ -158,7 +184,8 @@ struct Pipeline {
     const auto& spec = prepared.value();
     if (record) result.processes.push_back({currentStep, spec});
     if (launched) *launched = ProcessRecord{currentStep,spec};
-    auto run = processTask([&] { return runner(spec); });
+    auto* processRecord = launched ? &launched->value() : record ? &result.processes.back() : nullptr;
+    auto run = processTask([&] { return invoke(spec,currentStep,speculative() || !record,processRecord); });
     return checkedProcess(std::move(run), spec, processDeadline, currentStep, compilation);
   }
   static Result<ProcessResult> checkedProcess(Result<ProcessResult> run, const ProcessSpec& spec,
@@ -312,11 +339,11 @@ struct Pipeline {
       pending.finished = std::move(attempt);
     } else {
       const auto launched = Clock::now();
-      pending.build = std::async(std::launch::async,[spec,launched,phase = pending.step,run = runner] {
+      pending.build = std::async(std::launch::async,[spec,launched,phase = pending.step,this,run = runner] {
         ProcessAttempt attempt; attempt.record = ProcessRecord{phase,spec};
         // Check the raw process outcome only at serial consumption, using that
         // step's remaining budget. A timeout still wins over compiler failure.
-        attempt.outcome = processTask([&] { return run(spec); });
+        attempt.outcome = processTask([&] { return invoke(spec,phase,true,&*attempt.record,&run); });
         attempt.work = Clock::now() - launched;
         return attempt;
       });
@@ -341,23 +368,28 @@ struct Pipeline {
     // Preparation has no visible state until the corresponding serial stage is
     // reached. Shortening's worker records and diagnostic are buffered too.
     auto savedResult = result;
+    preparingRenderings = true;
     try {
-      currentStep = "unmarked checks"; deadline = Clock::now() + options.stepTimeout;
+      changeStep("unmarked checks"); deadline = Clock::now() + options.stepTimeout;
+      TimingPhase unmarkedTiming(options.timings,"render unmarked");
       auto bytes = take(withoutLineMarkers(rendered));
       take(unmarkedInvariant(rendered.provenance.text,bytes));
       auto path = work.path / "unmarked.cpp"; write(path,bytes);
       preparedRenderings.emplace("unmarked",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
+      unmarkedTiming.stop();
       if (!options.verifyFinal || !(options.compactWhitespace || options.shortenNames))
         launchRendering("unmarked",currentStep,path,deadline);
       if (options.compactWhitespace || options.shortenNames) {
-        currentStep = "compact checks"; deadline = Clock::now() + options.stepTimeout;
+        changeStep("compact checks"); deadline = Clock::now() + options.stepTimeout;
+        TimingPhase compactTiming(options.timings,"render compact");
         auto compacted = take(compactWhitespace(bytes));
         take(unmarkedInvariant(bytes,compacted)); bytes = std::move(compacted);
         path = work.path / "compact.cpp"; write(path,bytes);
         preparedRenderings.emplace("compact",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
+        compactTiming.stop();
         if (!options.verifyFinal || !options.shortenNames) launchRendering("compact",currentStep,path,deadline);
         if (options.shortenNames) {
-          currentStep = "shorten-names checks"; deadline = Clock::now() + options.stepTimeout;
+          changeStep("shorten-names checks"); deadline = Clock::now() + options.stepTimeout;
           PreparedShortening prepared;
           const auto records = result.processes.size(), diagnostics = result.diagnostic.size();
           try { prepared.candidate = prepareShortening(bytes); }
@@ -379,13 +411,17 @@ struct Pipeline {
       // Repeat a refused preparation at its serial point, where its existing
       // handler supplies the exact fallback and diagnostic.
     }
-    result = std::move(savedResult); currentStep = savedStep;
+    preparingRenderings = false;
+    result = std::move(savedResult); changeStep(savedStep);
     // Descendant preparation is not work in the pruned checks step.
     deadline = savedDeadline + (Clock::now() - started);
   }
   template<class Prepare> std::string renderingBytes(const std::string& name, Prepare prepare) {
     auto pending = preparedRenderings.extract(name);
-    if (pending.empty()) return prepare();
+    if (pending.empty()) {
+      TimingPhase timing(options.timings,"render");
+      return prepare();
+    }
     deadline -= pending.mapped().work;
     return std::move(pending.mapped().bytes);
   }
@@ -406,9 +442,9 @@ struct Pipeline {
     gate.record = {currentStep,spec}; result.processes.push_back(gate.record);
     const auto phaseDeadline = deadline;
     gate.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,processStep = currentStep,
-                                              verify = std::move(verify),run = runner]() -> Result<ProcessResult> {
+                                              verify = std::move(verify),this,&gate,run = runner]() -> Result<ProcessResult> {
       return processTask([&]() -> Result<ProcessResult> {
-        auto result = checkedProcess(run(spec),spec,phaseDeadline,processStep);
+        auto result = checkedProcess(invoke(spec,processStep,true,&gate.record,&run),spec,phaseDeadline,processStep);
         if (result.ok()) {
           if (!std::filesystem::is_regular_file(program))
             return Error{"compiler did not produce an executable for " + pathToUtf8(source)};
@@ -421,6 +457,16 @@ struct Pipeline {
   Result<bool> finishBuild(BuildGate& gate) {
     if (!gate.build.valid()) return true;
     auto built = gate.build.get();
+    if (options.timings) {
+      // Its launch record may live in several rollback snapshots. Keep the
+      // id on all copies before a predecessor can restore one.
+      auto update = [&](PipelineResult& r) {
+        for (auto& p : r.processes) if (p.step == gate.record.step && p.spec.argv == gate.record.spec.argv)
+          p.timing = gate.record.timing;
+      };
+      update(result);
+      for (auto* other : {&baselineGate,&rawGate,&flatGate}) if (other->before) update(*other->before);
+    }
     if (!built.ok()) {
       // Publish only the gate's launch record, dropping all successor state.
       result = std::move(*gate.before);
@@ -533,6 +579,7 @@ struct Pipeline {
   }
   PruningModel strip(const PruningModel& m) {
     if (!options.stripComments && !options.shortenNames) return m;
+    TimingPhase timing(options.timings,"render");
     auto rendered = take(renderSource(m,nullptr,true));
     take(renderingInvariant(m,nullptr,rendered.provenance.text));
     return std::move(rendered.provenance);
@@ -559,6 +606,7 @@ struct Pipeline {
     m.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
     slot();
     PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.timings = options.timings != nullptr;
     worker.cacheDirectory = options.cacheDirectory; worker.cacheStatus = cacheStatus;
     worker.timeout = options.stepTimeout; worker.deadline = phaseDeadline;
     worker.runner = runWorker;
@@ -592,7 +640,7 @@ struct Pipeline {
         prepared.processes.push_back({"pruning analysis",spec});
         // Preserve reported failures/timeouts, including one-shot injected
         // faults. Only an exhausted budget requires a serial repetition below.
-        return runner(spec);
+        return invoke(spec,"pruning analysis",true,&prepared.processes.back());
       };
       auto runNative = [&](const ProcessSpec& input) -> Result<ProcessResult> {
         auto spec = input;
@@ -642,7 +690,7 @@ struct Pipeline {
     return analyzePruning(*flatConfiguration,raw,result.resolution,withoutA16A18A19,deadline,
         [this] { renderingSlot(); },
         [this](const ProcessSpec& spec) -> Result<ProcessResult> {
-          result.processes.push_back({currentStep,spec}); return runner(spec);
+          result.processes.push_back({currentStep,spec}); return invoke(spec,currentStep,speculative(),&result.processes.back());
         },[this](const ProcessSpec& spec) { return limited(spec,true,true); },result.diagnostic,
         [this](std::string status) { result.pruningCache = std::move(status); });
   }
@@ -658,7 +706,10 @@ struct Pipeline {
       try {
         auto m = pruningAnalysis(raw,withoutA16A18A19);
         result.pruningModel = std::move(m);
-        result.retention = take(computeRetention(*result.pruningModel));
+        {
+          TimingPhase timing(options.timings,"retention");
+          result.retention = take(computeRetention(*result.pruningModel));
+        }
         for (const auto& name : options.keep) {
           const auto& families = result.pruningModel->families;
           if (std::none_of(families.begin(),families.end(),[&](const auto& f) {
@@ -672,6 +723,7 @@ struct Pipeline {
         if (options.noPrune) { result.diagnostic += "pruning disabled: --no-prune\n"; return; }
         check = "rendering";
         step("render pruned");
+        TimingPhase rendering(options.timings,"render");
         auto rendered = take(renderSource(*result.pruningModel,&*result.retention,options.stripComments || options.shortenNames));
         result.retention->trimming = rendered.trimming;
         const auto& bytes = rendered.provenance.text;
@@ -680,6 +732,7 @@ struct Pipeline {
         check = "static name invariant";
         take(staticNameInvariant(*result.pruningModel,*result.retention,bytes));
         if (Clock::now() >= deadline) throw Error{"pruned rendering deadline exceeded"};
+        rendering.stop();
         const auto path = work.path / "pruned.cpp"; write(path,bytes);
         if (!finishFlat()) return;
         step("pruned checks");
@@ -843,11 +896,12 @@ struct Pipeline {
     input.assumeUnobservedGuardMacros = options.assumeUnobservedGuardMacros;
     renderingSlot();
     PruneWorkerOptions worker; worker.executable = options.pruningWorker; worker.temporaryRoot = work.path;
+    worker.timings = options.timings != nullptr;
     worker.cacheDirectory = options.cacheDirectory;
     worker.cacheStatus = [this](std::string status) { result.pruningCache = std::move(status); };
     worker.timeout = options.stepTimeout; worker.deadline = deadline;
     worker.runner = [this](const ProcessSpec& spec) -> Result<ProcessResult> {
-      result.processes.push_back({currentStep,spec}); return runner(spec);
+      result.processes.push_back({currentStep,spec}); return invoke(spec,currentStep,speculative(),&result.processes.back());
     };
     auto nativeOptions = worker; nativeOptions.maxOutputBytes = options.maxPreprocessOutput;
     nativeOptions.runner = [this](const ProcessSpec& s) { return limited(s,true,true); };
@@ -855,6 +909,7 @@ struct Pipeline {
     if (!nativeStatus.empty()) result.diagnostic += nativeStatus + '\n';
     const auto model = take(extractPruning(input,worker));
     if (!model.disabledReasons.empty()) throw Error{"shorten-names analysis: " + model.disabledReasons.front()};
+    TimingPhase timing(options.timings,"render shortened");
     auto candidate = take(shortenNamesSource(original,model));
     take(shortenNamesInvariant(original,candidate.text,candidate.renames));
     return candidate;
@@ -926,6 +981,7 @@ struct Pipeline {
                const std::filesystem::path& b, const InlineResult& raw, const Configuration* baseline = nullptr) {
     prefetchPreprocessing(baseline ? *baseline : c,a,!original,c,b);
     auto left = preprocess(baseline ? *baseline : c, a, !original), right = preprocess(c, b, true);
+    TimingPhase timing(options.timings,original ? "raw preprocessed comparison" : "flat preprocessed comparison");
     take(comparePreprocessed(left, right, originalFileMapper(raw)));
   }
   void changes(Configuration& c) {
@@ -973,8 +1029,10 @@ struct Pipeline {
       step("inline");
       InlineOptions io; if (options.profile) io.libraries = options.profile->libraries;
       io.deadline = deadline;
+      TimingPhase inlining(options.timings,"inline");
       auto raw = take(inlineSources(command, take(buildIncludeSearch(command, local.probe.searchLists)), io));
       if (Clock::now() >= deadline) throw Error{"inline deadline exceeded"};
+      inlining.stop();
       raw.keepOffsets = take(captureKeepOffsets(raw.text));
       auto rawChecked = strip(sourceModel(raw.text,raw.lineMap,raw.keepOffsets));
       if (Clock::now() >= deadline) throw Error{"raw rendering deadline exceeded"};
@@ -1016,7 +1074,9 @@ struct Pipeline {
         ro.assumeLibraryMacroValues = options.assumeLibraryMacroValues;
         if (!options.profile) ro.requirements.dialect = local.probe.dialect.name;
         // No profile means no local predefined facts: preserve the D2d rule.
+        TimingPhase resolving(options.timings,"resolution");
         result.resolution = take(resolveConditions(raw, command, evaluator, ro));
+        resolving.stop();
         if (Clock::now() >= deadline) throw Error{"resolution deadline exceeded"};
         if (!result.resolution.disabledReasons.empty()) {
           std::string why = "resolution disabled";
@@ -1034,6 +1094,7 @@ struct Pipeline {
         };
         publish(std::move(result.resolution));
         step("select configuration");
+        TimingPhase selecting(options.timings,"configuration selection");
         std::vector<std::pair<std::filesystem::path, bool>> candidates;
         if (options.profile) for (const auto& compiler : options.profile->check) {
           auto found = resolveExecutable(pathFromUtf8(compiler), command.cwd);
@@ -1042,6 +1103,7 @@ struct Pipeline {
         }
         candidates.emplace_back(command.compiler, false);
         auto checkFlat = [&](const Configuration& c, const ResolveResult& observed) {
+          selecting.stop();
           step("flat checks");
           try {
             const auto preparation = Clock::now();
@@ -1222,7 +1284,15 @@ Result<std::vector<RunSample>> collectRunSamples(const std::vector<std::string>&
 }
 Result<PipelineResult> distillProgram(const CompileCommand& command, const DistillOptions& options,
                                     ConditionEvaluator& evaluator, ProcessRunner runner) {
-  try { return Pipeline(command, options, evaluator, std::move(runner)).run(); }
+  try {
+    auto result = Pipeline(command, options, evaluator, std::move(runner)).run();
+    if (options.timings) {
+      options.timings->closeStep();
+      for (const auto& record : result.processes) options.timings->retain(record.timing);
+      for (const auto id : result.unreportedTimings) options.timings->retain(id);
+    }
+    return result;
+  }
   catch (const Error& e) { return e; }
   catch (const std::exception& e) { return Error{std::string("pipeline: ") + e.what()}; }
 }

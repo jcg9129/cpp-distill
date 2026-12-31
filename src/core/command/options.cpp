@@ -19,6 +19,10 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
       if (++i == args.size() || args[i].empty()) return Error{"missing value for --cache-dir"};
       o.cacheDirectory = args[i];
     }
+    else if (a == "--timings") {
+      if (++i == args.size() || args[i].empty()) return Error{"missing value for --timings"};
+      o.timings = args[i];
+    }
     else if (a == "--no-prune") o.noPrune = true;
     else if (a == "--merge-only") o.mergeOnly = true;
     else if (a == "--no-assume" || a.starts_with("--no-assume=")) {
@@ -93,12 +97,15 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
   }
   if (o.judgeProbe || o.judgeCheck) {
     if ((o.judgeProbe && o.judgeCheck) || o.judge || !o.compile.empty() || o.output || o.report ||
-        speedOptionSpecified || cacheOptionSpecified || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeArityDeadGuides || !o.assumeUninstantiatedBodies || !o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
+        speedOptionSpecified || cacheOptionSpecified || o.timings || o.noPrune || o.mergeOnly || !o.assumeLibrarySpelledNames || o.shortenNames || !o.assumeArityDeadGuides || !o.assumeUninstantiatedBodies || !o.assumeConstrainedOutMembers || !o.assumeDiscardedArms || !o.assumeInstantiationEffects || !o.assumeLibrarySpelledMembers || !o.assumeLibraryMacroValues || !o.assumeUnspelledFunctions || !o.assumeIdempotentStandardHeaders || !o.assumeUnobservedGuardMacros || o.stripComments || o.noLineMarkers || o.strict || !o.keep.empty() || !o.verifyRun.empty())
       return Error{"judge diagnostics cannot be combined with distillation options or a compile command"};
     if (o.part && !o.judgeProbe) return Error{"--part requires --judge-probe"};
     if (o.record && !o.judgeCheck) return Error{"--record requires --judge-check"};
     if (o.judgeCheck && o.judgeOutputs.empty()) return Error{"--judge-check requires output files"};
     return o;
+  }
+  if (!o.timings) {
+    if (const char* file = std::getenv("DISTILL_TIMINGS"); file && *file) o.timings = file;
   }
   if (o.noCache) o.cacheDirectory.reset();
   else if (!o.cacheDirectory) {
@@ -142,6 +149,7 @@ std::string distillHelp() {
       "  --judge-check <selector> <output-file>... [--record <dir>] compare diagnostics\n"
       "  --cache-dir <dir> persistent exact pruning analysis cache (or DISTILL_CACHE_DIR)\n"
       "  --no-cache        disable the pruning cache, including its environment default\n"
+      "  --timings <file>   best-effort JSON-lines timing trace (or DISTILL_TIMINGS)\n"
       "  --report <file>    validation, conditional and pruning report\n"
       "  --no-prune         keep every declaration, but still resolve preprocessor conditionals\n"
       "                     for the judge and remove inactive #if branches (flat);\n"

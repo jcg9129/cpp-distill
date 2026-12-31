@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <thread>
 #include "core/prune/extract.h"
+#include "core/timings.h"
 
 namespace distill {
 struct RunSample { std::string name; std::filesystem::path input; };
 Result<std::vector<RunSample>> collectRunSamples(const std::vector<std::string>& paths,
                                                 const std::filesystem::path& cwd);
 struct DistillOptions {
+  Timings* timings = nullptr;
   bool noPrune = false, mergeOnly = false, stripComments = false;
   bool assumeUninstantiatedBodies = true;
   bool assumeArityDeadGuides = true;
@@ -51,7 +53,7 @@ struct ArtifactCheck {
   std::optional<Configuration> configuration;
   std::vector<ResolutionDecision> satisfied;
 };
-struct ProcessRecord { std::string step; ProcessSpec spec; bool reusedProbe = false; };
+struct ProcessRecord { std::string step; ProcessSpec spec; bool reusedProbe = false; Timings::Id timing = 0; };
 struct PipelineResult {
   int exitCode = 1;
   std::string artifact, verification = "local", runtime = "not requested", bytes;
@@ -71,6 +73,8 @@ struct PipelineResult {
   std::optional<PruningResult> retention;
   std::set<std::string> assumptions;
   std::vector<ProcessRecord> processes;
+  // Timing-only ids for condition-worker children, omitted from reports.
+  std::vector<Timings::Id> unreportedTimings;
 };
 // Does not publish: bytes are the exact validated bytes for the caller to write.
 // Expected check failures return exitCode=1 or the last checked fallback.

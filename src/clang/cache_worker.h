@@ -9,5 +9,6 @@ namespace distill {
 // never stdout/stderr (which remain the worker protocol).
 Result<bool> runPruningWorker(const std::filesystem::path& input,
                               const std::optional<std::filesystem::path>& cacheDirectory,
-                              bool standaloneDiagnostics = false);
+                              bool standaloneDiagnostics = false,
+                              const std::optional<std::filesystem::path>& timings = std::nullopt);
 } // namespace distill

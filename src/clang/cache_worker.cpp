@@ -4,6 +4,8 @@
 #include "clang/prune_extract.h"
 #include "core/prune/cache_runtime.h"
 #include "core/path.h"
+#include "core/timings.h"
+#include <memory>
 #include "core/process/process.h"
 #include "core/profile/sha256.h"
 #include <algorithm>
@@ -63,7 +65,18 @@ void reportStatus(const std::filesystem::path& input, const std::string& status)
 }
 }
 Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
-                              const std::optional<std::filesystem::path>& directory, bool standalone) {
+                              const std::optional<std::filesystem::path>& directory, bool standalone,
+                              const std::optional<std::filesystem::path>& timings) {
+  // Declared first so this writes the sidecar after all measured scopes unwind,
+  // including early errors. Nothing is constructed when timing is disabled.
+  struct TraceFile {
+    const std::optional<std::filesystem::path>& file;
+    std::unique_ptr<Timings> trace;
+    ~TraceFile() { if (trace) trace->writeWorker(*file); }
+  } traceFile{timings,nullptr};
+  if (timings) try { traceFile.trace = std::make_unique<Timings>(); } catch (...) {}
+  WorkerTimingScope traceScope(traceFile.trace.get());
+  TimingPhase setup(workerTimings,"setup");
   const auto file = pathToUtf8(inputFile);
   std::ifstream f(inputFile,std::ios::binary);
   if (!f) return Error{standalone ? "cannot open input: " + file : "cannot open pruning input: " + file};
@@ -81,6 +94,8 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
   std::string loadedCodeIdentity;
   std::string cacheKey;
   std::optional<prune_cache::Entry> hit;
+  setup.stop();
+  TimingPhase lookup(workerTimings,"cache lookup");
   // Optional cache failures must not change extraction or its exit status.
   if (directory) try {
     if (!auditedArguments(input.value().parseArgv)) log.refuse("unaudited cc1 arguments");
@@ -107,15 +122,18 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
       if (!log.refusal.empty()) hit.reset();
     }
   } catch (...) { hit.reset(); log.refuse("cache unavailable"); }
+  lookup.stop();
   std::string output;
   const char* verify = std::getenv("DISTILL_CACHE_VERIFY");
   if (!hit || (verify && std::string_view(verify) == "1")) {
     CacheRecordingScope scope(directory && log.refusal.empty() ? &log : nullptr);
     auto extracted = extractPruningInWorker(std::move(input.value()));
     if (!extracted.ok()) return Error{(standalone ? "extract: " : "") + extracted.error().message};
+    TimingPhase serialization(workerTimings,"serialization");
     auto encoded = serializePruningModel(extracted.value());
     if (!encoded.ok()) return Error{(standalone ? "encode result: " : "") + encoded.error().message};
     output = std::move(encoded.value());
+    serialization.stop();
     if (hit) try {
       auto runtime = loadedCode.identify();
       if (!runtime.ok()) log.refuse(runtime.error().message);
@@ -126,6 +144,7 @@ Result<bool> runPruningWorker(const std::filesystem::path& inputFile,
   } else output = hit->output;
   std::cout << output; std::cout.flush();
   if (!std::cout) { if (standalone) return Error{"cannot write result"}; return false; }
+  TimingPhase store(workerTimings,"cache store");
   if (directory) try {
     std::string status;
     if (hit) status = "hit";
