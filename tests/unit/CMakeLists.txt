@@ -51,7 +51,9 @@ add_test(NAME unit_jobs_matrix_raw_flat COMMAND distill_unit_tests --filter pipe
 add_test(NAME unit_jobs_matrix_rendering COMMAND distill_unit_tests --filter pipeline_jobs_matrix_rendering_)
 add_test(NAME unit_jobs_matrix_analysis COMMAND distill_unit_tests --filter pipeline_jobs_matrix_analysis_)
 add_test(NAME unit_verify_final COMMAND distill_unit_tests --filter pipeline_verify_final_)
-set_tests_properties(unit unit_jobs unit_jobs_deadlines unit_verify_final PROPERTIES TIMEOUT 240)
+set_tests_properties(unit unit_jobs unit_verify_final PROPERTIES TIMEOUT 240)
+# The deadline matrix takes 200-230 s on the macOS runner (2026-12-31).
+set_tests_properties(unit_jobs_deadlines PROPERTIES TIMEOUT 300)
 # The baseline/raw/flat/rendering matrix covers four job counts and both rendering
 # options with all/final verification, using real compiler builds. It is split
 # across entries so ctest -j can run independent fault groups concurrently.
