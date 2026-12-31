@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <future>
 #include <initializer_list>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <regex>
@@ -41,6 +43,7 @@ struct Fixture {
   bool syntheticNative = false;
   std::map<std::string,std::string> built;
   std::function<void(const ProcessSpec&,bool)> observeProcess;
+  std::string preprocessedSuffix;
   explicit Fixture(std::string text) {
     const auto compiler = testing::testGcc(); if (!compiler) throw test::Skip{"GCC unavailable"}; gcc = *compiler;
     temp.write("main.cpp",text); temp.write("sample.in","");
@@ -93,14 +96,14 @@ struct Fixture {
         ProcessResult r; r.exitCode = 1; r.timedOut = fault != "native-failure";
         r.stderrText = "test-only native failure"; return r;
       }
-      const bool cached = spec.argv.size() == 5 && spec.argv[1] == "--internal-prune" && spec.argv[3] == "--cache-dir";
-      if ((spec.argv.size() == 3 && spec.argv[1] == "--internal-prune") || cached) {
+      const bool cached = std::find(spec.argv.begin(),spec.argv.end(),"--cache-dir") != spec.argv.end();
+      if (spec.argv.size() >= 3 && spec.argv[1] == "--internal-prune") {
         auto m = take(parsePruningModel(test::read(pathFromUtf8(spec.argv[2]))));
         // A cached worker reports its status in the sidecar next to its input.
         if (cached) { std::ofstream sidecar(pathFromUtf8(spec.argv[2] + ".cache-status")); sidecar << "hit"; }
         ++workerCalls;
         retryRung = !m.assumeDiscardedArms;
-        if (fault == "worker-throw-unknown" || fault == "flat-build-worker-unknown" ||
+        if (fault == "worker-throw-unknown" || fault == "raw-compare-worker-unknown" || fault == "flat-build-worker-unknown" ||
             fault == "raw-build-worker-unknown") throw 42;
         if (fault == "worker-throw" || fault == "raw-build-worker-throw" ||
             (fault == "retry-worker-throw" && retryRung)) throw std::runtime_error("test-only worker exception");
@@ -194,6 +197,17 @@ struct Fixture {
       }
       if (result.ok() && fault == "flat-compare" && preprocessing && flatSource)
         result.value().stdoutText += "int test_only_flat_mismatch;\n";
+      if (result.ok() && preprocessing) {
+        const auto source = [&](std::string_view name) {
+          return std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
+            return pathFromUtf8(arg).filename() == name;
+          });
+        };
+        if (source("main.cpp") || source("raw.cpp") || source("flat.cpp") || source("pruned.cpp"))
+          result.value().stdoutText += preprocessedSuffix;
+        if (fault.starts_with("raw-compare") && source("raw.cpp"))
+          result.value().stdoutText += "int test_only_raw_mismatch;\n";
+      }
       if (result.ok() && fault.starts_with("retry-") && !retryRung &&
           std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "pruned.exe"; })) {
         result.value().exitCode = 1; result.value().stderrText = "test-only first-rung build failure";
@@ -1493,7 +1507,7 @@ static void checkGatesMatchSerial(std::initializer_list<const char*> representat
         CHECK(std::none_of(parallel.processes.begin(),parallel.processes.end(),[](const auto& p) {
           return p.step != "probe local compiler" && p.step != "baseline build";
         }));
-      } else if (std::string_view(fault).starts_with("raw-build")) {
+      } else if (std::string_view(fault).starts_with("raw-build") || std::string_view(fault) == "raw-compare") {
         CHECK(flatPreprocessed);
         CHECK_EQ(parallel.exitCode,1); CHECK(parallel.keptWork);
         CHECK(parallel.diagnostic.starts_with("raw failed: "));
@@ -1522,6 +1536,7 @@ TEST(pipeline_jobs_matrix_baseline_gates_match_serial) {
        "baseline-build-throw", "baseline-build-no-output"},
       {"baseline-throw-error", "baseline-throw-standard", "baseline-throw-unknown",
        "baseline-build+raw-preprocess", "baseline-build+raw-build",
+       "baseline-build+raw-compare", "baseline-build+raw-compare-worker-unknown",
        "baseline-build+flat-preprocess", "baseline-build+flat-build",
        "baseline-build-timeout+flat-build-cap", "baseline-build-cap+raw-build-timeout",
        "baseline-build-no-output+flat-build-throw", "baseline-build+disabled", "baseline-build+render"});
@@ -1529,7 +1544,7 @@ TEST(pipeline_jobs_matrix_baseline_gates_match_serial) {
 
 
 TEST(pipeline_jobs_matrix_raw_flat_gates_match_serial) {
-  checkGatesMatchSerial({"", "raw-build", "flat-build", "raw-build-timeout", "flat-build-throw"},
+  checkGatesMatchSerial({"", "raw-compare", "raw-build", "flat-build", "raw-build-timeout", "flat-build-throw"},
       {"disabled", "render", "raw-build-and-flat-preprocess", "flat-build-timeout",
        "raw-build-cap", "flat-build-cap", "raw-build-throw",
        "raw-build-no-output", "flat-build-no-output"});
@@ -1547,7 +1562,7 @@ TEST(pipeline_jobs_matrix_rendering_gates_match_serial) {
 
 namespace {
 bool pruningWorker(const ProcessSpec& spec) {
-  return (spec.argv.size() == 3 || spec.argv.size() == 5) && spec.argv[1] == "--internal-prune";
+  return spec.argv.size() >= 3 && spec.argv[1] == "--internal-prune";
 }
 bool flatPreprocessing(const ProcessSpec& spec) {
   return std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
@@ -1625,6 +1640,127 @@ TEST(pipeline_jobs_matrix_analysis_overlaps_flat_compare_and_respects_bound) {
       if (p.step == "flat checks") CHECK(!analysis);
       if (pruningWorker(p.spec)) CHECK_EQ(p.step,"pruning analysis");
     }
+  }
+}
+
+TEST(pipeline_jobs_matrix_raw_flat_comparison_overlaps_resolution_selection_and_analysis) {
+  using TraceClock = std::chrono::steady_clock;
+  for (const auto* fault : {"","raw-compare"}) for (const unsigned jobs : {1u,2u,3u,4u,8u}) {
+    Fixture f("#if 1\nint unused(){return 7;}\nint main(){return 0;}\n#endif\n");
+    f.options.samples.clear(); f.options.jobs = jobs;
+    // Make comparison CPU work observable without adding a production hook or
+    // relying on a speedup threshold. Compiler/worker inputs remain tiny.
+    f.preprocessedSuffix = "# 1 \"comparison-padding\"\n";
+    for (unsigned i = 0; i < 262144; ++i) f.preprocessedSuffix += "int comparison_padding;\n";
+    const auto origin = TraceClock::now();
+    Timings timings(origin); f.options.timings = &timings;
+    std::atomic<double> workerStarted = 0;
+    std::atomic<unsigned> active = 0, peak = 0;
+    std::promise<void> baselineFinished;
+    const auto baselineDone = baselineFinished.get_future().share();
+    f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+      const auto hasFile = [&](std::string_view name) {
+        return std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
+          return pathFromUtf8(arg).filename() == name;
+        });
+      };
+      if (!entering) {
+        if (hasFile("baseline.exe")) baselineFinished.set_value();
+        --active; return;
+      }
+      const auto count = ++active;
+      auto previous = peak.load();
+      while (previous < count && !peak.compare_exchange_weak(previous,count)) {}
+      // Remove unrelated baseline-compiler latency from the overlap assertion,
+      // including the baseline join at jobs 2 and 3.
+      if (hasFile("raw.cpp") && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end()) baselineDone.wait();
+      if (pruningWorker(spec)) workerStarted = std::chrono::duration<double,std::milli>(TraceClock::now() - origin).count();
+    };
+    const bool rejected = std::string_view(fault) == "raw-compare";
+    const auto result = f.run(fault); CHECK_EQ(result.exitCode,rejected ? 1 : 0);
+    CHECK_EQ(result.artifact,rejected ? "" : "pruned");
+    CHECK_EQ(active,0u); CHECK(peak <= jobs);
+    const auto trace = f.temp.path / "phases.txt";
+    CHECK(timings.writeWorker(trace));
+    std::ifstream input(trace);
+    std::map<std::string,std::pair<double,double>> phases;
+    std::string name, thread; double start = 0, end = 0;
+    while (input >> std::quoted(name) >> start >> end >> std::quoted(thread)) phases[name] = {start,end};
+    const auto comparison = phases.at("raw preprocessed comparison");
+    for (const auto* phase : {"resolution","configuration selection"}) {
+      if (rejected && jobs == 1) { CHECK(!phases.contains(phase)); continue; }
+      const auto interval = phases.at(phase);
+      const bool overlap = interval.first < comparison.second && comparison.first < interval.second;
+      CHECK_EQ(overlap,jobs > 1);
+    }
+    CHECK_EQ(workerStarted > 0,!rejected || jobs >= 3);
+    CHECK_EQ(workerStarted > 0 && workerStarted < comparison.second,jobs >= 3);
+  }
+}
+
+TEST(pipeline_jobs_matrix_raw_flat_comparison_failure_discards_successor_results) {
+  for (const auto* fault : {"raw-compare","raw-compare-worker-unknown"}) {
+    Fixture f("#if 1\nint unused(){return 7;}\nint main(){return 0;}\n#endif\n");
+    f.options.samples.clear(); f.options.cacheDirectory = f.temp.path / "cache";
+    f.options.jobs = 1; const auto serial = f.run(fault);
+    CHECK_EQ(serial.exitCode,1); CHECK(serial.keptWork);
+    CHECK(serial.diagnostic.starts_with("raw failed: "));
+    CHECK(serial.resolution.text.empty()); CHECK(serial.resolution.decisions.empty());
+    CHECK(!serial.pruningModel); CHECK(!serial.retention);
+    analysisMatrix(f,fault);
+    // A successful merge and a rejected merge use the same raw gate, with no
+    // condition evaluation or later files/diagnostics in the kept directory.
+    f.options.mergeOnly = true;
+    analysisMatrix(f,""); analysisMatrix(f,fault);
+  }
+}
+
+TEST(pipeline_jobs_matrix_raw_flat_resolution_and_selection_failures_match_serial) {
+  for (const unsigned evaluation : {1u,2u}) for (const bool rawFails : {false,true})
+    for (const unsigned kind : {0u,1u,2u}) {
+    if (!rawFails && kind) continue;
+    Fixture f("#if 1\nint main(){return 0;}\n#endif\n"); f.options.samples.clear();
+    auto evaluator = std::make_unique<ObservedEvaluator>(std::move(f.evaluator));
+    auto& observed = *evaluator; f.evaluator = std::move(evaluator);
+    unsigned calls = 0;
+    observed.observe = [&] {
+      if (++calls != evaluation) return;
+      if (kind == 2) throw 42;
+      if (kind == 1) throw std::runtime_error("test-only evaluator exception");
+      throw Error{"test-only evaluator error"};
+    };
+    std::vector<std::string> progress;
+    f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+    const auto fault = rawFails ? "raw-compare" : "";
+    f.options.jobs = 1; const auto serial = f.run(fault);
+    CHECK_EQ(serial.exitCode,rawFails ? 1 : 0);
+    if (!rawFails) CHECK(serial.diagnostic.find("test-only evaluator error") != serial.diagnostic.npos);
+    const auto serialProgress = std::exchange(progress,{});
+    for (const unsigned jobs : {2u,3u,4u,8u}) {
+      calls = 0; f.options.jobs = jobs;
+      sameAnalysisOutcome(f.run(fault),serial);
+      CHECK_EQ(progress,serialProgress); progress.clear();
+    }
+  }
+  Fixture disabled("int main(){return __COUNTER__;}\n"); disabled.options.samples.clear();
+  analysisMatrix(disabled,""); analysisMatrix(disabled,"raw-compare");
+}
+
+TEST(pipeline_jobs_deadline_raw_preprocessing_comparison_and_build_share_budget) {
+  using namespace std::chrono_literals;
+  Fixture f("#if 1\nint main(){return 0;}\n#endif\n");
+  f.options.samples.clear(); f.options.stepTimeout = 3000ms;
+  f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
+    if (entering && std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) {
+          return pathFromUtf8(arg).filename() == "raw.exe";
+        })) CHECK(spec.timeout < 1500ms);
+    renderingDelay(spec,entering,"raw",1700ms,1700ms);
+  };
+  f.options.jobs = 1; const auto serial = f.run();
+  CHECK_EQ(serial.exitCode,1); CHECK(serial.keptWork);
+  CHECK(serial.diagnostic.starts_with("raw failed: raw checks: step deadline exceeded"));
+  for (const unsigned jobs : {2u,3u,4u,8u}) {
+    f.options.jobs = jobs; sameAnalysisOutcome(f.run(),serial);
   }
 }
 

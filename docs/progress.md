@@ -3392,3 +3392,39 @@ untracked worktree files or remaining blockers.
 `DISTILL_JOBS=N` sets the default concurrency for flatten runs, so a machine with more cores than the 2–4 default
 can set it once instead of passing `-j N` every time. `--jobs` overrides it; an empty value is ignored and an invalid
 one is a usage error unless `--jobs` is given. Test: `options_jobs_environment_default_and_flag_precedence`.
+
+## Overlap raw comparison with resolution and selection (2026-12-31)
+
+Eligible speculative runs execute the CPU raw preprocessed comparison and then
+the raw build in the existing raw gate's reserved job slot. Resolution and
+configuration selection depend on the immutable inline result, command, options
+and compiler facts, rather than comparison output; the first pruning analysis
+can therefore start while comparison is still running. Preprocessing scheduling,
+serial/unsafe-command/sample paths, predecessor joins and checks are retained.
+Comparison and compilation share the original raw-check deadline; existing
+predecessor waits remain excluded from successor budgets.
+
+The raw gate snapshots state before comparison, buffers progress and publishes
+the compiler record at its serial position only if compilation was launched.
+Raw rejection restores that snapshot, reaps descendants and removes their work
+files. Accepted records also enter the flat rollback snapshot, preserving order
+on a later flat failure. No resolution, selection or analysis result survives
+raw rejection.
+
+The jobs matrices now cover comparison failures, resolution/satisfaction errors
+(including thrown standard and unknown exceptions), disabled resolution,
+merge-only, cache-status rollback and baseline failure precedence. Trace tests
+check comparison overlap with resolution/selection and worker launch at jobs
+3/4/8, including rejected comparisons, while checking the process bound. A new
+deadline test checks the shared raw budget. Deliberately retaining resolution
+after raw rejection made the new rollback test fail with 16 checks; that
+temporary mutation was reverted.
+
+Validation: the requested LLVM-free Release/Ninja configure and `-j4` build
+passed. `ctest --timeout 600 -j3` passed **16/16** entries in **198.24 seconds**;
+the unit selections passed **495 tests**, with three platform/applicability
+skips. SDK pruning-worker integration cases were skipped in this LLVM-free
+build; real-worker speedup was not measured. `git diff --check` passes.
+`$HOME/.cache/distill-build/prm` (including test logs) was deleted by exact path.
+Changes remain uncommitted for review, with no running jobs or remaining
+temporary files; no known serial/parallel output differences in the tested cases.
