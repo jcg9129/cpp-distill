@@ -536,9 +536,22 @@ commit was made; the next step is reviewing the worktree diff.
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 | GCC code-generation attributes (policy D3e-1) | done (#165, 2026-12-26): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable; an attribute nested in another attribute's tokens disables |
 
-## Current state (2026-12-31)
+## Current state (2026-12-31, v0.5.1)
 
-v0.5.0 is being prepared from main 43713cc (#220). Since v0.4.1 (tagged at
+v0.5.1 is being prepared from main f333875 (#223). Since v0.5.0 (tagged at
+c749ca8):
+
+- #222: `--squeeze-blank-lines` keeps one empty line per run of blank or
+  whitespace-only lines, as a checked rendering after marker removal. It
+  implies `--no-line-markers` and needs only its proof; `--compact-whitespace`
+  and `--shorten-names` subsume it and are unchanged (user request via the
+  cpforge session, for readable submissions).
+- #223: `unit_jobs_deadlines` gets the 300 s matrix timeout (it takes
+  200–230 s on the macOS runner).
+
+## State at v0.5.0 (2026-12-31)
+
+v0.5.0 (tagged at c749ca8) added these changes since v0.4.1 (tagged at
 e1aa0a9):
 
 - Speed (#205–#214, #218, #220): verification builds, rendering builds, the
