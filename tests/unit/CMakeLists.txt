@@ -115,3 +115,7 @@ endif()
 add_test(NAME portable_traits_generator COMMAND "${Python3_EXECUTABLE}"
   "${PROJECT_SOURCE_DIR}/ci/names/portable_traits.py" --check)
 set_tests_properties(portable_traits_generator PROPERTIES TIMEOUT 20)
+
+# Optional in-process resolution/selection benchmark; needs an external ATL tree.
+add_executable(distill_resolve_bench EXCLUDE_FROM_ALL resolve_bench.cpp)
+target_link_libraries(distill_resolve_bench PRIVATE distill_core distill_test_evaluate)

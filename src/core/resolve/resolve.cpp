@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/resolve/resolve.h"
+#include "core/resolve/facts.h"
 #include "core/lex/scan.h"
 #include "core/path.h"
 #include "core/validate/preprocess.h"
@@ -14,6 +15,12 @@ template<class T> T take(Result<T> r) { if (!r.ok()) throw r.error(); return std
 bool opening(std::string_view n) { return n == "if" || n == "ifdef" || n == "ifndef"; }
 bool conditional(std::string_view n) { return opening(n) || n == "elif" || n == "elifdef" || n == "elifndef" || n == "else" || n == "endif"; }
 bool origin(const MacroFact& f, FactOrigin o) { return std::find(f.provenance.begin(), f.provenance.end(), o) != f.provenance.end(); }
+void invalidate(MacroFact& fact, FactOrigin why) {
+  fact.state = MacroState::unknown;
+  fact.definition.reset();
+  // Retain storage when many successive headers invalidate the same name.
+  fact.provenance.assign(1, why);
+}
 std::string definition(const std::string& name, const Macro& m) {
   std::string s = "#define " + name;
   if (m.functionLike) {
@@ -46,6 +53,8 @@ struct Engine {
   ConditionEvaluator& evaluator;
   const ResolveOptions& options;
   EvaluationRequirements requirements;
+  std::optional<detail::InitialFacts> initialFacts;
+  detail::NamePolicies namePolicies;
   ResolveResult result;
   ScanResult scan;
   std::set<std::string, std::less<>> names, userDefines, featureNames;
@@ -59,10 +68,13 @@ struct Engine {
   std::string featureLibrarySelector;
   std::size_t verbatim = 0; // Depth of enclosing demoted blocks.
   Engine(const InlineResult& r, const CompileCommand& c, ConditionEvaluator& e, const ResolveOptions& o)
-      : raw(r), cmd(c), evaluator(e), options(o), requirements(o.requirements) {}
-  MacroFact initial(const std::string& name) const {
+      : raw(r), cmd(c), evaluator(e), options(o), requirements(o.requirements),
+        namePolicies(o.names, o.profile ? o.profile->libraries : std::vector<std::string>{}) {
+    if (o.profile) initialFacts.emplace(*o.profile);
+  }
+  MacroFact initial(const std::string& name) {
     if (userDefines.contains(name)) return {MacroState::undefined, {}, {FactOrigin::a3}};
-    if (options.profile) return options.profile->initialState(name);
+    if (options.profile) return initialFacts->get(name);
     // Dialect is the one external fact available without a judge profile.
     if (name == "__cplusplus" && requirements.dialect) {
       const auto& s = *requirements.dialect;
@@ -302,7 +314,7 @@ struct Engine {
       // Revoke cached header facts immediately, before applying this write.
       for (auto& [name, fact] : state) {
         (void)name;
-        if (origin(fact, FactOrigin::library)) fact = {MacroState::unknown, {}, {FactOrigin::source}};
+        if (origin(fact, FactOrigin::library)) invalidate(fact, FactOrigin::source);
       }
     }
     if (d.name == "pragma" && !t.empty() && (t[0].text == "push_macro" || t[0].text == "pop_macro"))
@@ -344,7 +356,8 @@ struct Engine {
         features = options.libraryData->find(featureLibrarySelector, header);
       }
       for (auto& [name, f] : state) {
-        if (name.starts_with("__cpp_lib_") || isStandardMacroName(name)) {
+        const auto& policy = namePolicies.get(name);
+        if (name.starts_with("__cpp_lib_") || policy.standard) {
           const auto* facts = name.starts_with("__cpp_lib_") ? features : library;
           const auto value = facts ? options.libraryData->state(*facts, name) : 1;
           if (value == 0) {
@@ -361,7 +374,7 @@ struct Engine {
             f = {MacroState::known, Macro{false, {}, false, replacement}, {FactOrigin::library}};
           } else {
             state.libraryValues[name] = std::nullopt;
-            f = {MacroState::unknown, {}, {FactOrigin::systemHeader}};
+            invalidate(f, FactOrigin::systemHeader);
           }
           continue;
         }
@@ -371,23 +384,23 @@ struct Engine {
           return o != FactOrigin::source && o != FactOrigin::systemHeader && o != FactOrigin::pragma && o != FactOrigin::join;
         });
         const bool identity = options.profile && externalFact && f.state != MacroState::unknown &&
-            isIdentityMacro(name, options.profile->libraries);
+            policy.identity;
         bool builtin = false;
         if (options.profile) {
-          const auto external = options.profile->initialState(name);
+          const auto& external = initialFacts->get(name);
           builtin = (external.state == MacroState::known || external.state == MacroState::definedUnknown) &&
               (origin(external, FactOrigin::compilerBuiltin) || origin(external, FactOrigin::specialBuiltin) || origin(external, FactOrigin::nativeModel));
         } else builtin = name == "__cplusplus" && requirements.dialect.has_value();
-        if (isIdentityMacroName(name)) builtin = builtin && externalFact;
-        if (!standard || (!identity && !builtin && !options.names.protectedUserMacro(name, options.profile ? options.profile->libraries : std::vector<std::string>{})))
-          f = {MacroState::unknown, {}, {FactOrigin::systemHeader}};
+        if (policy.identityName) builtin = builtin && externalFact;
+        if (!standard || (!identity && !builtin && !policy.protectedUser))
+          invalidate(f, FactOrigin::systemHeader);
       }
     } else if (d.name == "pragma" && t.size() >= 2 && t[0].text == "GCC" &&
         (t[1].text == "target" || t[1].text == "optimize" || t[1].text == "push_options" || t[1].text == "pop_options")) {
       state.defaultLibrary = false;
       for (auto& [name, fact] : state)
-        if (featureNames.contains(name) || name.starts_with("__cpp_lib_") || isStandardMacroName(name))
-          fact = {MacroState::unknown, {}, {FactOrigin::pragma}};
+        if (featureNames.contains(name) || name.starts_with("__cpp_lib_") || namePolicies.get(name).standard)
+          invalidate(fact, FactOrigin::pragma);
     }
   }
   States join(const std::vector<States>& paths) {
@@ -402,7 +415,7 @@ struct Engine {
     }
     for (std::size_t j = 1; j < paths.size(); ++j) for (auto& [name, f] : state) {
       const auto& other = paths[j].at(name);
-      if (f.state != other.state || f.definition != other.definition) f = {MacroState::unknown, {}, {FactOrigin::join}};
+      if (f.state != other.state || f.definition != other.definition) invalidate(f, FactOrigin::join);
       else for (auto o : other.provenance) if (!origin(f, o)) f.provenance.push_back(o);
     }
     return state;
