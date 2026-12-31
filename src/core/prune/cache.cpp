@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <thread>
 
 namespace distill::prune_cache {
 namespace {
@@ -119,9 +120,16 @@ bool store(const std::filesystem::path& root, Entry e) noexcept {
     std::ofstream f(tmp,std::ios::binary); f << bytes; f.close();
     if (!f) return false;
     const auto destination = dir / (detail::sha256(bytes) + ".entry");
-    std::error_code ec; std::filesystem::rename(tmp,destination,ec);
-    // On Windows a concurrent identical writer may already have published it.
-    return !ec || readFile(destination) == std::optional<std::string>{bytes};
+    // The name is the content hash, so any complete file there holds these
+    // bytes. On Windows a concurrent identical writer can hold the destination
+    // open or be replacing it (sharing violation on rename and read alike):
+    // retry briefly, then report "not stored", which only skips caching.
+    for (int attempt = 0;; ++attempt) {
+      std::error_code ec; std::filesystem::rename(tmp,destination,ec);
+      if (!ec || readFile(destination) == std::optional<std::string>{bytes}) return true;
+      if (attempt == 20) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5 * (attempt + 1)));
+    }
   } catch (...) { return false; }
 }
 } // namespace distill::prune_cache
