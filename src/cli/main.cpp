@@ -191,6 +191,7 @@ int run(const std::vector<std::string>& args, TraceFile& traceFile) {
   options.assumeUnobservedGuardMacros = parsed.assumeUnobservedGuardMacros;
   options.noLineMarkers = parsed.noLineMarkers;
   options.compactWhitespace = parsed.compactWhitespace;
+  options.squeezeBlankLines = parsed.squeezeBlankLines;
   options.samples = take(collectRunSamples(parsed.verifyRun,cwd));
   if (parsed.verbose) options.progress = [](std::string_view step) { std::cerr << "distill: " << step << '\n'; };
   auto executable = runningExecutable();

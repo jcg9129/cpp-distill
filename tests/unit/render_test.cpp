@@ -419,6 +419,46 @@ TEST(render_line_marker_observations) {
   p.lineMap[0].reset(); // A generated line has no original location.
   CHECK_EQ(lineMarkerObservations(p,{}),(std::vector<std::string>{"diagnostic error pragma at <generated>:1"}));
 }
+TEST(render_squeeze_blank_runs_and_single_blanks) {
+  const std::string input = "  int a; \t\n\n \t\v\f\r\n\n\t int b;  \r\n \t\n  int c;\n\n";
+  const auto squeezed = take(squeezeBlankLines(input));
+  CHECK_EQ(squeezed,"  int a; \t\n\n\t int b;  \r\n \t\n  int c;\n\n");
+  CHECK(unmarkedInvariant(input,squeezed).ok());
+  CHECK_EQ(take(squeezeBlankLines(squeezed)),squeezed);
+}
+TEST(render_squeeze_boundaries_and_final_newline) {
+  for (const auto& [input,expected] : std::vector<std::pair<std::string,std::string>>{
+      {"",""}, {"\n","\n"}, {" \t"," \t"}, {"\n\n","\n"}, {" \n\t","\n"},
+      {"\r\n \t\r\n\v\f\n","\n"},
+      {"\n\n  int x;  ","\n  int x;  "},
+      {"\n\n  int x;  \n","\n  int x;  \n"},
+      {"int x;\n\n\n","int x;\n\n"},
+      {"int x;\n \n\t","int x;\n\n"},
+      {"int x;\n \t","int x;\n \t"}}) {
+    const auto squeezed = take(squeezeBlankLines(input));
+    CHECK_EQ(squeezed,expected);
+    CHECK_EQ(take(squeezeBlankLines(squeezed)),squeezed);
+    CHECK(unmarkedInvariant(input,squeezed).ok());
+  }
+}
+TEST(render_squeeze_literals_comments_and_splices_byte_exact) {
+  for (const auto* prefix : {"R", "u8R", "uR", "UR", "LR"}) {
+    const std::string literal = std::string(prefix) + "\"x(\n\n \t\n\n)x\"";
+    const std::string body = "  auto s = " + literal + ";  \n"
+        "  /* comment\n\n \t\n\nend */  \n"
+        "  const char* t = \"a\\\n\\\n b\";  \n"
+        "  char c = '\\\n ';  \n"
+        "  // comment \\ \t\n \n"
+        "  #define M \\ \t\n \n"
+        "  int n = 1 +\\\r\n \r\n  2;  \n";
+    const auto input = "\n\n" + body + "\n\n";
+    const auto squeezed = take(squeezeBlankLines(input));
+    CHECK_EQ(squeezed,"\n" + body + "\n");
+    CHECK(unmarkedInvariant(input,squeezed).ok());
+    CHECK_EQ(take(squeezeBlankLines(squeezed)),squeezed);
+  }
+}
+
 TEST(render_compact_line_edges_directives_and_comments) {
   const std::string input = " \t\n  #define X 2  \t\n\n  // distill: keep  \t\n  int kept = X; \t\n\n  /* a\n \t\n b */ \t\n  int main() { \t\n    return kept;  \n  }  ";
   const auto compact = take(compactWhitespace(input));

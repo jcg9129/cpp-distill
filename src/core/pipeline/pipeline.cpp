@@ -362,8 +362,11 @@ struct Pipeline {
       checkedBytes(path,bytes);
     else write(path,bytes);
   }
+  bool squeezing() const {
+    return options.squeezeBlankLines && !options.compactWhitespace && !options.shortenNames;
+  }
   void prepareRenderings(const RenderedSource& rendered) {
-    if (!(options.noLineMarkers || options.compactWhitespace || options.shortenNames) ||
+    if (!(options.noLineMarkers || options.squeezeBlankLines || options.compactWhitespace || options.shortenNames) ||
         !lineMarkerObservations(*result.pruningModel,flatConfiguration->argv).empty()) return;
     const auto savedStep = currentStep;
     const auto savedDeadline = deadline;
@@ -380,8 +383,18 @@ struct Pipeline {
       auto path = work.path / "unmarked.cpp"; write(path,bytes);
       preparedRenderings.emplace("unmarked",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
       unmarkedTiming.stop();
-      if (!options.verifyFinal || !(options.compactWhitespace || options.shortenNames))
+      if (!options.verifyFinal || !(options.squeezeBlankLines || options.compactWhitespace || options.shortenNames))
         launchRendering("unmarked",currentStep,path,deadline);
+      if (squeezing()) {
+        changeStep("squeezed checks"); deadline = Clock::now() + options.stepTimeout;
+        TimingPhase squeezedTiming(options.timings,"render squeezed");
+        auto squeezed = take(squeezeBlankLines(bytes));
+        take(unmarkedInvariant(bytes,squeezed)); bytes = std::move(squeezed);
+        path = work.path / "squeezed.cpp"; write(path,bytes);
+        preparedRenderings.emplace("squeezed",PreparedRendering{bytes,Clock::now() + options.stepTimeout - deadline});
+        squeezedTiming.stop();
+        launchRendering("squeezed",currentStep,path,deadline);
+      }
       if (options.compactWhitespace || options.shortenNames) {
         changeStep("compact checks"); deadline = Clock::now() + options.stepTimeout;
         TimingPhase compactTiming(options.timings,"render compact");
@@ -774,7 +787,7 @@ struct Pipeline {
         result.checks.push_back({"pruned","passed",flatConfiguration,{}});
         result.artifact = "pruned"; result.bytes = bytes;
         result.assumptions.insert(result.retention->assumptions.begin(),result.retention->assumptions.end());
-        if (options.noLineMarkers || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
+        if (options.noLineMarkers || options.squeezeBlankLines || options.compactWhitespace || options.shortenNames) unmark(rendered,path);
         discardRenderings();
         return;
       } catch (const Error& e) {
@@ -834,11 +847,11 @@ struct Pipeline {
         result.lineMarkers = "omitted";
         result.diagnostic += "line markers omitted: no user code observes presumed source positions\n";
       };
-      const bool deferred = options.verifyFinal && (options.compactWhitespace || options.shortenNames);
+      const bool deferred = options.verifyFinal && (options.squeezeBlankLines || options.compactWhitespace || options.shortenNames);
       if (deferred) {
         if (Clock::now() >= deadline) throw Error{"unmarked checks deadline exceeded"};
         skipRenderingBuild("unmarked");
-        if (compact(path,bytes)) { accept(); return; }
+        if (squeezing() ? squeeze(path,bytes) : compact(path,bytes)) { accept(); return; }
         // No later rendering passed. Fully check these exact bytes before
         // making them the fallback; otherwise retain the checked pruned bytes.
         step("unmarked checks");
@@ -851,6 +864,7 @@ struct Pipeline {
       if (Clock::now() >= deadline) throw Error{"unmarked checks deadline exceeded"};
       result.checks.push_back({"pruned without line markers","passed",flatConfiguration,{}});
       result.bytes = bytes; accept();
+      if (!deferred && squeezing()) squeeze(path,bytes);
       if (!deferred && (options.compactWhitespace || options.shortenNames)) compact(path,bytes);
     } catch (const Error& e) { failedUnmarked(e.message); }
     catch (const std::exception& e) { failedUnmarked(e.what()); }
@@ -859,6 +873,40 @@ struct Pipeline {
     result.runtime = markedRuntime;
     result.checks.push_back({"pruned without line markers",message,flatConfiguration,{}});
     keepMarkers("marker-free check failed: " + message);
+  }
+  void keepBlankLines(const std::string& why) {
+    result.squeezeBlankLines = "kept: " + why;
+    result.diagnostic += "blank lines kept: " + why + '\n';
+  }
+  bool squeeze(const std::filesystem::path& unmarked, const std::string& original) {
+    const auto previousRuntime = result.runtime;
+    const auto failed = [&](const std::string& message) {
+      result.runtime = previousRuntime;
+      result.checks.push_back({"pruned with squeezed blank lines",message,flatConfiguration,{}});
+      keepBlankLines("squeezed check failed: " + message);
+    };
+    try {
+      step("squeezed checks");
+      const auto bytes = renderingBytes("squeezed",[&] {
+        auto bytes = take(squeezeBlankLines(original));
+        take(unmarkedInvariant(original,bytes));
+        return bytes;
+      });
+      const auto path = work.path / "squeezed.cpp"; writeRendering(path,bytes);
+      prefetchPreprocessing(*flatConfiguration,unmarked,true,*flatConfiguration,path);
+      take(compareUnmarkedPreprocessed(preprocess(*flatConfiguration,unmarked,true),preprocess(*flatConfiguration,path,true)));
+      auto program = build(*flatConfiguration,path,true,"squeezed");
+      compareRuns(runs["flat"],execute(*flatConfiguration,program));
+      checkedBytes(path,bytes); checkedBytes(unmarked,original);
+      if (Clock::now() >= deadline) throw Error{"squeezed checks deadline exceeded"};
+      result.checks.push_back({"pruned with squeezed blank lines","passed",flatConfiguration,{}});
+      result.bytes = bytes;
+      result.squeezeBlankLines = "squeezed";
+      result.diagnostic += "blank lines squeezed: no user code observes presumed source positions\n";
+      return true;
+    } catch (const Error& e) { failed(e.message); }
+    catch (const std::exception& e) { failed(e.what()); }
+    return false;
   }
   void keepWhitespace(const std::string& why) {
     result.compactWhitespace = "kept: " + why;
@@ -1249,8 +1297,10 @@ struct Pipeline {
       if (result.artifact == "flat") prune(raw);
       finishFlat();
       if (result.artifact == "raw" && !options.keep.empty()) throw Error{"--keep " + options.keep.front() + ": requires a checked flat configuration"};
-      if ((options.noLineMarkers || options.compactWhitespace || options.shortenNames) && result.lineMarkers.empty())
+      if ((options.noLineMarkers || options.squeezeBlankLines || options.compactWhitespace || options.shortenNames) && result.lineMarkers.empty())
         keepMarkers(result.pruningModel ? "no checked pruned artifact" : "no parse");
+      if (squeezing() && result.squeezeBlankLines.empty())
+        keepBlankLines(result.lineMarkers.starts_with("kept: ") ? result.lineMarkers.substr(6) : "no checked pruned artifact");
       if ((options.compactWhitespace || options.shortenNames) && result.compactWhitespace.empty())
         keepWhitespace(result.lineMarkers.starts_with("kept: ") ? result.lineMarkers.substr(6) : "no checked pruned artifact");
       if (options.shortenNames && result.shortenNames.empty()) {

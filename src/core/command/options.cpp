@@ -77,6 +77,7 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
     else if (a == "--strip-comments") o.stripComments = true;
     else if (a == "--no-line-markers") o.noLineMarkers = true;
     else if (a == "--shorten-names") { o.shortenNames = true; o.stripComments = true; o.noLineMarkers = true; o.compactWhitespace = true; }
+    else if (a == "--squeeze-blank-lines") { o.squeezeBlankLines = true; o.noLineMarkers = true; }
     else if (a == "--compact-whitespace") { o.compactWhitespace = true; o.noLineMarkers = true; }
     else if (a == "--keep" || a == "--verify-run") {
       if (++i == args.size() || args[i].empty() || args[i].starts_with('-')) return Error{"missing value for " + a};
@@ -123,6 +124,7 @@ Result<CliOptions> parseDistillOptions(const std::vector<std::string>& args) {
     const char* conflict = nullptr;
     if (o.shortenNames) conflict = "--shorten-names";
     else if (o.compactWhitespace) conflict = "--compact-whitespace";
+    else if (o.squeezeBlankLines) conflict = "--squeeze-blank-lines";
     else if (o.noLineMarkers) conflict = "--no-line-markers";
     else if (!o.keep.empty()) conflict = "--keep";
     else if (o.strict) conflict = "--strict";
@@ -157,14 +159,17 @@ std::string distillHelp() {
       "  --merge-only       inline local headers only (raw); keep every conditional and line of code\n"
       "                     baseline and raw checks still run; --judge, --verify-run,\n"
       "                     --strip-comments, --jobs and redundant --no-prune are allowed\n"
-      "                     cannot combine with --no-line-markers, --compact-whitespace,\n"
-      "                     --shorten-names, --keep, --strict, --no-assume or --verify=final\n"
+      "                     cannot combine with --no-line-markers, --squeeze-blank-lines,\n"
+      "                     --compact-whitespace, --shorten-names, --keep, --strict,\n"
+      "                     --no-assume or --verify=final\n"
       "  --no-assume=<name> disable an assumption or policy (repeatable, comma lists accepted)\n"
       "                     switchable names: arity-dead-guides (D3j), uninstantiated-bodies (A19), constrained-out-members (A18), discarded-arms (A16), instantiation-effects (A11), library-spelled-members (A12), library-spelled-names (A15), library-macro-values (A9 standard macros), unspelled-functions (D3f), idempotent-standard-headers (policy), unobserved-guard-macros (A14)\n"
       "  --keep <name>      extra pruning root (repeatable indexed name)\n"
       "  --strip-comments   remove comments during checked rendering\n"
       "  --no-line-markers  omit #line markers from a pruned result when no user code\n"
       "                     can observe source positions (else kept; report says why)\n"
+      "  --squeeze-blank-lines keep one empty line per blank run when positions are unobserved;\n"
+      "                     implies --no-line-markers; subsumed by --compact-whitespace\n"
       "  --compact-whitespace trim line edges and empty lines when positions are unobserved;\n"
       "                     implies --no-line-markers (else unchanged; report says why)\n"
       "  --shorten-names    readably shorten identifiers in a checked pruned artifact;\n"

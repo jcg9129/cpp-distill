@@ -35,6 +35,44 @@ Design: [`design.md`](design.md) (approved v8). Reviews of each design round:
   - CI artifacts downloaded to the session scratchpad, and temporary remote
     branches such as `sweep/*` after their run.
 
+## 2026-12-31: readable blank-line squeezing
+
+Uncommitted changes add `--squeeze-blank-lines` to CLI parsing, help and pipeline
+options. A shared protection mask with `compactWhitespace()` preserves comments,
+literals and entire spliced logical lines. Only runs of two or more unprotected
+blank physical lines collapse to a truly empty line; single blanks and all other
+layout stay byte exact. A collapsed run retains its first line's newline,
+including when its last blank line was unterminated.
+
+The checked `squeezed` stage follows `unmarked`, using exactly
+`lineMarkerObservations()` as its position proof, the token invariant,
+preprocessing comparison, judge build and samples. Speculative preparation,
+deadlines and `--verify=final` deferral retain the best checked predecessor on
+failure. The result field and diagnostic say `squeezed` / `blank lines squeezed`
+or `kept: <reason>` / `blank lines kept`. Compaction and name shortening subsume
+the option completely: no extra rendering, check or outcome field is published.
+
+Coverage adds renderer boundary/protection/idempotence tests, parsing and
+conflict tests, pipeline acceptance/refusal/failure/deferral checks, unchanged
+combined-option checks and serial/parallel equivalence. Three real-worker/CLI
+fixtures cover acceptance, `__LINE__` refusal and compaction subsumption.
+README and the options guide include the flag and a readable-submission recipe.
+
+Verification: the requested LLVM-free Release configure succeeded, followed by
+`cmake --build /home/agent/.cache/distill-build/sq -j3` and
+`ctest --timeout 600 -j2 --output-on-failure` in that directory. All 16 CTest
+entries passed (269.51 seconds, zero failures), including all eight new squeezing
+tests and the extended rendering deadline test. Build/test concurrency was
+reduced because other sandbox jobs were active. `git diff --check` and the CLI
+test script's Python syntax check passed. The build directory
+`/home/agent/.cache/distill-build/sq` and generated `ci/library/__pycache__` and
+`ci/extensions/__pycache__` directories were deleted by exact path.
+
+No commit was made; changes remain uncommitted in this worktree. No local
+verification or cleanup remains pending. Next step: review the diff and let CI
+run the real Clang worker/CLI fixtures; the SDK worker was neither built nor
+downloaded locally.
+
 ## 2026-12-30: opt-in timing trace (PR K)
 
 Uncommitted changes add `--timings FILE` and the `DISTILL_TIMINGS` default

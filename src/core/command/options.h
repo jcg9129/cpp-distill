@@ -14,7 +14,7 @@ struct CliOptions {
   bool noCache = false;
   std::optional<std::string> judgeProbe, judgeCheck, part, record;
   std::vector<std::string> judgeOutputs;
-  bool noPrune = false, mergeOnly = false, stripComments = false, noLineMarkers = false, compactWhitespace = false;
+  bool noPrune = false, mergeOnly = false, stripComments = false, noLineMarkers = false, compactWhitespace = false, squeezeBlankLines = false;
   bool assumeUninstantiatedBodies = true;
   bool assumeArityDeadGuides = true;
   bool assumeConstrainedOutMembers = true;

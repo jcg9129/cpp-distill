@@ -896,25 +896,60 @@ Result<bool> unmarkedInvariant(std::string_view marked, std::string_view unmarke
   } catch (const Error& e) { return e; }
   catch (const std::exception& e) { return Error{std::string("unmarked invariant: ")+e.what()}; }
 }
+namespace {
+std::vector<bool> protectedWhitespaceBytes(std::string_view text) {
+  const auto scan = take(scanDirectives(text));
+  std::vector<bool> protectedBytes(text.size(),false);
+  auto protect = [&](std::size_t begin, std::size_t end) {
+    std::fill(protectedBytes.begin()+begin,protectedBytes.begin()+end,true);
+  };
+  for (const auto& c : scan.comments) protect(c.begin,c.end);
+  for (const auto& l : scan.lines) {
+    for (const auto& t : l.tokens) if (t.kind == TokenKind::literal) protect(t.begin,t.end);
+    // Keep whole spliced logical lines, including whitespace before/after
+    // the backslash (GCC accepts horizontal whitespace before the newline).
+    // Trimming a continuation can glue tokens or alter macro stringizing.
+    for (auto i = l.begin; i < l.end; ++i) if (text[i] == '\\') {
+      auto end = i+1;
+      while (end < l.end && (text[end] == ' ' || text[end] == '\t' || text[end] == '\r' || text[end] == '\v' || text[end] == '\f')) ++end;
+      if (end < l.end && text[end] == '\n') { protect(l.begin,l.end); break; }
+    }
+  }
+  return protectedBytes;
+}
+} // namespace
+Result<std::string> squeezeBlankLines(std::string_view text) {
+  try {
+    const auto protectedBytes = protectedWhitespaceBytes(text);
+    std::string out; out.reserve(text.size());
+    std::size_t blankCount = 0, blankStart = 0;
+    for (std::size_t begin = 0; begin < text.size();) {
+      const auto newline = text.find('\n',begin);
+      const auto end = newline == text.npos ? text.size() : newline;
+      const auto next = end + (end < text.size());
+      bool blank = end == text.size() || !protectedBytes[end];
+      for (auto i = begin; blank && i < end; ++i)
+        blank = !protectedBytes[i] && (text[i] == ' ' || text[i] == '\t' || text[i] == '\v' || text[i] == '\f' || text[i] == '\r');
+      if (!blank) {
+        blankCount = 0;
+        out.append(text.substr(begin,next-begin));
+      } else if (++blankCount == 1) {
+        // Leave a single blank line byte exact until a second proves a run.
+        blankStart = out.size();
+        out.append(text.substr(begin,next-begin));
+      } else if (blankCount == 2) {
+        out.resize(blankStart);
+        out += '\n'; // The first line in a run necessarily had a newline.
+      }
+      begin = next;
+    }
+    return out;
+  } catch (const Error& e) { return e; }
+  catch (const std::exception& e) { return Error{std::string("squeeze blank lines: ")+e.what()}; }
+}
 Result<std::string> compactWhitespace(std::string_view text) {
   try {
-    const auto scan = take(scanDirectives(text));
-    std::vector<bool> protectedBytes(text.size(),false);
-    auto protect = [&](std::size_t begin, std::size_t end) {
-      std::fill(protectedBytes.begin()+begin,protectedBytes.begin()+end,true);
-    };
-    for (const auto& c : scan.comments) protect(c.begin,c.end);
-    for (const auto& l : scan.lines) {
-      for (const auto& t : l.tokens) if (t.kind == TokenKind::literal) protect(t.begin,t.end);
-      // Keep whole spliced logical lines, including whitespace before/after
-      // the backslash (GCC accepts horizontal whitespace before the newline).
-      // Trimming a continuation can glue tokens or alter macro stringizing.
-      for (auto i = l.begin; i < l.end; ++i) if (text[i] == '\\') {
-        auto end = i+1;
-        while (end < l.end && (text[end] == ' ' || text[end] == '\t' || text[end] == '\r' || text[end] == '\v' || text[end] == '\f')) ++end;
-        if (end < l.end && text[end] == '\n') { protect(l.begin,l.end); break; }
-      }
-    }
+    const auto protectedBytes = protectedWhitespaceBytes(text);
     std::string out; out.reserve(text.size());
     auto horizontal = [](char c) { return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r'; };
     for (std::size_t begin = 0; begin < text.size();) {
