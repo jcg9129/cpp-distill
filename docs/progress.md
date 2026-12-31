@@ -498,10 +498,38 @@ commit was made; the next step is reviewing the worktree diff.
 | Typedef resolution and identity operands (D3g/D3h) | implemented on branch `typedef-identity` (2026-12-05); review [`reviews/2026-12-05-typedef-identity.md`](reviews/2026-12-05-typedef-identity.md) |
 | GCC code-generation attributes (policy D3e-1) | done (#165, 2026-12-26): `noinline`, `cold`, `flatten` and argument-free `malloc` on function declarations no longer disable pruning (atl edac5c0: 25 flat fallbacks); `malloc(deallocator)`, statement forms and `hot` still disable; an attribute nested in another attribute's tokens disables |
 
-## Current state (2026-12-27)
+## Current state (2026-12-31)
 
-main is at 26b40b0 (#177). v0.4.1 is being prepared with the changes below,
-merged since v0.4.0 (tagged at 669162d):
+v0.5.0 is being prepared from main 43713cc (#220). Since v0.4.1 (tagged at
+e1aa0a9):
+
+- Speed (#205–#214, #218, #220): verification builds, rendering builds, the
+  baseline build, raw/flat checks and the first pruning analysis overlap;
+  identical compiler probes are reused within a run; preprocessed-output
+  comparison, scanning, system-header extraction and condition resolution are
+  cheaper. Every check still runs and outputs are byte-identical to serial
+  runs. A typical `#include <bits/stdc++.h>` run went from ~9 s to ~3.5–4 s
+  (quiet arm64 VM, `--jobs 4`). Default `--jobs` is the hardware concurrency
+  clamped to 2–4; measured `-j 6/8` was not faster on 6 cores.
+- New options: `--cache-dir DIR` / `DISTILL_CACHE_DIR` (opt-in exact cache of
+  pruning-analysis results, #215, #219), `DISTILL_JOBS` (default `--jobs`,
+  #216), `--timings FILE` / `DISTILL_TIMINGS` (JSONL trace of steps,
+  processes and worker phases; `docs/timings.py` prints it, #217).
+- Pruning: allowlisted profile `-Wl,` options and `-f[no-]strict-aliasing`
+  (#195), audited judge link libraries such as `-lstdc++exp` (#198), pruning
+  under `-march=native` with the A21 x86-64 baseline and native gate
+  (#199, #201), A22 x86-64 SSE math for approximate profiles (#203).
+- Inliner: checked stubs after opaque headers replace the once-copy limit
+  (#197, #200).
+
+Remaining speed levers (not pursued): the pruning worker's Clang parse
+(~1.5 s typical; a PCH/preamble was rejected because replay cannot be proven
+byte-identical) and the mandatory pruned build (~1 s).
+
+## State at v0.4.1 (2026-12-27)
+
+v0.4.1 (tagged at e1aa0a9) added these changes since v0.4.0 (tagged at
+669162d):
 
 - #174: Ubuntu 20.04 (focal) `g++-10` 10.3.0 acquisition for UOJ, using
   snapshot `20230302T000000Z` and all 36 exact co-versioned/dependency
