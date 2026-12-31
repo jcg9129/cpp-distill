@@ -106,6 +106,9 @@ struct Pipeline {
     Configuration configuration;
     std::vector<ResolutionDecision> satisfied;
     ProcessRecord record;
+    // The raw comparison precedes its build in the same reserved slot. Until
+    // it passes there is no build record, even though successors may run.
+    bool deferredRecord = false, recordStarted = false;
     std::vector<std::string> progress;
     std::set<std::filesystem::path> files; // work entries at launch
   } baselineGate, rawGate, flatGate;
@@ -429,21 +432,36 @@ struct Pipeline {
   // worker never reads mutable pipeline state while successor phases run.
   void startBuild(BuildGate& gate, const Configuration& c, const std::filesystem::path& source,
                   bool generated, std::string_view name, std::function<void()> verify = {},
-                  std::vector<ResolutionDecision> satisfied = {}) {
+                  std::vector<ResolutionDecision> satisfied = {}, std::function<void()> precheck = {}) {
     const auto program = work.path / (std::string(name) + ".exe");
-    std::filesystem::remove(program);
+    if (!precheck) std::filesystem::remove(program);
     ProcessSpec spec; spec.argv = argv(c,source,program,generated); spec.cwd = generated ? work.path : command.cwd;
-    spec.timeout = (std::min)(options.stepTimeout,std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
-    if (spec.timeout.count() <= 0) throw Error{currentStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
+    spec.timeout = options.stepTimeout;
+    if (!precheck) {
+      spec.timeout = (std::min)(spec.timeout,std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
+      if (spec.timeout.count() <= 0) throw Error{currentStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
+    }
     spec.maxOutputBytes = (std::min)(spec.maxOutputBytes,options.maxProcessOutput);
     gate.before = result; gate.configuration = c; gate.satisfied = std::move(satisfied);
     gate.files.clear();
     for (const auto& entry : std::filesystem::directory_iterator(work.path)) gate.files.insert(entry.path().filename());
-    gate.record = {currentStep,spec}; result.processes.push_back(gate.record);
+    gate.deferredRecord = bool(precheck); gate.recordStarted = !precheck;
+    gate.record = {currentStep,spec};
+    if (!gate.deferredRecord) result.processes.push_back(gate.record);
     const auto phaseDeadline = deadline;
     gate.build = std::async(std::launch::async,[spec,program,source,phaseDeadline,processStep = currentStep,
-                                              verify = std::move(verify),this,&gate,run = runner]() -> Result<ProcessResult> {
+                                              verify = std::move(verify),precheck = std::move(precheck),this,&gate,run = runner]() mutable -> Result<ProcessResult> {
       return processTask([&]() -> Result<ProcessResult> {
+        if (precheck) {
+          precheck();
+          precheck = {};
+          std::filesystem::remove(program);
+          // Comparison and compilation share the original raw-check budget.
+          const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(phaseDeadline - Clock::now());
+          if (left.count() <= 0) return Error{processStep + ": step deadline exceeded in " + pathToUtf8(spec.cwd)};
+          spec.timeout = std::min(spec.timeout,left);
+          gate.record.spec = spec; gate.recordStarted = true;
+        }
         auto result = checkedProcess(invoke(spec,processStep,true,&gate.record,&run),spec,phaseDeadline,processStep);
         if (result.ok()) {
           if (!std::filesystem::is_regular_file(program))
@@ -470,7 +488,14 @@ struct Pipeline {
     if (!built.ok()) {
       // Publish only the gate's launch record, dropping all successor state.
       result = std::move(*gate.before);
-      result.processes.push_back(gate.record);
+      if (gate.recordStarted) result.processes.push_back(gate.record);
+    } else if (gate.deferredRecord && gate.recordStarted) {
+      // Publish at the serial position, ahead of selection's probe records.
+      // A descendant rejection must retain this accepted predecessor too.
+      const auto position = gate.before->processes.size();
+      result.processes.insert(result.processes.begin() + position,gate.record);
+      if (&gate == &rawGate && flatGate.before)
+        flatGate.before->processes.insert(flatGate.before->processes.begin() + position,gate.record);
     }
     gate.before.reset();
     auto messages = std::exchange(gate.progress,{});
@@ -1042,13 +1067,21 @@ struct Pipeline {
       auto rawLocal = local;
       try {
         rawLocal = configuration(take(flatCommand(command, nullptr, command.compiler, false)), "local");
-        compare(rawLocal, command.source, true, rawPath, raw, &local);
         if (speculate(rawLocal)) {
+          // Preprocessing retains its existing scheduling, checks and record
+          // order. Only the pure comparison moves into the raw build's slot;
+          // resolution/selection consume raw, never these preprocessed bytes.
+          prefetchPreprocessing(local,command.source,false,rawLocal,rawPath);
+          auto left = preprocess(local,command.source,false), right = preprocess(rawLocal,rawPath,true);
           startBuild(rawGate,rawLocal,rawPath,true,"raw",[rawPath,bytes = rawChecked.text,phaseDeadline = deadline] {
             checkedBytes(rawPath,bytes);
             if (Clock::now() >= phaseDeadline) throw Error{"raw checks deadline exceeded"};
+          },{},[this,left = std::move(left),right = std::move(right),mapper = originalFileMapper(raw)] {
+            TimingPhase timing(options.timings,"raw preprocessed comparison");
+            take(comparePreprocessed(left,right,mapper));
           });
         } else {
+          compare(rawLocal, command.source, true, rawPath, raw, &local);
           auto rawProgram = build(rawLocal, rawPath, true,"raw");
           compareRuns(runs["baseline"],execute(rawLocal,rawProgram));
           checkedBytes(rawPath, rawChecked.text);
