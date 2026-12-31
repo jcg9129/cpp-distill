@@ -2,6 +2,7 @@
 #include "support.h"
 #include "rendezvous.h"
 #include "core/pipeline/pipeline.h"
+#include "core/render/render.h"
 #include "core/validate/preprocess.h"
 #include "evaluate.h"
 #include "profile.h"
@@ -76,7 +77,7 @@ struct Fixture {
         if (baselineFault == "baseline-throw-standard") throw std::runtime_error("failure");
         if (baselineFault == "baseline-throw-unknown") throw 42;
       }
-      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
+      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "squeezed", "compact", "shortened"}) {
         const auto& stageFault = std::string_view(stage) == "baseline" ? baselineFault : fault;
         if (stageFault == std::string(stage) + "-build-throw" &&
             std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
@@ -177,7 +178,7 @@ struct Fixture {
         std::lock_guard lock(builtMutex);
         for (const auto& arg : spec.argv) {
           const auto p = pathFromUtf8(arg);
-          if (p.filename() == "raw.cpp" || p.filename() == "flat.cpp" || p.filename() == "pruned.cpp" || p.filename() == "unmarked.cpp" || p.filename() == "compact.cpp" || p.filename() == "shortened.cpp")
+          if (p.filename() == "raw.cpp" || p.filename() == "flat.cpp" || p.filename() == "pruned.cpp" || p.filename() == "unmarked.cpp" || p.filename() == "squeezed.cpp" || p.filename() == "compact.cpp" || p.filename() == "shortened.cpp")
             built[pathToUtf8(p.stem())] = test::read(p);
         }
       }
@@ -212,16 +213,16 @@ struct Fixture {
           std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "pruned.exe"; })) {
         result.value().exitCode = 1; result.value().stderrText = "test-only first-rung build failure";
       }
-      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "compact", "shortened"}) {
+      for (const auto* stage : {"baseline", "raw", "flat", "pruned", "unmarked", "squeezed", "compact", "shortened"}) {
         const auto& stageFault = std::string_view(stage) == "baseline" ? baselineFault : fault;
         const auto output = std::find(spec.argv.begin(),spec.argv.end(),"-o");
         if (!result.ok() || output == spec.argv.end() || output + 1 == spec.argv.end()) continue;
         const auto program = pathFromUtf8(*(output + 1));
         if (program.filename() != std::string(stage) + ".exe") continue;
-        if (fault == std::string(stage) + "-build" && (std::string_view(stage) == "pruned" || std::string_view(stage) == "shortened")) {
+        if (fault == std::string(stage) + "-build" && (std::string_view(stage) == "pruned" || std::string_view(stage) == "squeezed" || std::string_view(stage) == "shortened")) {
           result.value().exitCode = 1; result.value().stderrText = "test-only build failure";
         }
-        const bool rendering = std::string_view(stage) == "unmarked" || std::string_view(stage) == "compact" || std::string_view(stage) == "shortened";
+        const bool rendering = std::string_view(stage) == "unmarked" || std::string_view(stage) == "squeezed" || std::string_view(stage) == "compact" || std::string_view(stage) == "shortened";
         if (rendering && fault == "rendering-timeouts") result.value().timedOut = true;
         if (rendering && fault == "rendering-caps") result.value().stdoutTruncated = true;
         if (stageFault == std::string(stage) + "-build-timeout") result.value().timedOut = true;
@@ -231,7 +232,7 @@ struct Fixture {
       const auto program = pathFromUtf8(spec.argv.front()).filename();
       if (result.ok() && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end()) {
         const std::map<std::string,std::string> failures{{"raw-preprocess","raw.cpp"}, {"flat-preprocess","flat.cpp"},
-            {"unmarked-preprocess","unmarked.cpp"}, {"compact-preprocess","compact.cpp"},
+            {"unmarked-preprocess","unmarked.cpp"}, {"squeezed-preprocess","squeezed.cpp"}, {"compact-preprocess","compact.cpp"},
             {"raw-build-and-flat-preprocess","flat.cpp"}};
         const auto failed = failures.find(fault);
         if (failed != failures.end() && std::any_of(spec.argv.begin(),spec.argv.end(),[&](const auto& arg) {
@@ -256,7 +257,7 @@ struct Fixture {
       if (result.ok() && spec.argv.size() == 1) {
         if (fault == "stderr") result.value().stderrText = pathToUtf8(program);
         if ((fault == "raw-stdout" && program == "raw.exe") || (fault == "flat-stdout" && program == "flat.exe") ||
-            (fault == "unmarked-stdout" && program == "unmarked.exe") || (fault == "compact-stdout" && program == "compact.exe") || (fault == "shortenNames-stdout" && program == "shortened.exe"))
+            (fault == "unmarked-stdout" && program == "unmarked.exe") || (fault == "squeezed-stdout" && program == "squeezed.exe") || (fault == "compact-stdout" && program == "compact.exe") || (fault == "shortenNames-stdout" && program == "shortened.exe"))
           result.value().stdoutText = "different sample output";
         if (fault == "raw-exit" && program == "raw.exe") ++result.value().exitCode;
         if (fault == "raw-timeout" && program == "raw.exe") result.value().timedOut = true;
@@ -264,6 +265,9 @@ struct Fixture {
       }
       if (result.ok() && std::find(spec.argv.begin(),spec.argv.end(),"-E") != spec.argv.end() &&
           std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "compact.cpp"; }) && fault == "compact-tokens")
+        result.value().stdoutText += "int corrupt;\n";
+      if (result.ok() && preprocessing && fault == "squeezed-tokens" &&
+          std::any_of(spec.argv.begin(),spec.argv.end(),[](const auto& arg) { return pathFromUtf8(arg).filename() == "squeezed.cpp"; }))
         result.value().stdoutText += "int corrupt;\n";
       const bool renderingBuilds = fault == "rendering-builds";
       const bool laterBuilds = renderingBuilds || fault == "compact-and-shortened-build";
@@ -417,7 +421,7 @@ TEST(pipeline_pruned_core_exact_checked_bytes_and_samples) {
   CHECK(r.report.find("parse configuration:") != r.report.npos);
   CHECK(r.report.find("primary structural bytes") != r.report.npos);
   // Default (R4-G): markers always, and no line-marker report lines.
-  CHECK(r.bytes.find("#line ") != r.bytes.npos); CHECK(r.lineMarkers.empty()); CHECK(r.compactWhitespace.empty());
+  CHECK(r.bytes.find("#line ") != r.bytes.npos); CHECK(r.lineMarkers.empty()); CHECK(r.compactWhitespace.empty()); CHECK(r.squeezeBlankLines.empty());
   CHECK(r.diagnostic.find("line markers") == r.diagnostic.npos); CHECK(!f.built.contains("unmarked"));
 }
 TEST(pipeline_prunes_without_instantiation_effects_assumption) {
@@ -702,6 +706,50 @@ TEST(pipeline_library_fact_reports_a9_and_survives_local_satisfaction) {
   CHECK(r.report.find("resolution assumption: A9 (feature-test macro facts only)\n") != r.report.npos);
   CHECK(r.report.find("resolution assumption disabled: A9 library-macro-values (--no-assume=library-macro-values); __cpp_lib_* facts retained\n") != r.report.npos);
 }
+TEST(pipeline_squeezed_checks_preserve_layout_and_protected_bytes) {
+  Fixture f("int unused(){return 7;}\n\n \t\n\n"
+            "  constexpr auto raw = R\"x(\n\n \t\n\n)x\";  \n"
+            "  /* comment\n\n \t\n\nend */  \n"
+            "#define TEXT(x) #x\nconstexpr auto s = TEXT(alpha\n\n\n beta);\n"
+            "static_assert(s[5] == ' ' && s[6] == 'b');\n"
+            "  int main(){return raw[0] != '\\n';}  \n\n\n");
+  f.options.squeezeBlankLines = true;
+  const auto r = f.run();
+  CHECK_EQ(r.exitCode,0); CHECK_EQ(r.artifact,"pruned");
+  CHECK_EQ(r.lineMarkers,"omitted"); CHECK_EQ(r.squeezeBlankLines,"squeezed");
+  CHECK(r.compactWhitespace.empty()); CHECK(!f.built.contains("compact"));
+  CHECK_EQ(r.bytes,f.built.at("squeezed"));
+  CHECK_EQ(r.bytes,take(squeezeBlankLines(f.built.at("unmarked"))));
+  CHECK(r.bytes.size() < f.built.at("unmarked").size());
+  CHECK(r.bytes.find("  int main(){return raw[0] != '\\n';}  \n") != r.bytes.npos);
+  CHECK(r.bytes.find("R\"x(\n\n \t\n\n)x\"") != r.bytes.npos);
+  CHECK(r.bytes.find("/* comment\n\n \t\n\nend */") != r.bytes.npos);
+  CHECK(r.report.find("pruned with squeezed blank lines: passed\n") != r.report.npos);
+  CHECK(r.report.find("blank lines squeezed: no user code observes presumed source positions\n") != r.report.npos);
+  CHECK(std::any_of(r.processes.begin(),r.processes.end(),[](const auto& p) {
+    return p.step == "squeezed checks" && std::find(p.spec.argv.begin(),p.spec.argv.end(),"-E") != p.spec.argv.end();
+  }));
+}
+TEST(pipeline_squeezed_refused_or_failed_keeps_checked_bytes) {
+  for (const auto* fault : {"position","disabled","no-parse","unmarked-stdout","squeezed-tokens",
+                          "squeezed-preprocess","squeezed-build","squeezed-stdout","squeezed-build-throw"}) {
+    Fixture f(std::string_view(fault) == "position" ? "int main(){return __LINE__ > 0 ? 0 : 1;}\n\n\n" :
+              "int unused(){return 7;}\n\n\n  int main(){return 0;}  \n\n\n");
+    f.options.squeezeBlankLines = true;
+    f.options.noPrune = std::string_view(fault) == "no-parse";
+    const auto r = f.run(fault); CHECK_EQ(r.exitCode,0);
+    const std::string_view why = fault;
+    const auto fallback = why == "disabled" || why == "no-parse" ? "flat" :
+                          why == "position" || why == "unmarked-stdout" ? "pruned" : "unmarked";
+    CHECK_EQ(r.bytes,f.built.at(fallback)); CHECK(r.squeezeBlankLines.starts_with("kept: "));
+    CHECK(r.report.find("blank lines kept: ") != r.report.npos);
+    if (why.starts_with("squeezed-")) {
+      CHECK(r.squeezeBlankLines.starts_with("kept: squeezed check failed: "));
+      CHECK_EQ(r.lineMarkers,"omitted");
+    } else CHECK(!f.built.contains("squeezed"));
+  }
+}
+
 TEST(pipeline_compact_checked_with_stringizing_and_keep) {
   Fixture f("#define TEXT(x) #x\n"
             "  constexpr auto s = TEXT(alpha\n\n    beta);  \n"
@@ -1060,10 +1108,11 @@ void sameRenderingOutcome(const PipelineResult& parallel, const PipelineResult& 
 }
 TEST(pipeline_jobs_deadline_rendering_preprocessing_and_build_share_deadline) {
   using namespace std::chrono_literals;
-  for (const auto* stage : {"unmarked", "compact"}) {
+  for (const auto* stage : {"unmarked", "squeezed", "compact"}) {
     Fixture f("int unused(){return 7;}\nint main(){return 0;}\n");
     f.options.samples.clear(); f.options.noLineMarkers = true;
     f.options.compactWhitespace = std::string_view(stage) == "compact";
+    f.options.squeezeBlankLines = std::string_view(stage) == "squeezed";
     f.options.stepTimeout = 3000ms;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
       renderingDelay(spec,entering,stage,1700ms,1700ms);
@@ -1106,7 +1155,7 @@ TEST(pipeline_jobs_deadline_rendering_slot_waits_do_not_spend_step_budget) {
     f.options.samples.clear(); f.options.shortenNames = true;
     f.options.verifyFinal = verifyFinal; f.options.stepTimeout = 3000ms;
     f.observeProcess = [&](const ProcessSpec& spec, bool entering) {
-      for (const auto* stage : {"pruned", "unmarked", "compact", "shortened"})
+      for (const auto* stage : {"pruned", "unmarked", "squeezed", "compact", "shortened"})
         renderingDelay(spec,entering,stage,0ms,1700ms);
     };
     f.options.jobs = 1; const auto serial = f.run(); CHECK(serial.shortenNames.starts_with("renamed="));
@@ -1573,6 +1622,7 @@ void sameAnalysisOutcome(const PipelineResult& parallel, const PipelineResult& s
   CHECK_EQ(parallel.verification,serial.verification); CHECK_EQ(parallel.resultLine,serial.resultLine);
   CHECK_EQ(parallel.assumptions,serial.assumptions); CHECK_EQ(parallel.optionLines,serial.optionLines);
   CHECK_EQ(parallel.lineMarkers,serial.lineMarkers); CHECK_EQ(parallel.compactWhitespace,serial.compactWhitespace);
+  CHECK_EQ(parallel.squeezeBlankLines,serial.squeezeBlankLines);
   CHECK_EQ(parallel.shortenNames,serial.shortenNames); CHECK_EQ(parallel.resolution.text,serial.resolution.text);
   CHECK_EQ(parallel.pruningModel.has_value(),serial.pruningModel.has_value());
   CHECK_EQ(parallel.retention.has_value(),serial.retention.has_value());
@@ -2240,5 +2290,69 @@ TEST(pipeline_verify_final_jobs) {
     const auto builds = buildStages(parallel);
     CHECK(std::find(builds.begin(),builds.end(),"baseline") != builds.end());
     CHECK(parallel.report.find("option verify=final\n") != parallel.report.npos);
+  }
+}
+
+
+TEST(pipeline_verify_final_squeezed_checks_last_stage_and_falls_back) {
+  for (const auto* fault : {"", "squeezed-tokens", "squeezed-preprocess", "squeezed-build", "squeezed-stdout"}) {
+    Fixture f("int unused(){return 7;}\n\n \t\n  int main(){return 0;}  \n\n\n");
+    f.options.squeezeBlankLines = true;
+    const auto all = f.run(fault);
+    f.options.verifyFinal = true;
+    const auto final = f.run(fault);
+    CHECK_EQ(final.exitCode,0); CHECK_EQ(final.bytes,all.bytes); CHECK_EQ(final.runtime,all.runtime);
+    CHECK_EQ(final.lineMarkers,"omitted"); CHECK_EQ(stableReport(final.squeezeBlankLines),stableReport(all.squeezeBlankLines));
+    CHECK(final.report.find("verify: unmarked build skipped (--verify=final)\n") != final.report.npos);
+    const bool passed = std::string_view(fault).empty();
+    auto builds = std::vector<std::string>{"baseline","raw","original-flat","flat","pruned"};
+    if (passed || std::string_view(fault) == "squeezed-build" || std::string_view(fault) == "squeezed-stdout") builds.push_back("squeezed");
+    if (!passed) builds.push_back("unmarked");
+    CHECK_EQ(buildStages(final),builds);
+    CHECK_EQ(final.bytes,f.built.at(passed ? "squeezed" : "unmarked"));
+  }
+  Fixture f("int main(){return 0;}\n\n\n");
+  f.options.squeezeBlankLines = true; f.options.verifyFinal = true;
+  const auto r = f.run("rendering-timeouts");
+  CHECK_EQ(r.exitCode,0); CHECK_EQ(r.bytes,f.built.at("pruned"));
+  CHECK(r.lineMarkers.starts_with("kept: ")); CHECK(r.squeezeBlankLines.starts_with("kept: "));
+}
+
+TEST(pipeline_squeezed_is_subsumed_without_extra_checks) {
+  for (bool shorten : {false,true}) {
+    Fixture f("int unused(){return 7;}\n\n\n  int main(){int longLocalName=0;return longLocalName;}  \n\n\n");
+    f.options.shortenNames = shorten; f.options.compactWhitespace = !shorten;
+    for (bool verifyFinal : {false,true}) {
+      f.options.verifyFinal = verifyFinal;
+      f.options.squeezeBlankLines = false; const auto original = f.run();
+      f.options.squeezeBlankLines = true; const auto combined = f.run();
+      sameRenderingOutcome(combined,original);
+      CHECK_EQ(combined.lineMarkers,original.lineMarkers);
+      CHECK_EQ(combined.compactWhitespace,original.compactWhitespace);
+      CHECK_EQ(combined.shortenNames,original.shortenNames);
+      CHECK(combined.squeezeBlankLines.empty()); CHECK(!f.built.contains("squeezed"));
+    }
+  }
+}
+
+TEST(pipeline_jobs_matrix_rendering_squeezed_matches_serial) {
+  for (const auto* fault : equivalenceCases(
+      {"", "squeezed-tokens", "squeezed-build", "rendering-timeouts"},
+      {"squeezed-preprocess", "squeezed-build-cap", "squeezed-build-throw", "unmarked-build"}))
+    for (bool verifyFinal : {false,true}) {
+    Fixture f("int unused(){return 7;}\n\n \t\n  int main(){return 0;}  \n\n\n");
+    f.options.samples.clear(); f.options.squeezeBlankLines = true; f.options.verifyFinal = verifyFinal;
+    std::vector<std::string> progress;
+    f.options.progress = [&](std::string_view message) { progress.emplace_back(message); };
+    f.options.jobs = 1; const auto serial = f.run(fault);
+    const auto serialProgress = std::exchange(progress,{});
+    for (unsigned jobs : {2u,4u}) {
+      f.options.jobs = jobs;
+      const auto parallel = f.run(fault);
+      sameRenderingOutcome(parallel,serial);
+      CHECK_EQ(stableReport(parallel.lineMarkers),stableReport(serial.lineMarkers));
+      CHECK_EQ(stableReport(parallel.squeezeBlankLines),stableReport(serial.squeezeBlankLines));
+      CHECK_EQ(progress,serialProgress); progress.clear();
+    }
   }
 }

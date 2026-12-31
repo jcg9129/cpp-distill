@@ -32,6 +32,8 @@ struct DistillOptions {
   bool noLineMarkers = false;
   // Implies noLineMarkers; compact only the checked marker-free artifact.
   bool compactWhitespace = false;
+  // Implies noLineMarkers; subsumed by compactWhitespace or shortenNames.
+  bool squeezeBlankLines = false;
   std::vector<std::string> keep;
   std::filesystem::path pruningWorker;
   std::optional<std::filesystem::path> cacheDirectory;
@@ -64,6 +66,8 @@ struct PipelineResult {
   std::string lineMarkers;
   // With compactWhitespace: "compacted" or "kept: <first reason>".
   std::string compactWhitespace;
+  // With squeezeBlankLines (unless subsumed): "squeezed" or "kept: <reason>".
+  std::string squeezeBlankLines;
   // "renamed=N spellings saved=B bytes" or "kept: <why>".
   std::string shortenNames;
   std::optional<std::filesystem::path> keptWork;

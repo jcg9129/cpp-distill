@@ -19,7 +19,7 @@ macOS one) and asks for real GCC; a Clang named explicitly is accepted and noted
 - [Output](#output): `-o`, `--report`, `-v`
 - [Judge](#judge): `--judge`, `--judge-probe`, `--part`, `--judge-check`, `--record`
 - [Pruning](#pruning): `--no-prune`, `--merge-only`, `--keep`, `--no-assume`
-- [Size and layout](#size-and-layout): `--strip-comments`, `--no-line-markers`, `--compact-whitespace`, `--shorten-names`
+- [Size and layout](#size-and-layout): `--strip-comments`, `--no-line-markers`, `--squeeze-blank-lines`, `--compact-whitespace`, `--shorten-names`
 - [Checking](#checking): `--verify-run`, `--strict`
 - [Speed](#speed): `--verify`, `--jobs`
 - [Information](#information): `--help`, `--version`
@@ -31,6 +31,7 @@ macOS one) and asks for real GCC; a Clang named explicitly is accepted and noted
 | --- | --- |
 | Submit to Codeforces, smallest readable file | `distill --judge codeforces --shorten-names -o submit.cpp g++ -std=c++23 -O2 -I ~/lib main.cpp` |
 | Small file, original identifier names | `distill --judge codeforces --strip-comments --compact-whitespace -o submit.cpp g++ ... main.cpp` |
+| Readable submission with indentation and one blank line between blocks | `distill --judge codeforces --squeeze-blank-lines -o submit.cpp g++ ... main.cpp` |
 | Keep comments and line structure, only drop unused code | `distill --judge codeforces -o submit.cpp g++ ... main.cpp` |
 | Only merge headers into one file, remove nothing | `distill --merge-only -o merged.cpp g++ ... main.cpp` |
 | Also check the output on sample inputs | add `--verify-run samples/` |
@@ -160,7 +161,7 @@ preprocessing comparison against the original and local-command build checks;
 `--verify-run` compares samples against the baseline. `--judge` is allowed and
 keeps the usual raw check configuration and verification level.
 
-Cannot be combined with `--no-line-markers`, `--compact-whitespace`,
+Cannot be combined with `--no-line-markers`, `--squeeze-blank-lines`, `--compact-whitespace`,
 `--shorten-names`, `--keep`, `--strict`, `--no-assume` or `--verify=final`
 (usage error, exit 1). `--jobs` is allowed. `--no-prune` is accepted as redundant.
 `--strip-comments` is allowed: raw already strips comments before its checks,
@@ -227,6 +228,30 @@ the analysis proves no kept code can observe source positions:
 - call-site default arguments, such as `std::source_location::current()`.
 
 Otherwise the markers stay and the report says `line markers kept: <what> at <file>:<line>`.
+
+### `--squeeze-blank-lines`
+
+Keep exactly one truly empty line wherever two or more consecutive blank
+physical lines occur. Lines containing only spaces, tabs, vertical tabs, form
+feeds or carriage returns count as blank. Single blank lines (including their
+whitespace), indentation and trailing whitespace on non-blank lines stay byte
+for byte. Comments, string/character literals, raw strings and whole spliced
+logical lines are protected; their blank physical lines break a squeezable run.
+Leading and trailing runs are squeezed too; a run keeps the first line's
+newline, and an unchanged final line gains no newline.
+
+It implies `--no-line-markers` and needs exactly that proof: no user code can
+observe presumed source positions. Columns do not change. The squeezed rendering
+passes the token invariant, preprocessing comparison, build and sample checks;
+`--verify=final` can defer the intermediate unmarked build. Success is reported as
+`blank lines squeezed: no user code observes presumed source positions`. If the
+proof or a check fails, the best earlier checked rendering is kept unchanged and
+the report says `blank lines kept: <why>`.
+
+`--compact-whitespace` and `--shorten-names` subsume this option: no separate
+squeezing stage or extra build runs. Like `--compact-whitespace`, it conflicts
+with `--merge-only`; `--no-prune` is accepted but leaves no pruned artifact to
+squeeze.
 
 ### `--compact-whitespace`
 

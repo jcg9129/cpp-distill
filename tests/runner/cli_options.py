@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
                         ['--merge-only', '--jobs=4', '--verify=final']]],
         *[(['--merge-only', *flags, 'main.cpp'], 1,
            '--merge-only cannot be combined with ' + flags[0].split('=')[0])
-          for flags in [['--no-line-markers'], ['--compact-whitespace'], ['--shorten-names'],
+          for flags in [['--no-line-markers'], ['--squeeze-blank-lines'], ['--compact-whitespace'], ['--shorten-names'],
                         ['--keep', 'main'], ['--strict'], ['--no-assume=instantiation-effects'],
                         ['--no-assume', 'library-spelled-members'], ['--no-assume=library-macro-values'],
                         ['--no-assume=unspelled-functions'], ['--no-assume=library-spelled-names'],
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
             'int main(){const char* longLocalName=R"x(\n  raw\n\n)x";return longLocalName[0] != \'\\n\';}\n']
         for source in sources:
             (root / 'main.cpp').write_text(source)
-            for rendering in ['--shorten-names', '--compact-whitespace']:
+            for rendering in ['--shorten-names', '--compact-whitespace', '--squeeze-blank-lines']:
                 outputs = []
                 for mode in ['all', 'final']:
                     result = subprocess.run([binary, rendering, '--verify=' + mode, '--jobs=4',
@@ -159,7 +159,9 @@ with tempfile.TemporaryDirectory(prefix='.distill-cli-options-', dir=Path.cwd())
                     report = (root / 'report.txt').read_text()
                     check(('option verify=final\n' in report) == (mode == 'final'), report)
                     check('option verify=all\n' not in report and 'option jobs=' not in report, report)
-                    stage = 'pruned with shortened names' if rendering == '--shorten-names' else 'pruned with compact whitespace'
+                    stage = {'--shorten-names': 'pruned with shortened names',
+                             '--compact-whitespace': 'pruned with compact whitespace',
+                             '--squeeze-blank-lines': 'pruned with squeezed blank lines'}[rendering]
                     check(stage + ': passed\n' in report, report)
                     if mode == 'final':
                         check(report.count('verify: unmarked build skipped (--verify=final)\n') == 1, report)

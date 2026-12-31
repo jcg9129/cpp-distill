@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+prune=yes
+squeeze=yes
+artifact=pruned
+verification=local
+exit=0
+configuration=local
+contains=int pinned
+absent=int unused
+absent.1=#line
+diagnostic=blank lines squeezed:
+report=pruned with squeezed blank lines: passed

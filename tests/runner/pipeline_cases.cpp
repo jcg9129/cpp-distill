@@ -265,6 +265,7 @@ int run(int argc, char** argv) {
         if (value("strip") == "yes") s.argv.push_back("--strip-comments");
         if (value("lines") == "no") s.argv.push_back("--no-line-markers");
         if (value("compact") == "yes") s.argv.push_back("--compact-whitespace");
+        if (value("squeeze") == "yes") s.argv.push_back("--squeeze-blank-lines");
         if (value("shorten-names") == "yes") s.argv.push_back("--shorten-names");
         if (!value("no-assume").empty()) s.argv.push_back("--no-assume=" + value("no-assume"));
         if (!value("keep").empty()) { s.argv.push_back("--keep"); s.argv.push_back(value("keep")); }
@@ -345,6 +346,7 @@ int run(int argc, char** argv) {
         DistillOptions o; o.noPrune = value("prune") != "yes" && value("prune") != "diagnostics"; o.pruningWorker = workerPath;
         if (!value("checker").empty()) o.temporaryRoot = temp.path;
         o.shortenNames = value("shorten-names") == "yes";
+        o.squeezeBlankLines = value("squeeze") == "yes";
         o.stripComments = value("strip") == "yes" || o.shortenNames; o.noLineMarkers = value("lines") == "no" || o.shortenNames; o.compactWhitespace = value("compact") == "yes" || o.shortenNames;
         if (!value("keep").empty()) o.keep = {value("keep")};
         if (!value("no-assume").empty()) {
@@ -394,7 +396,7 @@ int run(int argc, char** argv) {
           static std::mutex serial; const std::lock_guard<std::mutex> lock(serial);
           for (const auto& arg : spec.argv) {
             const auto p = pathFromUtf8(arg);
-            if (p.filename() != "raw.cpp" && p.filename() != "flat.cpp" && p.filename() != "pruned.cpp" && p.filename() != "unmarked.cpp" && p.filename() != "compact.cpp" && p.filename() != "shortened.cpp") continue;
+            if (p.filename() != "raw.cpp" && p.filename() != "flat.cpp" && p.filename() != "pruned.cpp" && p.filename() != "unmarked.cpp" && p.filename() != "squeezed.cpp" && p.filename() != "compact.cpp" && p.filename() != "shortened.cpp") continue;
             workPath = p.parent_path();
             check(std::filesystem::equivalent(workPath.parent_path(), workRoot), "work is outside requested temp root");
             check(spec.cwd == workPath, "generated check uses user cwd");
@@ -409,6 +411,7 @@ int run(int argc, char** argv) {
               if (p.filename() == "flat.cpp") builtInputs["flat"] = read(p);
               if (p.filename() == "pruned.cpp") builtInputs["pruned"] = read(p);
               if (p.filename() == "unmarked.cpp") builtInputs["unmarked"] = read(p);
+              if (p.filename() == "squeezed.cpp") builtInputs["squeezed"] = read(p);
               if (p.filename() == "compact.cpp") builtInputs["compact"] = read(p);
               if (p.filename() == "shortened.cpp") builtInputs["shortened"] = read(p);
             }
@@ -498,9 +501,9 @@ int run(int argc, char** argv) {
           if (artifact == "raw") kind = "local";
           check(kind == value("configuration"), "wrong configuration kind: " + kind);
           // The returned bytes are exactly the checked output; no renderer runs afterwards.
-          const auto written = result.shortenNames.starts_with("renamed=") ? std::string("shortened") : result.compactWhitespace == "compacted" ? std::string("compact") : result.lineMarkers == "omitted" ? std::string("unmarked") : artifact;
+          const auto written = result.shortenNames.starts_with("renamed=") ? std::string("shortened") : result.compactWhitespace == "compacted" ? std::string("compact") : result.squeezeBlankLines == "squeezed" ? std::string("squeezed") : result.lineMarkers == "omitted" ? std::string("unmarked") : artifact;
           check(builtInputs.contains(written) && bytes == builtInputs.at(written), "returned bytes differ from compiled bytes");
-          check((value("lines") == "no" || value("compact") == "yes" || value("shorten-names") == "yes") != result.lineMarkers.empty(), "line-marker outcome without --no-line-markers or missing");
+          check((value("lines") == "no" || value("squeeze") == "yes" || value("compact") == "yes" || value("shorten-names") == "yes") != result.lineMarkers.empty(), "line-marker outcome without --no-line-markers or missing");
         } else {
           check(bytes.empty(), "failed pipeline returned output");
           if (value("kept") == "yes") {

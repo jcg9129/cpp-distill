@@ -101,11 +101,21 @@ TEST(validate_cli_options) {
   auto defaults = parseDistillOptions({"--keep","first","--keep","second","--strip-comments","main.cpp"});
   CHECK(defaults.ok()); CHECK(!defaults.value().noPrune); CHECK(!defaults.value().mergeOnly); CHECK(defaults.value().stripComments);
   CHECK_EQ(defaults.value().keep,(std::vector<std::string>{"first","second"}));
-  CHECK(!defaults.value().noLineMarkers); CHECK(!defaults.value().compactWhitespace);
+  CHECK(!defaults.value().noLineMarkers); CHECK(!defaults.value().compactWhitespace); CHECK(!defaults.value().squeezeBlankLines);
   const auto compact = parseDistillOptions({"--compact-whitespace","main.cpp"});
   CHECK(compact.ok()); CHECK(compact.value().compactWhitespace); CHECK(compact.value().noLineMarkers);
   CHECK(!parseDistillOptions({"--compact-whitespace","--judge-probe","x"}).ok());
   CHECK(distillHelp().find("--compact-whitespace") != std::string::npos);
+  const auto squeezed = parseDistillOptions({"--squeeze-blank-lines","main.cpp"});
+  CHECK(squeezed.ok()); CHECK(squeezed.value().squeezeBlankLines); CHECK(squeezed.value().noLineMarkers);
+  CHECK(!squeezed.value().compactWhitespace);
+  CHECK(parseDistillOptions({"--squeeze-blank-lines","--no-prune","main.cpp"}).ok());
+  CHECK(!parseDistillOptions({"--squeeze-blank-lines","--judge-probe","x"}).ok());
+  CHECK(distillHelp().find("--squeeze-blank-lines") != std::string::npos);
+  for (const auto* other : {"--compact-whitespace","--shorten-names"}) {
+    const auto combined = parseDistillOptions({"--squeeze-blank-lines",other,"main.cpp"});
+    CHECK(combined.ok()); CHECK(combined.value().squeezeBlankLines); CHECK(combined.value().compactWhitespace);
+  }
   auto lines = parseDistillOptions({"--no-line-markers","main.cpp"});
   CHECK(lines.ok()); CHECK(lines.value().noLineMarkers);
   CHECK(!parseDistillOptions({"--no-line-markers","--judge-probe","x"}).ok());
@@ -113,7 +123,7 @@ TEST(validate_cli_options) {
   auto samples = parseDistillOptions({"--verify-run","one.in","--verify-run","dir","main.cpp"});
   CHECK(samples.ok()); CHECK_EQ(samples.value().verifyRun,(std::vector<std::string>{"one.in","dir"}));
   CHECK(parseDistillOptions({"main.cpp"}).ok());
-  for (const auto& args : std::vector<std::vector<std::string>>{{"--no-prune"}, {"--no-prune", "-o"}, {"--no-prune", "--bogus"}, {"--keep"}, {"--verify-run"}, {"--strip-comments"}, {"--no-line-markers"}, {"--compact-whitespace"}})
+  for (const auto& args : std::vector<std::vector<std::string>>{{"--no-prune"}, {"--no-prune", "-o"}, {"--no-prune", "--bogus"}, {"--keep"}, {"--verify-run"}, {"--strip-comments"}, {"--no-line-markers"}, {"--squeeze-blank-lines"}, {"--compact-whitespace"}})
     CHECK(!parseDistillOptions(args).ok());
 }
 
@@ -126,7 +136,7 @@ TEST(validate_merge_only_options) {
     if (parsed.ok()) CHECK(parsed.value().mergeOnly);
   }
   for (const auto& flags : std::vector<std::vector<std::string>>{
-      {"--no-line-markers"}, {"--compact-whitespace"}, {"--shorten-names"},
+      {"--no-line-markers"}, {"--squeeze-blank-lines"}, {"--compact-whitespace"}, {"--shorten-names"},
       {"--keep","main"}, {"--strict"}, {"--no-assume=instantiation-effects"},
       {"--no-assume","library-spelled-members"}, {"--no-assume=library-macro-values"},
       {"--no-assume=unspelled-functions"}, {"--no-assume=library-spelled-names"},
